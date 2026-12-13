@@ -233,6 +233,7 @@
       L.Controller.add('homelab_resume', {link: self, toggle: function () {
         // Re-toggled by name (a menu closing) after its last tile left: go back up instead.
         if (fresh && !cards.length) return self.emit('up');
+        if (!fresh && html.hasClass('hide')) return self.emit('down');
         quiet(); L.Controller.collectionSet(scroll.render(true)); L.Controller.collectionFocus(last || false, scroll.render(true)); self.emit('toggle'); self.emit('active');
       }, right: function () { move(1); },
       left: function () { move(-1); },
@@ -242,23 +243,76 @@
     this.destroy = function () { destroyed = true; listeners = listeners.filter(function (fn) { return fn !== draw; }); clearCards(); clearSeasons(); scroll.destroy(); html.remove(); self.emit('destroy'); };
   }
   // The home screen row: «Продолжить просмотр», and under it «Новые серии» when there are any.
-  // Both live in one Main row, so an empty second line never takes a step of the remote.
-  function ResumeRow() {
+  // One configurable ContentRows entry, two possible vertical stops.
+  function ResumeRow(main) {
     var self = this, bus = L.Subscribe(), html = window.$('<div class="homelab-resume-group"></div>');
-    // The focused card is shared, so focus follows a card that moves between the lines.
     var focus = {card: ''}, watching = new ResumeLine('continue', focus), fresh = new ResumeLine('fresh', focus), destroyed = false;
-    function current() { return fresh.has(focus.card) ? fresh : watching; }
+    var outer = main && main.scroll, originalWheel, entering = 0;
+    function current() {
+      if (fresh.empty()) return watching;
+      if (watching.empty() || L.Controller.own(fresh)) return fresh;
+      return !L.Controller.own(watching) && fresh.has(focus.card) ? fresh : watching;
+    }
+    function layout() {
+      if (destroyed) return;
+      var onlyFresh = watching.empty() && !fresh.empty();
+      var changed = watching.render().hasClass('hide') !== onlyFresh;
+      watching.render().toggleClass('hide', onlyFresh);
+      if (changed && L.Controller.own(fresh) && !fresh.empty()) reveal.call(fresh);
+      if (onlyFresh && L.Controller.own(watching)) fresh.toggle();
+    }
     function relay(name) { return function () { self.emit.apply(self, [name].concat([].slice.call(arguments))); }; }
-    watching.use({onDown: function () { if (fresh.empty()) self.emit('down'); else fresh.toggle(); }, onUp: relay('up'), onBack: relay('back'), onLeft: relay('left'), onActive: relay('active'), onToggle: relay('toggle')});
-    fresh.use({onUp: function () { if (!destroyed) watching.toggle(); }, onDown: relay('down'), onBack: relay('back'), onLeft: relay('left'), onActive: relay('active'), onToggle: relay('toggle')});
+    function reveal() {
+      // Main's default onToggle targets the group, whose top never moves.
+      if (outer && typeof outer.update === 'function') outer.update(this.render(true));
+      else self.emit('toggle');
+    }
+    function down() {
+      if (fresh.empty()) self.emit('down'); else fresh.toggle();
+    }
+    function up() {
+      if (destroyed) return;
+      if (watching.empty() && !fresh.empty()) return self.emit('up');
+      // Removal can emit up before the two lines finish their shared layout pass.
+      if (fresh.empty()) watching.render().removeClass('hide');
+      watching.toggle();
+    }
+    watching.use({onDown: down, onUp: relay('up'), onBack: relay('back'), onLeft: relay('left'), onActive: relay('active'), onToggle: reveal});
+    fresh.use({onUp: up, onDown: relay('down'), onBack: relay('back'), onLeft: relay('left'), onActive: relay('active'), onToggle: reveal});
+    // Lampa routes vertical wheel events to Main, bypassing the row controller.
+    // Keep its direction detection, horizontal scrolling and throttling intact.
+    function wheel(step) {
+      if (!destroyed && main.items[main.active] === self && !fresh.empty() && !watching.empty()) {
+        if (step > 0 && current() === watching) return down();
+        if (step < 0 && current() === fresh) return up();
+      }
+      entering = main.items[main.active] === self ? 0 : step;
+      try { return originalWheel.apply(this, arguments); }
+      finally { entering = 0; }
+    }
     this.use = function (module) { Object.keys(module).forEach(function (name) {
       if (/^on[A-Z]/.test(name)) bus.follow(name.slice(2).toLowerCase(), function (args) { module[name].apply(self, args || []); });
     }); };
     this.emit = function (name) { bus.send(name.toLowerCase(), [].slice.call(arguments, 1)); };
-    this.create = function () { rowCount++; watching.create(); fresh.create(); html.append(watching.render()).append(fresh.render()); };
+    this.create = function () {
+      rowCount++; watching.create(); fresh.create(); html.append(watching.render()).append(fresh.render());
+      listeners.push(layout); layout();
+      if (outer && Array.isArray(main.items) && typeof outer.onWheel === 'function') {
+        originalWheel = outer.onWheel; outer.onWheel = wheel;
+      }
+    };
     this.render = function (js) { return js ? html[0] : html; };
-    this.toggle = function () { current().toggle(); };
-    this.destroy = function () { destroyed = true; rowCount--; watching.destroy(); fresh.destroy(); html.remove(); self.emit('destroy'); };
+    this.toggle = function () {
+      if (entering < 0 && !fresh.empty()) fresh.toggle();
+      else if (entering > 0 && !watching.empty()) watching.toggle();
+      else current().toggle();
+    };
+    this.destroy = function () {
+      destroyed = true; rowCount--;
+      if (outer && outer.onWheel === wheel) outer.onWheel = originalWheel;
+      listeners = listeners.filter(function (fn) { return fn !== layout; });
+      watching.destroy(); fresh.destroy(); html.remove(); self.emit('destroy');
+    };
   }
   window.$('head').append(window.$('<style></style>').text('.homelab-resume-row{padding:1em 0}' +
     '.homelab-resume-row.hide{display:none}' +
@@ -288,9 +342,9 @@
   L.ContentRows.add({name: 'homelab_continue', title: 'Продолжить просмотр', index: 0, screen: ['main'],
     // Resolve at once from the cached list: Main waits for its whole first
     // batch of rows, so a slow Lampac must not hold the home screen.
-    call: function () { return function (resolve) {
+    call: function (params) { return function (resolve) {
       context();
-      resolve({title: 'Продолжить просмотр', results: [{}], params: {createInstance: function () { return new ResumeRow(); }}});
+      resolve({title: 'Продолжить просмотр', results: [{}], params: {createInstance: function () { return new ResumeRow(params && params.activity && params.activity.component); }}});
       sync.pull(function () { load(); });
     }; }});
   window.homelabContinue = {list: list, resume: resume, load: load, dismiss: dismiss,

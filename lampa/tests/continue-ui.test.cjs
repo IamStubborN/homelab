@@ -5,9 +5,9 @@ const {harness, flush} = require('./ux-harness.cjs');
 // Fictional fixtures only.
 const hash = 'c'.repeat(40), DAY = 86400000;
 const saved = {card: 'tv_42', title: 'Series', kind: 'torrent', torrent: hash, index: 2, timeline: '123', season: 1, episode: 2, position: 30, duration: 120, observed: 1000};
-async function row(t, items, setup = () => {}) {
+async function row(t, items, setup = () => {}, params) {
   const h = harness(t); setup(h); h.run('mods/HomelabSync/continue.js'); let instance;
-  h.rows[0].call()(data => { instance = data.params.createInstance(); instance.create(); });
+  h.rows[0].call(params)(data => { instance = data.params.createInstance(); instance.create(); });
   h.calls[0].finish({version: 1, items}); await flush();
   const last = name => h.elements.filter(e => e.classes.has(name) && !e.removed).at(-1);
   const overlay = () => h.elements.filter(e => e.classes.has('homelab-resume-progress') && !e.removed).at(-1).find('.card-watched__body').children[0].find('span').content;
@@ -207,6 +207,77 @@ test('new episodes get their own line under the one being watched, which keeps i
   assert.equal(fresh.find('.homelab-resume-title').text(), 'Новые серии');
   assert.equal(tiles(watching), 1); assert.equal(tiles(fresh), 1);
   assert.equal(fresh.hasClass('hide'), false);
+});
+
+// Main sends vertical wheel steps straight to its own scroll, bypassing the
+// active row controller. Its default toggle handler scrolls to the whole group.
+async function home(t, items) {
+  const targets = [], main = {active: 0, items: []};
+  function next(step) {
+    main.active = Math.min(main.items.length - 1, main.active + Math.sign(step));
+    main.items[main.active]?.toggle();
+  }
+  main.scroll = {onWheel: next, update: node => targets.push(node)};
+  const h = await row(t, items, cachedMeta({season: 1, episode: 3, date: '2026-10-08'}), {activity: {component: main}});
+  main.items.push(h.row, {toggle: () => h.L.Controller.toggle('items_line')});
+  h.row.use({onToggle: () => main.scroll.update(h.row.render(true)), onDown: () => next(1), onUp: () => next(-1)});
+  return {...h, main, next, target: () => targets.at(-1), wheel: step => main.scroll.onWheel(step)};
+}
+
+const both = [finished, {...saved, card: 'tv_43', title: 'Other', observed: 900}];
+
+test('one vertical wheel step stops at each visible home line, including on the way back', async t => {
+  const h = await home(t, both);
+  // Mouse mode can start on Main without a focused card.
+  h.wheel(150);
+  assert.equal(h.main.active, 0, 'must not skip new episodes');
+  assert.equal(h.target(), lines(h).fresh);
+  h.wheel(150); assert.equal(h.main.active, 1);
+  h.wheel(-150); assert.equal(h.target(), lines(h).fresh);
+  h.wheel(-150); assert.equal(h.target(), lines(h).watching);
+  h.row.destroy();
+  assert.equal(h.main.scroll.onWheel, h.next);
+});
+
+test('scrolling beyond the final row does not wrap to the first line', async t => {
+  const h = await home(t, both);
+  h.main.items.length = 1;
+  h.wheel(150); h.wheel(150);
+  assert.equal(h.target() === lines(h).fresh, true);
+});
+
+test('remote navigation scrolls the actual line into view, not the combined group', async t => {
+  const h = await home(t, both);
+  h.row.toggle(); h.L.Controller.controllers.homelab_resume.down();
+  assert.equal(h.target(), lines(h).fresh);
+  h.L.Controller.controllers.homelab_resume.up();
+  assert.equal(h.target(), lines(h).watching);
+});
+
+test('a single populated home line takes one step and leaves other wheel handlers intact', async t => {
+  const h = await home(t, [finished]);
+  h.row.toggle();
+  assert.equal(h.target(), lines(h).fresh);
+  h.wheel(150); assert.equal(h.main.active, 1);
+  const replacement = () => {};
+  h.main.scroll.onWheel = replacement;
+  h.row.destroy(); assert.equal(h.main.scroll.onWheel, replacement);
+});
+
+test('removing the sole fresh card restores the empty message without jumping to the catalog', async t => {
+  const h = await home(t, [finished]);
+  h.row.toggle();
+  h.window.homelabContinue.dismiss('tv_42'); await flush();
+  assert.equal(h.main.active, 0);
+  assert.equal(h.target(), lines(h).watching);
+  assert.equal(lines(h).watching.hasClass('hide'), false);
+  h.wheel(150); assert.equal(h.main.active, 1);
+});
+
+test('wheel skips a missing fresh line in both directions', async t => {
+  const h = await home(t, [saved]);
+  h.wheel(150); assert.equal(h.main.active, 1);
+  h.wheel(-150); assert.equal(h.target(), lines(h).watching);
 });
 
 test('the remote walks down into new episodes and back up', async t => {

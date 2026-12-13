@@ -60,6 +60,10 @@ captured episode/progress and time rather than deriving another source's timelin
 refreshes preserve the page and focused card. The row is created at once from the
 last list cached on the device for the same identity/profile (Main waits for its
 first batch of rows) and updates when the pull and resume read complete.
+**Продолжить просмотр** and **Новые серии** share a single entry in the home
+screen editor. Each populated line is a separate vertical stop for the mouse
+wheel and arrow keys. The entry hooks only the owning Main scroll and restores
+its wheel handler on destruction. With no cards it shows one empty message.
 
 An episode past 90% (Lampa's own watched mark) is offered as the next episode
 from its start: within the season, or episode 1 of the next season when TMDB

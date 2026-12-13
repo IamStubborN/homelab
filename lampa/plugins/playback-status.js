@@ -5,7 +5,7 @@
   if (!L || !$ || window.homelabPlaybackStatus || !L.Player || !L.Player.listener || !L.PlayerVideo || !L.PlayerVideo.listener || !L.PlayerPanel || !L.Noty) return;
   if (![L.Player.playdata, L.Player.listener.follow, L.PlayerVideo.video,
     L.PlayerVideo.listener.follow, L.PlayerPanel.render, L.Noty.show, L.Player.opened].every(function (fn) { return typeof fn === 'function'; })) return;
-  window.homelabPlaybackStatus = {version: 14};
+  window.homelabPlaybackStatus = {version: 15};
   // The native loader covers fast starts. Explain a longer wait before attempting recovery.
   var BUFFER_DELAY = 5000, FROZEN = 3000, HUNG = 30000, ESCALATE = 15000, STATS_EVERY = 2000, CTRL = 'homelab_playback_card';
   var state = null, boundAudio = null, retryButton = null, sourceButton = null, voiceButton = null, card = null;
@@ -69,10 +69,7 @@
     toggle(sourceButton, (show || s.escalated) && canChoose(s));
   }
 
-  // ---- State card: one calm line about what is happening, actions when stuck.
-  // Lampa's own vocabulary: a modal__content panel (#262829, 1em radius, 1.5em
-  // padding), notice title and settings-description weights, a broadcast__scan
-  // bar and native simple-buttons; no colours or glows of its own.
+  // The compact wait message and the recovery menu share the same live region.
   var CSS = '.homelab-playback-card{position:fixed;left:0;right:0;top:50%;-webkit-transform:translateY(-50%);transform:translateY(-50%);padding:0 1em;text-align:center;pointer-events:none}' +
     '.homelab-playback-card__box{display:-webkit-inline-box;display:-webkit-inline-flex;display:inline-flex;-webkit-box-align:start;-webkit-align-items:flex-start;align-items:flex-start;width:32em;max-width:100%;box-sizing:border-box;padding:1.5em;text-align:left;background-color:#262829;border-radius:1em;pointer-events:auto;-webkit-animation:homelab-playback-in .2s ease-out;animation:homelab-playback-in .2s ease-out}' +
     '.homelab-playback-card__icon{-webkit-flex-shrink:0;flex-shrink:0;width:2.2em;height:2.2em;margin-right:1.2em}' +
@@ -86,8 +83,18 @@
     '.homelab-playback-card__bar{position:relative;height:.2em;margin-top:1em;border-radius:5em;background-color:rgba(255,255,255,.1);overflow:hidden}' +
     '.homelab-playback-card__fill{height:100%;width:0;border-radius:5em;background-color:#fff;-webkit-transition:width .6s ease-out;transition:width .6s ease-out}' +
     '.homelab-playback-card--alert .homelab-playback-card__fill{background-color:#d8c39a}' +
-    '.homelab-playback-card__actions{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;margin:1.2em -.3em -.3em}' +
-    '.homelab-playback-card__actions .simple-button{margin:.3em;white-space:nowrap}' +
+    '.homelab-playback-card--alert .homelab-playback-card__box{display:inline-block;position:relative;width:28em;max-height:92vh;overflow-y:auto;padding:1.35em;background:#202328;box-shadow:0 .7em 3em rgba(0,0,0,.4)}' +
+    '.homelab-playback-card--alert .homelab-playback-card__icon{position:absolute;top:1.4em;left:1.35em;width:1.55em;height:1.55em;margin:0}' +
+    '.homelab-playback-card--alert .homelab-playback-card__title{padding-left:1.58em;font-size:1.35em;font-weight:600}' +
+    '.homelab-playback-card--alert .homelab-playback-card__detail{font-size:1.06em;opacity:.91;margin-top:.7em}' +
+    '.homelab-playback-card--alert .homelab-playback-card__hint{font-size:.96em;opacity:.7;margin-top:.25em;overflow-wrap:break-word}' +
+    '.homelab-playback-card__actions{margin-top:1.1em}' +
+    '.homelab-playback-card__actions .simple-button{box-sizing:border-box;width:100%;margin:.38em 0 0;padding:.6em 1em;min-height:2.9em;height:auto;border-radius:.58em;font-size:1.12em;line-height:1.25;cursor:pointer}' +
+    '.homelab-playback-card__actions .simple-button:not(.focus){background:rgba(255,255,255,.075)}' +
+    '.homelab-playback-card__actions .simple-button>svg{width:1.18em;height:1.18em;flex-shrink:0}' +
+    '.homelab-playback-card__actions .simple-button>span{margin:0 0 0 .85em}' +
+    '.homelab-playback-card__actions .homelab-playback-card__exit:not(.focus){background:transparent;color:#c5c8cf}' +
+    '@media(max-height:480px){.homelab-playback-card--alert .homelab-playback-card__box{font-size:.88em}.homelab-playback-card__actions{margin-top:.65em}.homelab-playback-card__actions .simple-button{min-height:2.5em;margin-top:.25em}}' +
     // The card's own spinner is the one wait mark while it is shown.
     '.homelab-card-wait .player-video__loader{visibility:hidden!important}' +
     // Once playback has begun, Lampa's own spinner waits as long as the card.
@@ -99,6 +106,19 @@
     wait: '<svg class="homelab-playback-card__spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-opacity=".15" stroke-width="2"/><path d="M12 2a10 10 0 0 1 10 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
     alert: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1 5h2v7h-2zm0 9h2v2h-2z"/></svg>'
   };
+  function action(name, label, path) {
+    var button = $('<div class="simple-button selector hide homelab-playback-card__' + name + '" role="button">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + path + '"/></svg>' +
+      '<span>' + label + '</span></div>');
+    button.on('hover:focus', function () {
+      // Short screens may show only part of the list. Scroll just the dialog.
+      var box = card.box[0], row = button[0];
+      if (row.offsetTop < box.scrollTop) box.scrollTop = row.offsetTop;
+      else if (row.offsetTop + row.offsetHeight > box.scrollTop + box.clientHeight)
+        box.scrollTop = row.offsetTop + row.offsetHeight - box.clientHeight;
+    });
+    return button;
+  }
   function buttons() { return card ? [card.retry, card.source, card.voice, card.exit].filter(function (b) { return !b.hasClass('hide'); }) : []; }
   function preferred() {
     // After a retry that did not help, the other source is the better default.
@@ -130,10 +150,10 @@
       detail: $('<div class="homelab-playback-card__detail hide"></div>'), hint: $('<div class="homelab-playback-card__hint hide"></div>'),
       bar: $('<div class="homelab-playback-card__bar hide"></div>'), fill: $('<div class="homelab-playback-card__fill"></div>'),
       actions: $('<div class="homelab-playback-card__actions hide"></div>'),
-      retry: $('<div class="simple-button selector hide homelab-playback-card__retry"><span>Повторить</span></div>').on('hover:enter', function () { recover(true); }),
-      source: $('<div class="simple-button selector hide homelab-playback-card__source"><span>Другой источник</span></div>').on('hover:enter', function () { recover(false); }),
-      voice: $('<div class="simple-button selector hide homelab-playback-card__voice"><span>Другая озвучка</span></div>').on('hover:enter', chooseVoice),
-      exit: $('<div class="simple-button selector hide homelab-playback-card__exit"><span>Выйти</span></div>').on('hover:enter', function () {
+      retry: action('retry', 'Повторить', 'M3 4v6h6 M3.5 10a8.5 8.5 0 1 1 2 7.5').on('hover:enter', function () { recover(true); }),
+      source: action('source', 'Другой источник', 'M2 7l10-5 10 5-10 5z M3 12l9 4.5 9-4.5 M3 17l9 4.5 9-4.5').on('hover:enter', function () { recover(false); }),
+      voice: action('voice', 'Другая озвучка', 'M3 10v4 M7.5 6v12 M12 2v20 M16.5 7v10 M21 10v4').on('hover:enter', chooseVoice),
+      exit: action('exit', 'Выйти', 'M10 4H4v16h6 M10 12h11 M16 7l5 5-5 5').on('hover:enter', function () {
         if (!state || !valid(state) || !state.actionable) return;
         if (typeof L.Player.close === 'function') L.Player.close(); else dismiss();
       }),
@@ -150,8 +170,8 @@
         if (!card.visible || !buttons().length) return L.Controller.toggle('player');
         L.Controller.collectionSet(card.actions); L.Controller.collectionFocus(preferred()[0], card.actions);
       },
-      left: function () { moveFocus(-1); }, right: function () { moveFocus(1); }, up: function () {},
-      down: toPanel,
+      up: function () { moveFocus(-1); }, down: function () { moveFocus(1); },
+      left: function () { moveFocus(-1); }, right: function () { moveFocus(1); },
       gone: function () { [card.retry, card.source, card.voice, card.exit].forEach(function (b) { b.removeClass('focus'); }); },
       back: dismiss
     });
@@ -227,6 +247,26 @@
     return s.phase === 'preparing' || !s.playedOnce ? 'preparing' : 'buffering';
   }
   function elapsedText(ms) { var sec = Math.max(1, Math.floor(ms / 1000)); return sec < 60 ? sec + ' с' : Math.floor(sec / 60) + ' мин ' + sec % 60 + ' с'; }
+  function sourceLabel(s) {
+    var work = s.work, online = work.homelab_online;
+    if (!online) return s.hash ? 'Торрент' : '';
+    var id = online.provider;
+    var name = typeof id === 'string' && /^[a-z][a-z0-9_-]{0,29}$/i.test(id) ? id.charAt(0).toUpperCase() + id.slice(1) : 'Онлайн';
+    // Match the exact stream. Release titles and advertised maxima can differ.
+    var playing = s.video && (s.video.currentSrc || s.video.src);
+    if (s.usedReserve || playing && absolute(playing) !== absolute(work.url)) return name;
+    var quality = Object.keys(work.quality || {}).filter(function (key) {
+      return /^(?:[0-9]{3,4}p|4K)$/i.test(key) && typeof work.url === 'string' && work.quality[key] === work.url;
+    });
+    return name + (quality.length === 1 ? ' · ' + quality[0] : '');
+  }
+  function failureReason(s) {
+    var video = s.video, code = video && video.error && video.error.code;
+    if (code === 2) return 'Прервалось соединение с источником.';
+    if (code === 3) return 'Плеер не смог декодировать видео.';
+    if (code === 4 || video && video.networkState === 3) return 'Плеер не смог открыть поток.';
+    return s.playedOnce ? 'Воспроизведение прервалось.' : 'Плеер не смог загрузить данные.';
+  }
   function content(s, kind, elapsed, retry, source) {
     if (kind === 'switching') {
       var audio = L.HomelabGstAudio, returning = typeof audio.returning === 'function' && audio.returning(s.work);
@@ -237,8 +277,9 @@
     if (kind === 'buffering') return {title: 'Буферизация… ' + elapsedText(elapsed), detail: s.stats,
       hint: elapsed < ESCALATE ? '' : s.video && s.video.seeking ? 'Перемотка занимает больше времени, чем обычно' : 'Ждём данные от источника'};
     if (kind === 'recovering') return {title: 'Восстановление… ' + elapsedText(elapsed), detail: s.stats || 'Поток перезапускается автоматически', hint: ''};
-    var title = kind === 'failed' ? 'Не удалось воспроизвести' : s.seekStuck ? 'Перемотка не завершилась' : s.playedOnce ? 'Воспроизведение остановилось' : 'Видео не загружается';
-    return {title: title, detail: kind === 'stall' ? s.stats || (s.seekStuck ? 'Плеер не перешёл к выбранной позиции' : 'Нет прогресса за 30 с') : '',
+    if (kind === 'failed') return {title: 'Не удалось воспроизвести', detail: failureReason(s), hint: sourceLabel(s)};
+    var title = s.seekStuck ? 'Перемотка не завершилась' : s.playedOnce ? 'Воспроизведение остановилось' : 'Видео не загружается';
+    return {title: title, detail: s.stats || (s.seekStuck ? 'Плеер не перешёл к выбранной позиции' : 'Нет прогресса за 30 с'),
       hint: retry && source ? 'Повторите или выберите другой источник' : retry ? 'Попробуйте повторить' : source ? 'Выберите другой источник' : 'Закройте и откройте видео заново'};
   }
   // The player's state when an alert first shows, for `docker logs lampa-media`: no URL, no title.
@@ -249,6 +290,7 @@
       var ranges = video && video.buffered, end = ranges && ranges.length ? ranges.end(ranges.length - 1) : 0;
       var fields = {kind: kind, seekStuck: !!s.seekStuck, played: !!s.playedOnce, rs: video ? video.readyState : -1, ns: video ? video.networkState : -1,
         ahead: Math.round((end - (video ? video.currentTime : 0)) * 10) / 10, paused: !!(video && video.paused), seeking: !!(video && video.seeking), torrent: s.stats || ''};
+      if (video && video.error && [1, 2, 3, 4].indexOf(video.error.code) >= 0) fields.mediaCode = video.error.code;
       // The log keeps flat short strings: the hls.js trail goes as up to five
       // `ev1`… chunks of its newest events.
       var trail = s.work && typeof s.work.homelab_hls_trail === 'function' ? s.work.homelab_hls_trail() : null;
@@ -274,6 +316,7 @@
     var kind = kindOf(s), now = Date.now(), waiting = kind === 'preparing' || kind === 'buffering' || kind === 'recovering' || kind === 'switching';
     if (kind !== s.kind) {
       if (waiting || !kind) s.since = now;
+      if (kind === 'failed' || kind === 'stall') diagnose(s, kind);
       s.kind = kind; s.dismissed = false; s.offered = false; s.autoFocus = false;
       if (s.escalated) { s.escalated = false; actions(s, s.actionable); }
     }
@@ -290,13 +333,12 @@
     if (changed) {
       if (c.layout.split(':')[0] !== layout.split(':')[0]) {
         c.icon.html(waiting ? ICON.wait : ICON.alert); c.root.toggleClass('homelab-playback-card--alert', !waiting);
-        if (!waiting) diagnose(s, kind);
       }
       c.retry.toggleClass('hide', !retry); c.source.toggleClass('hide', !source); c.voice.toggleClass('hide', !voice);
       c.exit.toggleClass('hide', !s.actionable); c.actions.toggleClass('hide', !s.actionable && !source);
       c.layout = layout;
     }
-    if (!c.visible) { c.visible = true; c.root.removeClass('hide'); }
+    if (!c.visible) { c.visible = true; c.root.removeClass('hide'); c.box[0].scrollTop = 0; }
     // One spinner: while the card is up, it alone marks the wait (its own icon, or the alert).
     c.player.addClass('homelab-card-wait');
     if (waiting) c.timer = setTimeout(render, 1000 - elapsed % 1000);

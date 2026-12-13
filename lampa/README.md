@@ -123,12 +123,13 @@ Retry is shown only when the current source can be retried and GST is not alread
 recovering on its own, and Lampa's own switch to a reserve URL is not a failure.
 The card takes the remote only from the bare player, never from the panel (the
 user may be seeking away from a broken spot) or a menu, and once per state:
-Retry is focused first, Other source after a retry that did not help. Left/Right
-move between the actions and hand off to the panel at the edges, Down opens the
-panel. Back on an automatically focused card hides it and still acts as the
-player's Back; after the user moved focus, Back only hides it. The panel keeps
-the actions. Phase changes never produce notifications or raw error text,
-and recovery never switches automatically. Online play/pause and clicks on the
+The vertical list starts on Retry and suggests Other source if a retry
+fails. Up/Down move between available actions, with Left/Right retained
+as shortcuts. Moving past an edge hands control to the panel. Back exits
+the player. The alert shows a plain-language reason based on the media
+error and the source when available. It shows a resolution only if a single
+quality entry matches the URL. The numeric media error code is included
+in the stall report. Raw error messages stay out of the card. Online play/pause and clicks on the
 video can also resume a buffered seek stuck
 for at least ten seconds while paused, even when Lampa's loading gate suppresses
 the native play event. Automatic recovery can reload a compatible stream once

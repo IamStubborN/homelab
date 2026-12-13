@@ -229,14 +229,18 @@ test('the failure card focuses Retry first, Other source after a retry that fail
   h.videoEvent('error', {fatal: true, error: 'http://private.example/?token=secret'});
   const c = card(h);
   assert.ok(shown(c.root)); assert.equal(c.title.text(), 'Не удалось воспроизвести');
-  assert.equal(c.hint.text(), 'Повторите или выберите другой источник');
+  assert.equal(c.hint.text(), 'Торрент');
+  assert.match(c.detail.text(), /загрузить данные/);
   assert.ok(![c.title, c.detail, c.hint].some(node => /token|http|Error/.test(node.text())), 'no raw error text');
   assert.ok(shown(c.retry) && shown(c.source)); assert.equal(controllerName(h), 'homelab_playback_card'); assert.equal(log.at(-1), c.retry);
   c.retry.trigger('hover:enter'); assert.equal(h.retryCount(), 1);
   assert.equal(controllerName(h), 'player', 'a running retry leaves the card');
   h.tick(6000); h.videoEvent('error', {fatal: true});
   assert.equal(controllerName(h), 'homelab_playback_card'); assert.equal(log.at(-1), c.source, 'a retry already failed once');
-  h.L.Controller.controllers.homelab_playback_card.down(); assert.equal(controllerName(h), 'player_panel');
+  const nav = h.L.Controller.controllers.homelab_playback_card;
+  c.source.addClass('focus'); nav.down(); assert.equal(log.at(-1), c.voice);
+  c.source.removeClass('focus'); c.voice.addClass('focus'); nav.up(); assert.equal(log.at(-1), c.source);
+  c.voice.removeClass('focus'); c.exit.addClass('focus'); nav.down(); assert.equal(controllerName(h), 'player_panel');
   h.video().fire('pause'); h.videoEvent('error', {fatal: true}); assert.equal(controllerName(h), 'player_panel', 'the card does not pull the remote back');
   h.L.Controller.toggle('homelab_playback_card');
   let backs = 0; h.L.Controller.back = () => { backs++; };
@@ -853,4 +857,61 @@ for (const mode of ['hidden', 'single', 'GST']) test('voice button needs an avai
   h.videoEvent('error', {fatal: true});
   assert.ok(!shown(card(h).voice));
   assert.ok(!shown(h.elements.find(e => e.classes.has('homelab-playback-voice'))));
+});
+
+for (const [code, reason] of [[2, /соединение/i], [3, /декодировать/i], [4, /открыть поток/i]]) {
+  test('native failure shows safe cause and exact source for media error ' + code, t => {
+    const h = harness(t), video = realistic(h);
+    h.window.HomelabSources = {recover: () => true};
+    h.run('plugins/playback-status.js');
+    const url = 'https://video.example/clip.mp4?token=private';
+    h.start({card: {id: 42}, homelab_online: {provider: 'filmix'}, url, quality: {'480p': url}, homelab_claimed: 2160});
+    const reports = []; h.L.HomelabGstAudio.report = (name, data) => reports.push(data);
+    video.networkState = 3; video.error = {code, message: url};
+    h.videoEvent('error', {fatal: true, error: url});
+    const c = card(h);
+    assert.deepEqual(reports.map(r => r.mediaCode), [code]);
+    assert.doesNotMatch(JSON.stringify(reports), /private|http/);
+    assert.match(c.detail.text(), reason);
+    assert.equal(c.hint.text(), 'Filmix · 480p');
+    assert.doesNotMatch(c.detail.text() + c.hint.text(), /private|http|429|2160|4K/);
+    assert.ok([c.retry, c.source, c.voice, c.exit].every(shown));
+  });
+}
+
+test('vertical movement skips unavailable actions and stops at the panel', t => {
+  const h = harness(t), log = focusLog(h);
+  h.L.HomelabGstAudio.canRetry = () => true;
+  realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
+  h.videoEvent('error', {fatal: true});
+  const c = card(h), nav = h.L.Controller.controllers.homelab_playback_card;
+  c.retry.addClass('focus'); nav.down(); assert.equal(log.at(-1), c.exit);
+  c.retry.removeClass('focus'); c.exit.addClass('focus'); nav.up(); assert.equal(log.at(-1), c.retry);
+  nav.down(); assert.equal(controllerName(h), 'player_panel');
+});
+
+test('the reserve stream never inherits a quality badge from the failed primary', t => {
+  const h = harness(t); upstreamReserve(h); realistic(h); h.run('plugins/playback-status.js');
+  const url = 'https://media.example/main.mp4';
+  h.start({card: {id: 42}, homelab_online: {provider: 'one'}, url, quality: {'480p': url}, url_reserve: 'https://media.example/second.mp4'});
+  h.videoEvent('error', {fatal: true}); h.tick(0);
+  h.videoEvent('error', {fatal: true});
+  assert.equal(card(h).hint.text(), 'One');
+});
+
+test('each failed session reports its own media error even if the layout stays the same', t => {
+  const h = harness(t), codes = [];
+  h.L.HomelabGstAudio.report = (name, data) => codes.push(data.mediaCode);
+  h.run('plugins/playback-status.js');
+  for (const code of [2, 3]) {
+    h.replaceVideo();
+    const video = realistic(h);
+    const url = 'https://media.example/main.mp4';
+    h.start({card: {id: 42}, homelab_online: {provider: 'one'}, url, quality: {'480p': url}});
+    video.error = {code}; video.currentSrc = 'https://media.example/changed.mp4';
+    h.videoEvent('error', {fatal: true}); video.fire('error');
+    h.destroy();
+  }
+  assert.deepEqual(codes, [2, 3]);
+  assert.equal(card(h).hint.text(), 'One');
 });

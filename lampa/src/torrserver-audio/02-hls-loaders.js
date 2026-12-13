@@ -428,6 +428,7 @@
         var disposed = false;
         var handled = new WeakSet();
         var abandoned = false;
+        var rollingBack = false;
         var cancelPauseRestore = function () {};
 
         function clearDeadline() {
@@ -435,31 +436,40 @@
           deadlineTimer = null;
         }
 
-        function finishFailure() {
+        function obsolete() {
+          return disposed || Lampa.Player.playdata() !== work || hls.media && hls.media !== Lampa.PlayerVideo.video();
+        }
+
+        function finishFailure(notice) {
           if (disposed || terminated) return;
           terminated = true;
-          phase('failed', work);
           clearDeadline();
           clearTimeout(timer);
           timer = null;
           hls.stopLoad();
           cancelPauseRestore();
+          if (active && active.work === work) {
+            rollingBack = failSwitch(active, notice);
+            if (rollingBack || active.switchFailed) return;
+          }
+          phase('failed', work);
           // Also cancel a pending track probe/restore: it must not restart a
           // stream after the application has received a terminal error.
           if (active && active.work === work) clear();
         }
 
         function beginDeadline() {
-          if (disposed || terminated || deadlineTimer !== null) return;
+          if (terminated || obsolete() || deadlineTimer !== null) return;
           // One deadline includes loader retries and task recreation. Only a
           // buffered main fragment proves recovery, not another manifest load.
           deadlineTimer = setTimeout(function () {
             deadlineTimer = null;
-            if (disposed || Lampa.Player.playdata() !== work) return;
+            if (obsolete()) return;
             // A paused video with frames buffered ahead is not stuck: hls.js
             // loads nothing while the buffer is full. Count again from resume.
             if (hls.media && hls.media.paused && bufferedAhead(hls.media) >= 1) return beginDeadline();
             finishFailure();
+            if (rollingBack) return;
             hls.trigger(BaseHls.Events.ERROR, Object.assign({}, lastError || {
               type: BaseHls.ErrorTypes.NETWORK_ERROR,
               details: 'manifestLoadTimeOut'
@@ -506,7 +516,21 @@
 
         function recover(data) {
           if (handled.has(data)) return true;
-          if (!disposed && !terminated && data.response && /^Homelab audio:/.test(data.response.text || '')) {
+          var layout = data.response && /^Homelab audio:/.test(data.response.text || '');
+          if (!disposed && !terminated && switching(work) && work.homelab_external_audio &&
+              (layout || data.fatal && audioRenditionError(data))) {
+            var failed = selectedTrack(active, masterUrl(work));
+            markExternalFailure(failed, layout);
+            var name = failed ? 'Озвучка «' + audioName(failed) + '»' : 'Внешняя озвучка';
+            var previous = active.change.previous;
+            finishFailure(name + (layout ? ' не подходит к этому видео' : ' недоступна') +
+              (previous && previous.external ? ' — возвращаю прежнюю' : ' — включена встроенная'));
+            if (rollingBack) {
+              handled.add(data);
+              return true;
+            }
+          }
+          if (!disposed && !terminated && layout) {
             // A loader transform failed; retrying the same bytes cannot help.
             handled.add(data);
             if (!abandoned && !embeddedFallback(work)) {
@@ -549,7 +573,7 @@
           phase('recovering', work);
           timer = setTimeout(function () {
             timer = null;
-            if (disposed || terminated || Lampa.Player.playdata() !== work) return;
+            if (terminated || obsolete()) return;
             var position = hls.media && hls.media.currentTime || 0;
             // A not-yet-started video is initially paused too. An explicit
             // Lampa pause must survive even before metadata or the first frame.
@@ -582,8 +606,10 @@
         hls.on = function (event, callback, context) {
           if (event !== BaseHls.Events.ERROR) return listen(event, callback, context);
           return listen(event, function (name, data) {
+            if (obsolete() || rollingBack) return;
             if (!recover(data)) {
               if (data.fatal && Lampa.Player.playdata() === work) finishFailure();
+              if (rollingBack) return;
               // Lampa treats this exact reason as a raw-video URL and starts
               // native playback. Our GST endpoint is always HLS: report the
               // parse error instead of restarting a released task unbounded.

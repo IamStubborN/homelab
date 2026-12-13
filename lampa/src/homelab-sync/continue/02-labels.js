@@ -25,43 +25,71 @@
     }
     return item.kind !== 'online' && item.torrent ? 'Торрент' : '';
   }
+  function advance(item, next, fresh) {
+    var value = Object.assign({}, item, {season: next.season, episode: next.episode, position: 0, advance: {season: item.season, episode: item.episode}});
+    if (fresh) value.fresh = true;
+    if (next.season !== item.season) delete value.online;
+    return value;
+  }
+  function displayItem(item) {
+    if (!item || !candidate(item)) return;
+    var plan = projection[item.card];
+    if (plan && plan.stamp === fingerprint(item)) {
+      if (!plan.tile) return;
+      return plan.tile.next ? advance(item, plan.tile.next, plan.tile.fresh) : item;
+    }
+    if (!watched(item)) return item;
+    var seasons = item.seasons, next = nextEpisode(item, seasons);
+    if (!next) return;
+    // Source numbering can split a season that TMDB lists as a single season.
+    var aired = (!seasons || seasons[item.season] !== undefined) && item.aired;
+    // TMDB lists announced episodes too: an episode that has not aired yet is nothing to continue.
+    if (aired && next.season !== 0 && (next.season > aired.season || next.season === aired.season && next.episode > aired.episode)) return;
+    var airedAt = aired ? Date.parse(aired.date + 'T00:00:00Z') : NaN;
+    return advance(item, next, Number.isFinite(airedAt) && airedAt > item.observed && next.season !== 0);
+  }
+  function findEntry(cardKey) {
+    return displayItem(merged().find(function (item) { return item.card === cardKey; }));
+  }
   function list() {
-    var result = [];
-    merged().forEach(function (item) {
-      if (item.deleted || !(item.duration > 0)) return;
-      if (watched(item)) {
-        if (item.card.indexOf('tv_') !== 0) return;
-        var known = metadata[item.card] || remembered[item.card], seasons = known && known.seasons, next = nextEpisode(item, seasons);
-        if (!next) return;
-        // Source numbering can split a season that TMDB lists as a single season.
-        var aired = known && (!seasons || seasons[item.season] !== undefined) && known.aired;
-        // TMDB lists announced episodes too: an episode that has not aired yet is nothing to continue.
-        if (aired && next.season !== 0 && (next.season > aired.season || next.season === aired.season && next.episode > aired.episode)) return;
-        var value = Object.assign({}, item, {season: next.season, episode: next.episode, position: 0, advance: {season: item.season, episode: item.episode}});
-        // Episodes released after the last viewing are new: they lead the row and say so.
-        var airedAt = aired ? Date.parse(aired.date + 'T00:00:00Z') : NaN;
-        if (Number.isFinite(airedAt) && airedAt > item.observed && next.season !== 0) value.fresh = true;
-        // A native season index cannot be derived for another season.
-        if (next.season !== item.season) delete value.online;
-        result.push(value);
-      } else if (item.position > 1) result.push(item);
-    });
+    var result = merged().map(displayItem).filter(Boolean);
     return result.sort(function (a, b) { return (b.fresh ? 1 : 0) - (a.fresh ? 1 : 0) || b.observed - a.observed; }).slice(0, 20);
   }
-  function enrich() {
+  var metadataTimers = {}, metadataDirty = false;
+  function enrich(withRead) {
     if (!L.Api.sources || !L.Api.sources.tmdb || !L.Api.sources.tmdb.get) return;
-    var key = context();
-    merged().forEach(function (item) {
-      if (resolving[item.card] || item.deleted) return;
-      if (!item.title || item.card.indexOf('tv_') === 0 && watched(item) && !(metadata[item.card] && metadata[item.card].seasons)) { resolving[item.card] = true; metadataQueue.push(item); }
+    var key = context(), owner = generation, now = Date.now(), busy = false, dirty = false;
+    // Hidden series need a new schedule too. Limit title lookups to visible cards.
+    function queueTitles() {
+      list().forEach(function (item) {
+        if (!item.title && !(resolving[item.card] > Date.now())) enqueueLookup(item);
+      });
+    }
+    queueTitles();
+    var schedules = merged().filter(function (item) {
+      return !item.deleted && watched(item) && hasEpisode(item) && !(resolving[item.card] > now);
     });
+    // Check schedules separately from visible titles. Rotate through large
+    // histories before retrying previously queried series.
+    schedules.sort(function (a, b) { return (resolving[a.card] || 0) - (resolving[b.card] || 0) || b.observed - a.observed; })
+      .slice(0, 20).forEach(enqueueLookup);
+    function enqueueLookup(item) {
+      resolving[item.card] = Infinity; metadataQueue.push(item);
+    }
     function work() {
-      if (context() !== key) return;
+      if (busy || context() !== key || owner !== generation) return;
+      busy = true;
       while (metadataRunning < 4 && metadataQueue.length) {
         (function (item) {
           metadataRunning++;
+          var settled = false;
+          metadataTimers[item.card] = setTimeout(function () { complete(); }, 10000);
           function complete(data) {
-            if (context() !== key) return;
+            if (context() !== key || owner !== generation) return;
+            if (settled) return;
+            settled = true;
+            clearTimeout(metadataTimers[item.card]); delete metadataTimers[item.card];
+            resolving[item.card] = Date.now() + 60000;
             if (data) {
               var value = {};
               if (data.name || data.title) value.title = plain(data.name || data.title);
@@ -74,13 +102,33 @@
               var aired = data.last_episode_to_air;
               if (aired && Number.isInteger(aired.season_number) && Number.isInteger(aired.episode_number) && /^\d{4}-\d{2}-\d{2}$/.test(aired.air_date || ''))
                 value.aired = {season: aired.season_number, episode: aired.episode_number, date: aired.air_date};
-              metadata[item.card] = value; persist();
+              if (value.title || value.seasons || value.aired) {
+                metadata[item.card] = Object.assign({}, remembered[item.card], metadata[item.card], value);
+                // Only a known schedule earns a long freshness window.
+                // A title-only lookup before completion did not check it.
+                if (value.seasons && value.aired && (item.title || value.title)) resolving[item.card] = Date.now() + 6 * 3600000;
+                else if (value.title && !item.advance && !watched(item)) resolving[item.card] = 0;
+                mergeCache = null;
+                dirty = metadataDirty = true;
+                // A changed schedule may expose an untitled card while other
+                // requests are still queued. Those requests can all fail.
+                if (value.seasons || value.aired) queueTitles();
+              }
             }
-            metadataRunning--; publish(); work();
+            metadataRunning--; work();
           }
-          L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, complete, function () { complete(); });
+          try { L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, complete, function () { complete(); }); }
+          catch (_) { complete(); }
         })(metadataQueue.shift());
       }
+      busy = false;
+      if (dirty) {
+        dirty = false;
+        publish();
+      }
+      if (!metadataRunning && metadataDirty && !initial && owner === generation) persist();
     }
+    var initial = withRead;
     work();
+    initial = false;
   }

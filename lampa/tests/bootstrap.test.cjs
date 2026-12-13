@@ -35,10 +35,10 @@ function harness(android, initial = {}) {
       gstWork: () => storage.get('torrserver_gts') && gstAvailable,
     },
   };
-  const context = { Lampa, window: { location: { origin: 'https://lampa.test' } } };
+  const context = { Lampa, URL, window: { location: { origin: 'https://lampa.test' } } };
   vm.runInNewContext(bootstrap, context, { filename: 'lampainit-invc.js' });
   return {
-    hooks: context.lampainit_invc, storage, choices, listeners, writes, probes, Lampa,
+    context, hooks: context.lampainit_invc, storage, choices, listeners, writes, probes, Lampa,
     set: Lampa.Storage.set,
     gstWork: Lampa.Torserver.gstWork,
     finishProbe() {
@@ -176,4 +176,238 @@ test('retired plugins leave the stored list on the first hook, before Lampa load
   const writes = h.writes.length; h.hooks.appload();
   assert.equal(h.writes.filter(item => item.name === 'plugins').length, 1, 'a clean list is not rewritten');
   assert.ok(h.writes.length >= writes);
+});
+
+test('startup reconciles system settings without rewriting unchanged values on restart', () => {
+  const h = harness(false);
+  h.hooks.appload();
+  h.hooks.appready();
+  assert.equal(h.storage.get('jackett_url'), 'https://lampa.test/jacred');
+  assert.equal(h.storage.get('torrserver_url'), 'https://lampa.test/torrserver');
+  assert.equal(h.storage.get('homelab_settings_version'), 1);
+  assert.equal(h.storage.get('video_quality_default'), '2160');
+  const restart = harness(false, Object.fromEntries(h.storage));
+  restart.hooks.appload();
+  restart.hooks.appready();
+  assert.deepEqual(restart.writes, []);
+});
+
+test('legacy backup upgrades once and retains preferences when the device changes', () => {
+  const h = harness(true, {
+    jackett_url: 'https://old.example/', prowlarr_key: 'obsolete', prowlarr_url: '/old',
+    parse_timeout: '10', online_balanser: 'custom', video_quality_default: '720',
+    player_torrent: 'android', torrserver_gts: true
+  });
+  h.hooks.appload();
+  assert.equal(h.storage.has('prowlarr_key'), false);
+  assert.equal(h.storage.has('prowlarr_url'), false);
+  assert.equal(h.storage.get('homelab_settings_version'), 1);
+  assert.equal(h.storage.get('torrserver_gts'), false);
+  assert.equal(h.storage.get('jackett_url'), 'https://lampa.test/jacred');
+  for (const key of ['parse_timeout', 'online_balanser', 'video_quality_default', 'player_torrent']) {
+    assert.ok(!h.writes.some(write => write.name === key), key);
+  }
+  const newer = harness(false, { homelab_settings_version: 2, video_quality_default: '1080' });
+  newer.hooks.appready();
+  assert.equal(newer.storage.get('homelab_settings_version'), 2);
+  assert.equal(newer.storage.get('video_quality_default'), '1080');
+});
+
+test('running the injected bootstrap twice shares lifecycle, probes and listeners', () => {
+  const h = harness(true, {player_torrent: 'inner'});
+  h.hooks.appready();
+  vm.runInNewContext(bootstrap, h.context);
+  h.context.lampainit_invc.appready();
+  assert.equal(h.listeners.length, 1);
+  assert.equal(h.probes.length, 1);
+});
+
+test('after IndexedDB recovery Lampac defaults give way to the saved choices and local parser', () => {
+  const h = harness(false);
+  const storage = h.Lampa.Storage;
+  storage.task = () => {};
+  storage.erase = storage.remove;
+  storage.remove = () => assert.fail('sync list removal cannot delete a scalar');
+  storage.value = key => String(h.storage.get(key) ?? '');
+  h.hooks.appload();
+  assert.equal(h.storage.has('video_quality_default'), false);
+  assert.equal(h.storage.has('homelab_settings_version'), false);
+  const restored = {source: 'tmdb', video_quality_default: '1080', poster_size: 'w500', proxy_tmdb: false};
+  for (const [key, value] of Object.entries(restored)) h.storage.set(key, value);
+  h.storage.set('prowlarr_key', 'obsolete');
+  h.hooks.appready();
+  assert.equal(h.storage.has('prowlarr_key'), false);
+  // Lampac's start() writes its own defaults between the two hooks.
+  for (const [key, value] of Object.entries({
+    lampac_initiale: 'true', source: 'cub', video_quality_default: '2160', poster_size: 'w300',
+    proxy_tmdb: true, jackett_key: '1', jackett_url: 'https://old.example'
+  })) storage.set(key, value);
+  h.hooks.first_initiale();
+  for (const [key, value] of Object.entries(restored)) assert.equal(h.storage.get(key), value);
+  assert.equal(h.storage.get('jackett_url'), 'https://lampa.test/jacred');
+  assert.equal(h.storage.get('jackett_key'), '');
+  const before = h.writes.length;
+  h.hooks.first_initiale();
+  assert.equal(h.writes.length, before);
+});
+
+function loader(entries = []) {
+  const h = harness(false, {plugins: entries});
+  const requests = [], loaded = [];
+  function dispatch(items, complete, error, success) {
+    for (const url of items) {
+      requests.push(url);
+      if (url.includes('fail')) error?.(url);
+      else success?.(url);
+    }
+    if (complete) complete();
+  }
+  h.Lampa.Utils = {putScriptAsync: dispatch, putScript: dispatch};
+  h.Lampa.Plugins = {
+    get: () => entries.slice(), save() {}, loaded: () => loaded,
+    add(entry) { entries.push(entry); this.push(entry); },
+    push(entry) {
+      if (entry.status != 1 || loaded.includes(entry.url)) return;
+      loaded.push(entry.url);
+      const params = 'email=private&logged=true&reset=0.25&origin=local';
+      h.Lampa.Utils.putScriptAsync([entry.url + (entry.url.includes('?') ? '&' : '?') + params]);
+    }
+  };
+  h.hooks.appload();
+  return {...h, requests, entries};
+}
+
+test('Lampac adds and then inserts the same built-ins, but only the account-aware scripts execute', () => {
+  const h = loader();
+  h.hooks.appready();
+  const urls = ['tracks', 'timecode', 'homelab-sync', 'online', 'tmdbproxy', 'cubproxy', 'dorama']
+    .map(name => 'https://lampa.test/' + name + '.js');
+  for (const url of urls) h.Lampa.Plugins.add({url, status: 1});
+  let done = 0;
+  h.Lampa.Utils.putScript(urls, () => done++);
+  h.hooks.appready();
+  assert.equal(done, 1);
+  assert.equal(h.entries.length, 12);
+  assert.equal(h.requests.length, 12);
+  assert.ok(h.requests.every(url => url.includes('logged=true')));
+  const stats = h.hooks.diagnostics();
+  assert.equal(stats.filter(item => item.repeats === 1).length, 7);
+  assert.ok(stats.every(item => item.result === 'loaded' && item.durationMs >= 0));
+  assert.doesNotMatch(JSON.stringify(stats), /https|lampa.test|private|email|origin|logged/);
+});
+
+test('pinned and disabled plugins survive a registry restore without installing an unversioned copy', () => {
+  const h = loader([
+    {url: '/plugins/homelab/chapters.js?v=3', status: 0},
+    {url: 'https://lampa.test/plugins/homelab/intro-skip.js?v=4', status: 1}
+  ]);
+  h.hooks.appready();
+  assert.equal(h.entries.length, 5);
+  h.Lampa.Utils.putScriptAsync(['/plugins/homelab/chapters.js?v=3&logged=false&reset=1&origin=local']);
+  assert.ok(h.requests.every(url => !url.includes('chapters')));
+  assert.equal(h.requests.filter(url => url.includes('intro-skip.js?v=4')).length, 1);
+  assert.equal(h.hooks.diagnostics().find(item => item.id === 'chapters').result, 'disabled');
+});
+
+test('loader normalizes URL variants but keeps versions, auth scopes, and third-party scripts independent', () => {
+  const h = loader();
+  const scripts = [
+    '/tracks.js?v=1&token=A&reset=1', 'https://lampa.test:443/tracks.js?token=A&v=1&reset=2#link',
+    '/tracks.js?v=1&token=B', '/tracks.js?v=2&token=A',
+    '/tracks/js/first-private', '/tracks/js/second-private', '/tracks/js/first-private',
+    '/tracks.js?email=a&logged=true', '/tracks.js?email=b&logged=true',
+    'https://other.example/tracks.js', 'https://other.example/tracks.js',
+    '/timecode.js?v=secret-value&token=fail'
+  ];
+  let errors = 0, successes = 0, done = 0;
+  h.Lampa.Utils.putScriptAsync(scripts, () => done++, () => errors++, () => successes++);
+  assert.equal(h.requests.length, 10);
+  assert.equal(done, 1);
+  assert.equal(errors, 1);
+  assert.equal(successes, 9);
+  const stats = h.hooks.diagnostics();
+  assert.equal(stats.length, 8);
+  assert.equal(stats.filter(item => item.version === '1').length, 2);
+  assert.equal(stats.find(item => item.id === 'timecode').result, 'error');
+  assert.doesNotMatch(JSON.stringify(stats), /https|private|secret|email|token|fail/);
+  h.Lampa.Utils.putScriptAsync([scripts.at(-1)], null, () => errors++);
+  assert.equal(errors, 2, 'failure does not suppress an explicit retry');
+});
+
+test('in-flight loads keep one request per account and preserve completion of a mixed batch', () => {
+  const h = harness(false), calls = [];
+  h.Lampa.Utils = {putScriptAsync(items, complete, error, success) {
+    calls.push({items, complete, error, success});
+  }};
+  h.hooks.appload();
+  const script = '/privateinit.js?account_email=private&uid=A';
+  h.Lampa.Utils.putScriptAsync([script]);
+  let completed = 0;
+  h.Lampa.Utils.putScriptAsync([script, '/other.js', script + '2'], () => completed++);
+  assert.deepEqual(calls[1].items, ['/other.js', script + '2']);
+  assert.equal(completed, 0);
+  calls[1].complete();
+  calls[0].success(script);
+  assert.equal(completed, 1);
+  assert.equal(h.hooks.diagnostics()[0].result, 'loaded');
+  assert.equal(h.hooks.diagnostics()[0].repeats, 1);
+  assert.doesNotMatch(JSON.stringify(h.hooks.diagnostics()), /account_email|uid=|private&/);
+});
+
+const online = fs.readFileSync(path.join(__dirname, '../mods/HomelabSync/online.js'), 'utf8');
+function loadPicker(h, assets) {
+  Object.assign(h.context.window, {Lampa: h.Lampa, homelabSyncConfig: {url: 'https://lampa.test', assets}});
+  vm.runInNewContext(online, h.context);
+  assert.equal(h.context.window.homelabSourcesLoading, false);
+}
+
+test('online auto-loader respects disabled picker entries across asset version changes', () => {
+  const h = loader([
+    {url: '/plugins/homelab/common-sources.js', status: 0},
+    {url: 'https://lampa.test/plugins/homelab/playlist-thumbnails.js?v=3', status: 0}
+  ]);
+  loadPicker(h, {sources: 'abc', thumbnails: 'def'});
+  loadPicker(h);
+  assert.deepEqual(h.requests, []);
+  assert.ok(h.hooks.diagnostics().every(item => item.result === 'disabled'));
+});
+
+test('online leaves pinned picker scripts to the registry and keeps credentials separate', () => {
+  const h = loader([
+    {url: '/plugins/homelab/common-sources.js?v=1', status: 1},
+    {url: '/plugins/homelab/playlist-thumbnails.js?token=other&v=1', status: 0}
+  ]);
+  h.Lampa.Plugins.push(h.entries[0]);
+  loadPicker(h, {sources: 'abc', thumbnails: 'def'});
+  assert.equal(h.requests.length, 2);
+  assert.match(h.requests[0], /common-sources\.js\?v=1&email=/);
+  assert.match(h.requests[1], /playlist-thumbnails\.js\?v=def$/);
+});
+
+test('a concurrent native load can still execute the registered picker version', () => {
+  const h = loader([{url: '/plugins/homelab/common-sources.js?v=1', status: 1}]);
+  h.context.window.homelabSourcesLoading = true;
+  h.Lampa.Utils.putScriptAsync([h.entries[0].url]);
+  assert.deepEqual(h.requests, [h.entries[0].url]);
+});
+
+test('first-run defaults and restoration do not become manual profile edits', async () => {
+  const h = harness(false, {video_quality_default: '720'});
+  const edits = [];
+  h.Lampa.Storage.listener.follow('change', event => {
+    if (event.name === 'video_quality_default' && !h.hooks.initializing()) edits.push(event.value);
+  });
+  h.hooks.appready();
+  h.set('lampac_initiale', 'true');
+  h.set('video_quality_default', '2160');
+  h.hooks.first_initiale();
+  assert.equal(h.storage.get('video_quality_default'), '720');
+  h.set('video_quality_default', '1080');
+  assert.deepEqual(edits, ['1080']);
+  h.hooks.appready();
+  assert.equal(h.hooks.initializing(), false);
+  const interrupted = harness(false);
+  interrupted.hooks.appready();
+  await Promise.resolve();
+  assert.equal(interrupted.hooks.initializing(), false, 'a missing first_initiale must not disable later edits');
 });

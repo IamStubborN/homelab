@@ -1,9 +1,7 @@
 (function install() {
   'use strict';
-  if (!window.appready) {
-    if (window.Lampa && Lampa.Listener) Lampa.Listener.follow('app', function (event) { if (event.type === 'ready') install(); });
-    return;
-  }
+  // @include shared/when-ready.js
+  if (!window.appready) return whenReady('sources', install);
   var L = window.Lampa, sync = window.HomelabSync, $ = window.$;
   var COMPONENT = 'homelab_sources', PLAY = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
   var CHECK = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>';
@@ -16,7 +14,7 @@
     });
     return;
   }
-  // probeCache: per page session, bounded, 30 min TTL; reopening the picker reuses measured qualities and own 404/410s.
+  // probeCache: per page session, bounded. Measurements last 30 min, local 404/410 responses one minute.
   // paceAt: per-provider pacing, so one slow or strict provider never holds the others back.
   var parserOwner = null, paceAt = {}, probeCache = {keys: [], values: {}}, idsCache = {}, CATALOG_PARALLEL = 5, PACE = 350;
   function paced(provider) {

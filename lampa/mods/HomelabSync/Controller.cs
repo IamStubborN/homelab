@@ -18,10 +18,11 @@ public class HomelabSyncController : BaseController
     {
         Response.Headers["Cache-Control"] = "no-store";
         var config = JsonSerializer.Serialize(new {
-            version = 1, url = host, uid = InstanceIdentity.Assigned ?? "", token = token ?? "",
+            version = 1, homeRows = 1, timings = 1, url = host, uid = InstanceIdentity.Assigned ?? "", token = token ?? "",
             assets = new { sources = AssetVersion("common-sources.js"), thumbnails = AssetVersion("playlist-thumbnails.js") }
         });
         var script = "window.homelabSyncConfig = " + config + ";\n"
+            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "native-owner.js")) + "\n"
             + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "plugin.js")) + "\n"
             + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "history.js")) + "\n"
             + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "online.js")) + "\n"

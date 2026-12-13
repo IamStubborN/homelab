@@ -135,6 +135,7 @@ function harness(t, storage = new Map(), { android = false, external = [], rendi
       field: key => storage.has(key) ? JSON.parse(storage.get(key)) : undefined,
       listener: settings,
     },
+    Select: {listener: subscription(), hide() { this.listener.send('hide', {active: this.current}); }},
     Controller: { toggle() {}, enabled: () => ({ name: controller }) }, Keypad: { listener: keypad }, Platform: { is: name => android && name === 'android' || name === platform },
     Player: { playdata: () => work, listener: player, runas: need => { runas.push(need); },
       // Lampa 3.4.6 Subtitles.custom: its own items, switched through `mode`, sent as 'subs'.
@@ -258,6 +259,16 @@ function harness(t, storage = new Map(), { android = false, external = [], rendi
       },
     },
   };
+  const focus = [];
+  Lampa.Controller.collectionSet = () => {};
+  Lampa.Controller.collectionFocus = node => { focus.push(node); node.trigger('hover:focus'); };
+  Lampa.Template = {get() {
+    const node = fakeElement(), parts = {};
+    node[0] = node;
+    node.find = selector => parts[selector] ||= fakeElement();
+    node.remove = () => { node.removed = true; };
+    return node;
+  }};
   vm.runInNewContext(plugin, context, { filename: 'torrserver-audio.js' });
 
   function destroy() {
@@ -289,6 +300,15 @@ function harness(t, storage = new Map(), { android = false, external = [], rendi
 
   return {
     loads, storage, requests, logs, destroy, playingStates, notices, context, video: () => video,
+    openMenu(subs = false) {
+      controller = 'select';
+      const rows = [], selected = [];
+      const active = Lampa.Select.current = {items: subs ? subtitles : audioMenu, onSelect: item => selected.push(item)};
+      Lampa.Select.listener.send('preshow', {active});
+      active.onFullDraw({append: row => rows.push(row), render: () => rows, update() {}});
+      const visible = () => rows.filter(row => !row.removed);
+      return {visible, focus, selected, title: row => row.find('.selectbox-item__title').textContent};
+    },
     settle: async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); },
     // The plugin builds its menu array in its own realm.
     audioMenu: () => Array.from(audioMenu),
@@ -623,6 +643,11 @@ for (const fatal of [true, false]) {
     assert.equal(h.playingStates.length, fatal ? 0 : 1);
     assert.equal(h.video().currentTime, fatal ? 0 : 37);
     assert.equal(h.video().paused, true);
+    if (fatal) {
+      assert.equal(h.audioIndex(), 0, 'rollback has started, the failed element did not play');
+      h.ready();
+      assert.equal(h.video().currentTime, 37);
+    }
     assert.equal(h.video().muted, false);
   });
 }
@@ -1338,7 +1363,7 @@ test('an unsupported fragment layout falls back to the embedded track', async t 
   assert.equal(h.notices.at(-1), 'Озвучка «AniLibria.tv» не подходит к этому видео — включена встроенная');
 });
 
-test('an unsupported fragment layout without an embedded track is reported as fatal', async t => {
+test('a failed probe still permits rollback to the original unmodified audio index', async t => {
   const h = harness(t, new Map(), { external: [anilibria, { ...anilibria, file: 2, title: 'Second' }] });
   h.start(13, 'abc', true);
   const probe = h.pending.find(item => /\/probe$/.test(new URL(item.url).pathname));
@@ -1352,8 +1377,11 @@ test('an unsupported fragment layout without an embedded track is reported as fa
   hls.on('error', (name, data) => errors.push(data));
   hls.trigger('error', { type: 'networkError', details: 'fragLoadError', fatal: false,
     frag: { type: 'main' }, response: { code: 0, text: 'Homelab audio: Unsupported fragment layout' } });
-  assert.equal(errors.length, 1);
-  assert.equal(errors[0].fatal, true);
+  assert.equal(errors.length, 0);
+  h.fireTimer(0);
+  assert.equal(h.work().homelab_external_audio, undefined);
+  assert.equal(h.audioIndex(), 0);
+  h.ready();
 });
 
 test('a busy external lookup is asked once more', async t => {
@@ -1367,7 +1395,7 @@ test('a busy external lookup is asked once more', async t => {
   h.start(13, 'abc', true);
   await h.probe([japaneseAAC]);
   await h.settle();
-  assert.deepEqual(h.audioMenu().map(item => item.label), []);
+  assert.deepEqual(h.audioMenu().map(item => item.label), ['Japanese'], 'ready audio is visible while waiting');
   h.fireTimer(5000);
   await h.settle();
   assert.deepEqual(h.audioMenu().map(item => item.label), [externalLabel, 'Japanese'], 'a Russian voice-over leads the menu');
@@ -1814,7 +1842,7 @@ test('embedded ASS is looked up again while TorrServer still fetches the torrent
   const h = harness(t, new Map(), { embedded: () => answers.shift(), events: () => null });
   h.start(13, 'abc', true);
   h.emitSubtitles(signsAndFull);
-  assert.ok(!h.requests.some(request => /\/embedded$/.test(request.url)), 'asked only once GST has opened the file');
+  assert.ok(h.requests.some(request => /\/embedded$/.test(request.url)), 'embedded subtitles do not wait for GST');
   await h.probe(signsAndFull);
   await h.settle();
   assert.ok(h.subtitleList().every(item => !item.homelabAss));
@@ -2462,7 +2490,7 @@ test('a playlist item played again forgets the audio and preferences of its last
   h.replay(first);
   assert.equal(first.homelab_external_audio, undefined, 'the old rendition is not attached to the new player');
   assert.equal(new URL(first.url).searchParams.has('audio'), false, 'the old audio index is not reused');
-  await h.probe([japaneseAAC]);
+  assert.ok(!h.pending.some(request => request.url.includes('/probe')), 'metadata cached on replay');
   await h.settle();
   assert.equal(first.homelab_external_audio, undefined, 'the choice made in the later episode wins');
   assert.deepEqual(h.audioMenu().filter(item => item.selected).map(item => item.label), ['Japanese']);
@@ -2737,12 +2765,12 @@ test('a busy sidecar is asked once more after 30 seconds, a failed warm is not r
   assert.ok(h.logs.some(event => event.e === 'warm-failed' && event.status === 429));
   // Neither attempt warmed the file, so a reopened episode asks again.
   h.start(13, 'abc', true);
-  await h.probe(firstEpisode);
+  await h.probe(firstEpisode); // The five-minute cache expired during playback.
   playThrough(h, 1000, 1045);
   await h.settle();
   assert.equal(warms(h).length, 3);
   h.start(13, 'abc', true);
-  await h.probe(firstEpisode);
+  assert.ok(!h.pending.some(request => request.url.includes('/probe')), 'metadata cache is independent of warm attempts');
   playThrough(h, 1000, 1100);
   await h.settle();
   assert.equal(warms(h).length, 3, 'a warmed file is not asked for again');
@@ -3154,4 +3182,345 @@ test('a torrent started before Lampa checked GST still plays through it', t => {
   const off = harness(t);
   const plain = off.playOnline({torrent_hash: 'abc', url: 'https://lampa.test/torrserver/stream/Show.mkv?link=abc&index=3&play'}, false);
   assert.equal(new URL(plain.url).pathname, '/torrserver/stream/Show.mkv', 'transcoding off keeps the stream');
+});
+
+test('GST timeout leaves external voices, independent embedded subtitles and retry available', async t => {
+  const h = harness(t, new Map(), {external: [anilibria, anilibria, {...anilibria, file: 2, title: 'Second'}], embedded: embeddedLookup});
+  h.play(13, 'abc');
+  await h.settle();
+  assert.deepEqual(h.audioMenu().map(item => item.label), [externalLabel, 'Second (внешняя)']);
+  const lookup = h.requests.find(item => item.url.endsWith('/embedded'));
+  assert.ok(lookup);
+  h.fireTimer(90000);
+  await h.settle();
+  assert.equal(lookup.options.signal.aborted, false);
+  assert.equal(h.audioMenu().length, 2);
+  assert.equal(h.context.Lampa.HomelabGstAudio.retryTracks(h.work()), true);
+  await h.probe([japaneseAAC, japaneseAAC]);
+  assert.equal(h.audioMenu().length, 3);
+  assert.equal(h.requests.filter(item => item.url.endsWith('/tracks')).length, 1);
+});
+
+test('completed metadata cache reuses the same file only and never shares mutable track objects', async t => {
+  const h = harness(t, new Map(), {external: [anilibria], embedded: {renderer: '/r/', subtitles: []}});
+  h.play(13, 'abc');
+  await h.probe(firstEpisode);
+  const external = h.audioMenu().find(item => item.external);
+  external.ready = true;
+  h.play(13, 'abc');
+  await h.settle();
+  assert.equal(h.audioMenu().length, 4);
+  assert.ok(!h.audioMenu().find(item => item.external).ready);
+  for (const endpoint of ['probe', 'tracks', 'embedded']) {
+    assert.equal(h.requests.filter(item => item.url.endsWith('/' + endpoint) || item.url.includes('/' + endpoint + '?')).length, 1);
+  }
+  h.play(14, 'abc');
+  await h.probe(reorderedEpisode);
+  assert.equal(h.audioMenu().find(item => item.index === 0).label, 'Japanese');
+});
+
+for (const error of ['media', 'HLS deadline', 'HLS fatal']) {
+  test('a failed voice change returns once to the last playing track after ' + error, async t => {
+    const h = harness(t);
+    h.play();
+    await h.probe(firstEpisode);
+    const audio = h.context.Lampa.HomelabGstAudio;
+    Object.assign(h.video(), {currentTime: 37, paused: true, muted: true, volume: .2, playbackRate: 1.5});
+    h.chooseAudio('Amediateka (Studio Band)');
+    h.chooseAudio('Japanese');
+    assert.equal(audio.switching(h.work()), true);
+    if (error === 'media') h.video().fire('error');
+    else {
+      const hls = h.createHls();
+      hls.on('error', () => assert.fail('avoid application fallback during rollback'));
+      if (error === 'HLS deadline') { hls.trigger('manifestLoading'); h.fireTimer(180000); }
+      else hls.trigger('error', {fatal: true, details: 'manifestParsingError'});
+    }
+    h.fireTimer(0);
+    assert.equal(h.audioIndex(), 0);
+    assert.equal(h.loads.length, 3);
+    h.ready();
+    assert.equal(audio.switching(h.work()), false);
+    assert.equal(h.video().currentTime, 37);
+    assert.equal(h.video().paused, true);
+    assert.equal(h.video().muted, true);
+    assert.equal(h.video().volume, .2);
+    assert.equal(h.video().playbackRate, 1.5);
+    assert.equal(h.work().homelab_track_preferences.audio.title, 'dream cast');
+  });
+}
+
+test('failed rollback offers a manual retry or another voice without restarting again', async t => {
+  const h = harness(t);
+  h.play();
+  await h.probe(firstEpisode);
+  h.video().currentTime = 37;
+  h.chooseAudio('Japanese');
+  h.video().fire('error');
+  h.fireTimer(0);
+  h.video().fire('error');
+  assert.equal(h.loads.length, 2);
+  assert.ok(![...h.timers.values()].some(timer => timer.delay === 0));
+  assert.match(h.notices.at(-1), /повторите.*выберите/i);
+  h.chooseAudio('Amediateka (Studio Band)');
+  h.ready();
+  assert.equal(h.video().currentTime, 37);
+});
+
+test('closing playback before queued rollback cancels the restart', async t => {
+  const h = harness(t);
+  h.play();
+  await h.probe(firstEpisode);
+  h.chooseAudio('Japanese');
+  h.video().fire('error');
+  assert.ok([...h.timers.values()].some(timer => timer.delay === 0));
+  h.destroy();
+  assert.equal(h.loads.length, 1);
+  assert.ok(![...h.timers.values()].some(timer => timer.delay === 0));
+});
+
+test('audio and subtitle settings keep the profile that started playback', async t => {
+  const h = harness(t);
+  const a = new Map(), b = new Map();
+  let current = a;
+  h.context.window.HomelabSync = {preferences: {bind() {
+    const store = current;
+    return {get: (key, fallback) => store.get(key) || fallback, set: (key, value) => store.set(key, value)};
+  }}};
+  h.begin(13, 'abc');
+  current = b; // even a profile switch during preroll must not reassign the playing session
+  h.context.Lampa.Player.listener.send('ready', h.work());
+  await h.probe(firstEpisode);
+  h.chooseAudio('Japanese');
+  h.ready();
+  h.emitSubtitles(firstEpisode);
+  h.chooseSubtitle('Russian');
+  const key = 'homelab_gst_track_preferences';
+  assert.equal(a.get(key).abc.audio.title, 'japanese');
+  assert.equal(a.get(key).abc.subtitles.title, 'russian');
+  assert.equal(b.size, 0);
+  assert.equal(h.storage.has(key), false);
+});
+
+test('open audio menu keeps the focused node and adds late tracks without closing', async t => {
+  const h = harness(t, new Map(), {external: [anilibria], embedded: embeddedLookup});
+  h.play();
+  await h.settle();
+  const menu = h.openMenu();
+  const first = menu.visible()[0];
+  first.trigger('hover:focus');
+  await h.probe(firstEpisode);
+  assert.equal(menu.visible().length, 4);
+  assert.equal(menu.focus.at(-1), first);
+  menu.visible().at(-1).trigger('hover:enter');
+  assert.equal(menu.selected[0].label, 'Japanese');
+});
+
+test('open subtitles keep focus while external files arrive and duplicate files are suppressed', async t => {
+  const h = harness(t, new Map(), {ass: {...assLookup, subtitles: [...assLookup.subtitles, ...assLookup.subtitles]}, embedded: embeddedLookup});
+  h.play();
+  h.emitSubtitles(firstEpisode);
+  const menu = h.openMenu(true);
+  const first = menu.visible()[1];
+  first.trigger('hover:focus');
+  await h.settle();
+  assert.equal(menu.visible().length, 6);
+  assert.equal(menu.focus.at(-1), first);
+  menu.visible().at(-1).trigger('hover:enter');
+  assert.equal(menu.selected[0].homelabSigns, true);
+});
+
+test('retry in the open audio menu refreshes only the timed-out lookup and keeps selection usable', async t => {
+  const h = harness(t, new Map(), {external: [anilibria], embedded: embeddedLookup});
+  h.play();
+  await h.settle();
+  const menu = h.openMenu();
+  h.fireTimer(90000);
+  const retry = menu.visible().at(-1);
+  assert.match(menu.title(retry), /Повторить/);
+  retry.trigger('hover:focus').trigger('hover:enter');
+  await h.probe(firstEpisode);
+  assert.equal(menu.visible().length, 4);
+  assert.equal(menu.focus.at(-1), menu.visible()[0]);
+  assert.equal(menu.selected.length, 0);
+});
+
+test('a failed external rendition returns to the previous voice instead of the hidden AAC carrier', async t => {
+  const h = harness(t, new Map(), {external: [anilibria]});
+  h.play();
+  await h.probe([track('audio', 0, 'Original'), {...japaneseAAC, Index: 1}]);
+  h.video().currentTime = 37;
+  h.chooseAudio(externalLabel);
+  await h.settle();
+  assert.equal(h.audioIndex(), 1);
+  const hls = h.createHls();
+  hls.on('error', () => assert.fail('avoid application fallback'));
+  hls.trigger('error', fragError(502, 'audio'));
+  h.fireTimer(0);
+  assert.equal(h.audioIndex(), 0);
+  h.ready();
+  assert.equal(h.video().currentTime, 37);
+});
+
+test('an error while returning from a failed external selection does not start another rollback', async t => {
+  const h = harness(t, new Map(), {external: [anilibria]});
+  h.play();
+  await h.probe([japaneseAAC]);
+  h.chooseAudio(externalLabel);
+  await h.settle();
+  const hls = h.createHls();
+  hls.on('error', () => {});
+  hls.trigger('error', fragError(502, 'audio'));
+  h.fireTimer(0);
+  h.video().fire('error');
+  assert.equal(h.context.Lampa.HomelabGstAudio.switching(h.work()), false);
+  assert.ok(![...h.timers.values()].some(timer => timer.delay === 0));
+});
+
+test('a late HLS error for an obsolete element cannot clear the current audio switch', async t => {
+  const h = harness(t);
+  h.play();
+  await h.probe(firstEpisode);
+  h.video().currentTime = 37;
+  h.chooseAudio('Japanese');
+  const obsolete = h.createHls();
+  obsolete.on('error', () => assert.fail('obsolete error reached native player'));
+  h.chooseAudio('Amediateka (Studio Band)');
+  obsolete.trigger('error', {fatal: true, details: 'manifestParsingError'});
+  h.ready();
+  assert.equal(h.audioIndex(), 1);
+  assert.equal(h.video().currentTime, 37);
+});
+
+test('native reserve before deferred rollback cancels switching and discards the queued restart', async t => {
+  const h = harness(t);
+  h.play();
+  await h.probe(firstEpisode);
+  h.chooseAudio('Japanese');
+  h.video().fire('error');
+  assert.equal(h.context.Lampa.HomelabGstAudio.returning(h.work()), true);
+  h.context.Lampa.PlayerVideo.destroy(true);
+  h.replaceVideoElement();
+  assert.ok(![...h.timers.values()].some(timer => timer.delay === 0));
+  assert.equal(h.context.Lampa.HomelabGstAudio.switching(h.work()), false);
+});
+
+test('an empty answer after retry keeps a usable menu action', async t => {
+  const h = harness(t, new Map(), {embedded: embeddedLookup});
+  h.play();
+  await h.settle();
+  h.fireTimer(90000);
+  const menu = h.openMenu();
+  menu.visible()[0].trigger('hover:focus').trigger('hover:enter');
+  await h.probe([]);
+  assert.equal(menu.visible().length, 1);
+  assert.match(menu.title(menu.visible()[0]), /Повторить/);
+  menu.visible()[0].trigger('hover:enter');
+  await h.probe(firstEpisode);
+  assert.equal(menu.visible().length, 3);
+});
+
+test('GST offers the audio button only with an alternative in the current playback', async t => {
+  const h = harness(t);
+  const api = h.context.Lampa.HomelabGstAudio;
+  const button = fakeElement();
+  let opens = 0;
+  button.on('hover:enter', () => opens++);
+  h.context.Lampa.PlayerPanel.render = () => ({find: selector => selector === '.player-panel__tracks' ? button : {length: 0}});
+  h.play();
+  const first = h.work();
+  assert.equal(api.canChooseAudio(first), false);
+  await h.probe([japaneseAAC]);
+  assert.equal(api.chooseAudio(first), false);
+  h.play(2);
+  await h.probe(firstEpisode);
+  assert.equal(api.canChooseAudio(first), false);
+  assert.equal(api.canChooseAudio(h.work()), true);
+  assert.equal(opens, 0);
+  assert.equal(api.chooseAudio(h.work()), true);
+  assert.equal(opens, 1);
+  h.destroy();
+  assert.equal(api.canChooseAudio(first), false);
+});
+
+test('manual external selection is possible after the rollback itself failed', async t => {
+  const h = harness(t, new Map(), {external: [anilibria]});
+  h.play();
+  await h.probe(firstEpisode);
+  h.video().currentTime = 37;
+  h.chooseAudio('Japanese');
+  h.video().fire('error');
+  h.fireTimer(0);
+  h.video().error = {code: 4};
+  h.video().fire('error');
+  h.chooseAudio(externalLabel);
+  await h.settle();
+  assert.equal(h.work().homelab_external_audio.name, 'AniLibria.tv');
+  h.ready();
+  assert.equal(h.video().currentTime, 37);
+});
+
+for (const outcome of ['ready', 'unavailable', 'unsupported']) {
+  test('manual retry of a failed rollback to external audio: ' + outcome, async t => {
+    const h = harness(t, new Map(), {external: [anilibria], rendition: [200, outcome === 'unavailable' ? 502 : 200]});
+    h.play();
+    await h.probe(firstEpisode);
+    h.video().currentTime = 37;
+    h.chooseAudio(externalLabel);
+    await h.settle();
+    h.ready();
+    h.chooseAudio('Japanese');
+    h.video().fire('error');
+    h.fireTimer(0);
+    const hls = h.createHls();
+    hls.on('error', () => {});
+    hls.trigger('error', outcome === 'unsupported'
+      ? {type: 'networkError', fatal: false, response: {text: 'Homelab audio: Unsupported fragment layout'}}
+      : fragError(502, 'audio'));
+    const api = h.context.Lampa.HomelabGstAudio;
+    const before = h.loads.length;
+    const url = h.work().url;
+    const phases = [];
+    api.subscribe(event => phases.push(event.type));
+    if (outcome === 'unsupported') {
+      assert.equal(api.canRetry(h.work()), false);
+      assert.equal(api.retryCurrent(), false);
+      assert.equal(h.work().url, url);
+      assert.deepEqual(phases, []);
+      return;
+    }
+    assert.equal(api.canRetry(h.work()), true);
+    assert.equal(api.retryCurrent(), true);
+    await h.settle();
+    const attempts = h.requests.filter(request => request.url.includes('audio.m3u8'));
+    assert.equal(attempts.length, 2);
+    assert.equal(new URL(attempts[1].url).searchParams.get('at'), '37');
+    if (outcome === 'unavailable') {
+      assert.equal(h.loads.length, before);
+      assert.equal(phases.at(-1), 'failed');
+      assert.equal(api.canRetry(h.work()), true);
+      assert.equal(api.retryCurrent(), true);
+      await h.settle();
+    }
+    assert.equal(h.loads.length, before + 1);
+    h.ready();
+    assert.equal(h.video().currentTime, 37);
+    assert.equal(h.work().homelab_external_audio.name, 'AniLibria.tv');
+  });
+}
+
+test('reopening a pending retry keeps a focusable row until the first choices arrive', async t => {
+  const h = harness(t, new Map(), {embedded: embeddedLookup});
+  h.play();
+  await h.settle();
+  h.fireTimer(90000);
+  h.openMenu().visible()[0].trigger('hover:enter');
+  h.context.Lampa.Select.hide();
+  const menu = h.openMenu();
+  assert.equal(menu.visible().length, 1);
+  assert.match(menu.title(menu.visible()[0]), /Идёт поиск/);
+  menu.visible()[0].trigger('hover:focus');
+  await h.probe(firstEpisode);
+  assert.equal(menu.visible().length, 3);
+  assert.equal(menu.focus.at(-1), menu.visible()[0]);
 });

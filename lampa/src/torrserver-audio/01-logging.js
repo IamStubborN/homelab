@@ -6,7 +6,6 @@
     if (Lampa.HomelabGstAudio || !Lampa.Player || !Lampa.PlayerVideo || !Lampa.PlayerPanel) return;
     var active = null;
     var pausedWork = null;
-    var generation = 0;
     var preferenceKey = 'homelab_gst_track_preferences';
     var phaseListeners = [];
     var retryWork = null;

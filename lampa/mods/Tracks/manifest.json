@@ -3,6 +3,7 @@
   "dynamic": true,
   "tree": [
     "Controller.cs",
+    "Probe.cs",
     "ModInit.cs",
     "ModuleConf.cs"
   ]

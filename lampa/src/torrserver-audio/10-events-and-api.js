@@ -38,12 +38,12 @@
     Lampa.PlayerVideo.listener.follow('destroy', function () {
       if (!active || active.online) return;
       watchAudioVideo(active, null);
-      if (active.preparing || active.cancelRestore) stopAudioSwitch(active);
+      if (active.preparing || active.cancelRestore || active.rollbackTimer) stopAudioSwitch(active);
     });
     Lampa.PlayerVideo.listener.follow('error', function (event) {
       if (!active || active.online || active.work !== Lampa.Player.playdata() || !event || event.fatal === false) return;
       var video = Lampa.PlayerVideo.video();
-      if (event.fatal === true || video && video.error) stopAudioSwitch(active);
+      if ((event.fatal === true || video && video.error) && !failSwitch(active)) stopAudioSwitch(active);
     });
     Lampa.PlayerVideo.listener.follow('timeupdate', warmNext);
     Lampa.PlayerVideo.listener.follow('pause', function () {
@@ -66,6 +66,7 @@
     Lampa.Player.listener.follow('create', preparePlayback);
     Lampa.Player.listener.follow('start', function (work) {
       takeOnlineSubtitles(work);
+      playbackStore = work && (work.homelab_online_subtitles || masterUrl(work)) ? profileStore() : null;
       // The playlist keeps copies with the URL Lampa built; the playing copy
       // carries its rewritten URL. Point the playlist at the original one,
       // or it falls back to the first item without an episode number.
@@ -87,13 +88,29 @@
     Lampa.Player.listener.follow('destroy', function () {
       if (active) report('play-stop', {}, active.work);
       pausedWork = null;
+      playbackStore = null;
       clear();
       if (retryWork) delete retryWork.homelab_retry_playback;
       retryWork = null;
     });
+    function audioButton(work) {
+      if (!active || active.online || active.work !== work || work !== Lampa.Player.playdata() || !active.menu || !Lampa.PlayerPanel.render) return null;
+      var url = masterUrl(work), current = url && selectedTrack(active, url);
+      if (!url || !active.tracks.some(function (item) { return item !== current && !item.unsupported; })) return null;
+      var panel = Lampa.PlayerPanel.render();
+      var button = panel && panel.find('.player-panel__tracks');
+      return button && button.length ? button : null;
+    }
+
+    function canChooseAudio(work) { return Boolean(audioButton(work)); }
+
     function canRetry(work) {
       if (!work || work !== Lampa.Player.playdata() || !masterUrl(work) || !Lampa.PlayerVideo.video()) return false;
-      if (active) return active.work === work;
+      if (active) {
+        if (active.work !== work || active.preparing && active.preparing.retry) return false;
+        var track = selectedTrack(active, masterUrl(work));
+        return !track || !track.unsupported;
+      }
       return typeof window.fetch === 'function' && typeof AbortController !== 'undefined';
     }
 
@@ -111,6 +128,16 @@
       },
       // Whether retryCurrent() would restart this work in place; reads only.
       canRetry: canRetry,
+      retryTracks: retryTracks,
+      switching: switching,
+      returning: function (work) { return switching(work) && Boolean(active.change.returning); },
+      canChooseAudio: canChooseAudio,
+      chooseAudio: function (work) {
+        var button = audioButton(work);
+        if (!button) return false;
+        button.trigger('hover:enter');
+        return true;
+      },
       subscribe: function (fn) { phaseListeners.push(fn); return function () { phaseListeners = phaseListeners.filter(function (value) { return value !== fn; }); }; },
       retryCurrent: function () {
         var work = Lampa.Player.playdata();
@@ -124,11 +151,15 @@
         if (!active) installCurrent();
         var state = active;
         if (!state || state.work !== work) return false;
+        clearTimeout(state.rollbackTimer);
+        state.rollbackTimer = null;
+        state.change = null;
+        state.switchFailed = false;
         if (state.cancelRestore) state.cancelRestore(true);
         state.pendingPlayback = saved;
         phase('preparing', work);
         var track = selectedTrack(state, url);
-        if (track) selectTrack(state, track, true, true);
+        if (track) selectTrack(state, track, false, true);
         else {
           if (work.homelab_external_audio) {
             var external = new URL(work.homelab_external_audio.url, window.location.href);

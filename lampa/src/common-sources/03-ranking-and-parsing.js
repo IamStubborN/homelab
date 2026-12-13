@@ -4,6 +4,7 @@
   function seeded(row) { return row.release && (Number(row.release.Seeders) || 0) >= MIN_SEEDS ? 1 : 0; }
   // An unchecked claim of a provider known to inflate its quality ranks as unknown until a probe checks it.
   function rankQuality(row) { return row.doubtful && !row.measured ? 0 : row.qualities[0] || 0; }
+  function reliability(row) { return row.rating && !row.rating.neutral ? row.rating.score || 0 : 0; }
   // tie (optional) breaks equal-quality rows before the name order; groups use it for their source count.
   function compareRows(a, b, tie) {
     var match = (a.unavailable ? 1 : 0) - (b.unavailable ? 1 : 0); if (match) return match;
@@ -11,6 +12,7 @@
     match = group(a) - group(b); if (match) return match;
     if (a.release && b.release) { match = seeded(b) - seeded(a); if (match) return match; }
     match = rankQuality(b) - rankQuality(a); if (match) return match;
+    match = reliability(b) - reliability(a); if (match) return match;
     if (a.release && b.release) { match = (Number(b.release.Seeders) || 0) - (Number(a.release.Seeders) || 0); if (match) return match; }
     match = tie ? tie(a, b) : 0;
     return match || String(a.providerName).localeCompare(String(b.providerName)) || a.key.localeCompare(b.key);
@@ -29,7 +31,8 @@
     return heights(list.concat((previous || []).filter(function (q) { return q < list[0]; })));
   }
   function measuredQualities(row, list, source) {
-    row.qualities = withLowerQualities(list, row.qualities);
+    row.qualities = withLowerQualities(list, row.available || row.qualities);
+    row.available = row.qualities.slice();
     row.measured = true; row.verified = source; row.doubtful = false;
   }
   function covers(release, selection) {

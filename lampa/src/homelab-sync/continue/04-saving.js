@@ -344,4 +344,14 @@
     }
     playing = null; detachRestore(); publish();
   });
-  sync.subscribe(function () { context(); if (!L.Player.opened()) load(); });
+  sync.subscribe(function () {
+    context();
+    // TimeCode and the resume ledger can finish in either order. The
+    // network cooldown must never suppress a local change.
+    if (history() !== publishedIndex) {
+      publish();
+      if (!L.Player.opened()) enrich(true);
+      persist();
+    }
+    if (!L.Player.opened()) load();
+  });

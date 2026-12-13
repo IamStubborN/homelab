@@ -2,13 +2,20 @@
 (function install() {
   'use strict';
   // Public methods exist before native storage, favorites and menu are initialized.
-  if (!window.appready) {
+  // Some clients inject both the saved and the configured plugin before app ready.
+  function whenReady(key, install) {
     var listener = window.Lampa && window.Lampa.Listener;
-    if (listener && typeof listener.follow === 'function') listener.follow('app', function (event) {
-      if (event.type === 'ready') install();
+    if (!listener || typeof listener.follow !== 'function') return;
+    var waiting = window.homelabWaiting || (window.homelabWaiting = {});
+    if (waiting[key] === listener) return;
+    waiting[key] = listener;
+    listener.follow('app', function (event) {
+      if (event.type !== 'ready' || waiting[key] !== listener) return;
+      delete waiting[key];
+      install();
     });
-    return;
   }
+  if (!window.appready) return whenReady('history', install);
   var L = window.Lampa, sync = window.HomelabSync;
   if (!sync || window.homelabHistoryInstalled) return;
   if (!L.Maker || !L.Maker.make || !L.Component || !L.Component.add || !L.Menu ||
@@ -21,6 +28,8 @@
   }
   window.homelabHistoryInstalled = true;
   $('head').append($('<style></style>').text(
+    '.homelab-history-tools{width:auto!important;max-width:13em;padding:0 .9em;border-radius:1em;background:rgba(255,255,255,.12);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.homelab-history-tools.focus{background:#fff;color:#111}' +
     '.homelab-history-progress{font-size:.95em;padding:.3em 0;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
     '.homelab-history-when{font-size:.85em;opacity:.6;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
     '.homelab-history-bar{position:absolute;left:.7em;right:.7em;bottom:.7em;height:.3em;border-radius:1em;background:rgba(255,255,255,.3);overflow:hidden;z-index:1;pointer-events:none}' +
@@ -37,10 +46,11 @@
     '.homelab-history-event--watched .homelab-history-event__title:before{content:"";display:inline-block;width:.3em;height:.65em;margin:0 .6em .15em .1em;border-right:.15em solid currentColor;border-bottom:.15em solid currentColor;-webkit-transform:rotate(45deg);transform:rotate(45deg)}' +
     '.homelab-history-event .homelab-history-track{height:.25em;margin-top:.5em;border-radius:1em;background:rgba(255,255,255,.25);overflow:hidden}' +
     '.homelab-history-event.focus .homelab-history-track{background:rgba(0,0,0,.2)}' +
+    '.homelab-history-track.hide{display:none}' +
     '.homelab-history-track div{height:100%;background:#fff}' +
     '.homelab-history-event.focus .homelab-history-track div{background:#000}'
   ));
-  var panel, generation = 0, metadata = {}, cachedPages = {}, cacheScope = '';
+  var panel, nextOptions = {}, metadata = {}, cachedPages = {}, cacheScope = '';
   var icon = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3a9 9 0 1 1-8.5 12h2.2A7 7 0 1 0 5 10h3l-4 4-4-4h3a9 9 0 0 1 9-7m-1 4h2v5l4 2-1 1.7-5-3z"/></svg>';
   function label(value) { return $('<div></div>').text(value); }
   // Same wording as the Continue row: «С1 · Е29 · осталось 12 мин», «вчера».
@@ -76,39 +86,42 @@
   function episodeLabel(season, episode) { return +season === 0 ? 'Спецвыпуск ' + episode : 'С' + season + ' · Е' + episode; }
   function percentOf(row) { var value = row.duration > 0 ? row.position / row.duration * 100 : +row.percent || 0; return Math.round(Math.max(0, Math.min(100, value)) * 10) / 10; }
   function stateText(row) { var percent = percentOf(row); return percent >= 90 ? 'просмотрено' : row.duration > 0 ? remaining(row.position, row.duration) : Math.round(percent) + '%'; }
-  // Latest saved position per episode (or the movie) of one card.
-  function positions(key) {
-    var result = {};
-    snapshot(key).forEach(function (row) {
-      var extra = sync.extra(row), name = extra.season != null && extra.episode != null ? extra.season + ':' + extra.episode : 'movie';
-      if (!result[name] || result[name].watched_at < row.watched_at) result[name] = row;
-    });
-    return result;
-  }
-  // The newest position of a card as one line plus its poster progress.
-  function latest(card) {
-    var list = snapshot(card.homelab_key || cardKey(card)).sort(function (a, b) { return b.watched_at - a.watched_at; }), row = list[0];
-    if (!row) return {text: '', percent: 0};
-    var extra = sync.extra(row), tv = !!(card.original_name || card.name), percent = percentOf(row);
-    var text = (tv && extra.season != null && extra.episode > 0 ? episodeLabel(extra.season, extra.episode) + ' · ' : '') + stateText(row);
-    return {text: text, percent: percent >= 90 ? 0 : percent};
-  }
+  var PAGE = 20;
   function cardKey(card) { return (card.original_name || card.name ? 'tv_' : 'movie_') + card.id; }
-  function snapshot(key) { return sync.rows().filter(function (row) { return sync.extra(row).card === key && !row.deleted; }); }
-  function newest(list) { return list.reduce(function (value, row) { return Math.max(value, row.watched_at || 0); }, 0); }
-  function summary(card, events) {
-    var list = snapshot(card.homelab_key || cardKey(card)), episodes = {};
-    list.forEach(function (row) {
-      var extra = sync.extra(row);
-      if (row.percent > 1 && extra.season != null && extra.episode != null) episodes[extra.season + ':' + extra.episode] = true;
+  function episodeKey(event) { return event.season != null && event.episode != null ? event.season + ':' + event.episode : 'movie'; }
+  function indexRows(rows) {
+    var index = {};
+    rows.forEach(function (row) {
+      if (row.deleted) return;
+      var extra = sync.extra(row), key = extra.card;
+      if (!/^(tv|movie)_\d+$/.test(key)) return;
+      var group = index[key] || (index[key] = {events: []});
+      var event = {season: extra.season, episode: extra.episode, watched_at: row.watched_at, row: row};
+      if (!group.last || group.last.watched_at < event.watched_at) group.last = event;
+      if (percentOf(row) > 1) group.events.push(event);
     });
-    ((card.watch_history && card.watch_history.episodes || []).concat(events || [])).forEach(function (event) {
-      if (event.season != null && event.episode != null) episodes[event.season + ':' + event.episode] = true;
-    });
-    var count = Object.keys(episodes).length;
-    if (card.original_name || card.name) return 'Серии: ' + count + (card.number_of_episodes ? ' из ' + card.number_of_episodes : '');
-    var last = list.sort(function (a, b) { return b.watched_at - a.watched_at; })[0];
-    return last ? Math.round(last.percent) + '% · ' + L.Utils.secondsToTimeHuman(last.position) : 'Просмотр';
+    return index;
+  }
+  function summary(card, group, events) {
+    if (card.homelab_key.indexOf('tv_') === 0) {
+      var episodes = {};
+      (group ? group.events : []).concat(card.watch_history && card.watch_history.episodes || [], events || []).forEach(function (event) {
+        var key = episodeKey(event);
+        if (key !== 'movie') episodes[key] = true;
+      });
+      return 'Серии: ' + Object.keys(episodes).length + (card.number_of_episodes ? ' из ' + card.number_of_episodes : '');
+    }
+    var last = group && group.last.row;
+    return last ? Math.round(percentOf(last)) + '% · ' + L.Utils.secondsToTimeHuman(last.position) : 'Просмотр';
+  }
+  function describe(card, group, flags) {
+    var last = group && group.last, percent = last ? percentOf(last.row) : 0;
+    var episode = last && last.episode > 0 ? episodeLabel(last.season, last.episode) + ' · ' : '';
+    card.homelab_last = Math.max(last && last.watched_at || 0, card.watch_history && card.watch_history.watched_at || 0);
+    card.homelab_summary = summary(card, group);
+    card.homelab_watched = flags.watched || percent >= 90;
+    card.homelab_line = {text: flags.watched ? '✓ Просмотрено' : last ? episode + stateText(last.row) : '', percent: percent >= 90 ? 0 : percent};
+    return card;
   }
   function capital(text) { return text ? text.charAt(0).toUpperCase() + text.slice(1) : text; }
   function when(card) {
@@ -117,127 +130,262 @@
   }
   // Grid card: newest position, watched count with relative time, poster bar.
   function paintCard(entry) {
-    var card = entry.card, line = card.homelab_line || latest(card);
+    var card = entry.card, line = card.homelab_line;
     entry.line.text(capital(line.text) || card.homelab_summary);
     entry.when.text(line.text ? when(card) : ago(card.homelab_last));
     entry.bar.toggleClass('hide', !(line.percent > 0)); entry.bar.find('div').css('width', line.percent + '%');
   }
   function resetScope() {
     var scope = sync.scope();
-    if (scope !== cacheScope) { cachedPages = {}; metadata = {}; cacheScope = scope; closePanel(); }
+    if (scope !== cacheScope) { cachedPages = {}; metadata = {}; nextOptions = {}; cacheScope = scope; closePanel(); }
     return scope;
   }
-  function loadPage(page, current, done) {
-    function build(data) {
-      if (!current()) return;
-      var cards = (data.results || []).map(function (card) {
-        var copy = Object.assign({}, card); copy.homelab_key = cardKey(copy); return copy;
-      });
-      var byKey = {};
-      cards.forEach(function (card) { byKey[card.homelab_key] = card; });
-      if (page === 1) sync.rows().forEach(function (row) {
-        var key = sync.extra(row).card, match = /^(tv|movie)_(\d+)$/.exec(key || '');
-        if (row.deleted || !match || byKey[key]) return;
-        var card = metadata[key] || { id: +match[2], source: 'tmdb' };
-        if (match[1] === 'tv' && !card.name) card.name = 'Сериал #' + match[2];
-        if (match[1] === 'tv' && !card.original_name) card.original_name = card.name;
-        if (match[1] === 'movie' && !card.title) card.title = 'Фильм #' + match[2];
-        card = Object.assign({}, card, { homelab_key: key });
-        byKey[key] = card; cards.push(card);
-      });
-      // Resolve only missing metadata, with four requests in flight at most.
-      var pending = cards.filter(function (card) { return !card.watch_history && !metadata[card.homelab_key]; });
-      var next = 0, running = 0;
-      function finish() {
+  // Scope may contain credentials. Never write it into a storage key or value.
+  function storageKey(scope) {
+    if (!scope || !L.Utils.hash) return '';
+    return 'homelab_history_' + L.Utils.hash(scope) + '_' + L.Utils.hash(scope.split('').reverse().join(''));
+  }
+  function historyData(scope, options, current) {
+    var key = storageKey(sync.ownerKey ? sync.ownerKey() : scope), flags = readFlags();
+    function readFlags() { return key && L.Storage.get(key, {}) || {}; }
+    function flagsChanged() {
+      var latest = readFlags();
+      if (JSON.stringify(flags) === JSON.stringify(latest)) return false;
+      flags = latest;
+      return true;
+    }
+    var index = {}, previous, cub = {}, cubPage = 0, total = 1, oldestCub = Infinity, shown = {};
+    function update() {
+      var rows = sync.rows();
+      // pull callbacks and subscribers can receive the very same snapshot.
+      if (previous && previous.length === rows.length && rows.every(function (row, i) { return previous[i] === row; })) return;
+      previous = rows;
+      index = indexRows(rows);
+    }
+    function mark(id, name, enabled) {
+      if (!current() || !key) return false;
+      // Another retained activity may have edited this profile since we opened.
+      var next = Object.assign({}, readFlags()), item = Object.assign({}, next[id]);
+      if (enabled) item[name] = true; else delete item[name];
+      if (item.hidden || item.watched) next[id] = item; else delete next[id];
+      try { L.Storage.set(key, next, true, function () { L.Noty.show('Не удалось записать историю в хранилище устройства'); }); } catch (_) { return false; }
+      flags = next;
+      return true;
+    }
+    function fetchCub(done) {
+      var page = ++cubPage;
+      function receive(data) {
         if (!current()) return;
-        cards = cards.map(function (card) { return Object.assign({}, card, metadata[card.homelab_key] || {}, { homelab_key: card.homelab_key, watch_history: card.watch_history }); });
-        cards.forEach(function (card) { card.homelab_last = Math.max(newest(snapshot(card.homelab_key)), card.watch_history && card.watch_history.watched_at || 0); card.homelab_summary = summary(card); card.homelab_line = latest(card); });
-        cards.sort(function (a, b) { return b.homelab_last - a.homelab_last; });
-        done({ results: cards, page: page, total_pages: data.total_pages || 1 });
+        total = data.total_pages || page;
+        (data.results || []).forEach(function (card) {
+          var id = cardKey(card);
+          if (card.watch_history) oldestCub = Math.min(oldestCub, card.watch_history.watched_at || 0);
+          if (/^(tv|movie)_\d+$/.test(id) && !cub[id]) cub[id] = card;
+        });
+        done();
       }
-      function worker() {
+      L.Account.Api.watchHistory({page: page, group: 'card'}, function (data) {
         if (!current()) return;
-        if (next === pending.length && !running) return finish();
-        while (running < 4 && next < pending.length) {
-          var card = pending[next++]; running++;
-          (function (item) {
-            function complete(value) { if (value && current()) metadata[item.homelab_key] = value; running--; worker(); }
-            L.Api.sources.tmdb.get(item.homelab_key.replace('_', '/'), {}, complete, function () { complete(); });
-          })(card);
+        cachedPages[page] = data; receive(data);
+      }, function () { receive(cachedPages[page] || {}); });
+    }
+    function describeCard(card) { return describe(card, index[card.homelab_key], flags[card.homelab_key] || {}); }
+    function remainingCards(allDays) {
+      var cards = [];
+      Object.keys(Object.assign({}, cub, index)).forEach(function (id) {
+        var flag = flags[id] || {}, tv = id.indexOf('tv_') === 0;
+        if ((!allDays && shown[id]) || !!flag.hidden !== !!options.hidden || (options.type && options.type !== (tv ? 'tv' : 'movie'))) return;
+        var card = Object.assign({source: 'tmdb'}, metadata[id], cub[id], {homelab_key: id, id: +id.split('_')[1]});
+        describeCard(card);
+        if (!allDays && options.day && options.day !== dayKey(card)) return;
+        if (options.status === 'unknown' && (index[id] || card.homelab_watched) ||
+            options.status === 'watched' && !card.homelab_watched ||
+            options.status === 'progress' && (card.homelab_watched || !card.homelab_line.percent)) return;
+        cards.push(card);
+      });
+      return cards.sort(function (a, b) {
+        return (a.homelab_last - b.homelab_last) * (options.oldest ? 1 : -1) || a.homelab_key.localeCompare(b.homelab_key);
+      });
+    }
+    function dayKey(card) { return String(new Date(card.homelab_last).setHours(0, 0, 0, 0)); }
+    function days(done) {
+      if (cubPage < total) return fetchCub(function () { days(done); });
+      var groups = {}, items = [{title: 'Все даты', action: ''}];
+      remainingCards(true).forEach(function (card) {
+        var day = dayKey(card);
+        if (!groups[day]) {
+          groups[day] = {action: day, selected: options.day === day, count: 0};
+          items.push(groups[day]);
         }
+        groups[day].title = dayTitle(card.homelab_last) + ' · ' + (++groups[day].count);
+      });
+      done(items);
+    }
+    function resolve(cards, done) {
+      var pending = cards.filter(function (card) { return !(card.title || card.name || card.original_name); });
+      var next = 0, running = 0, draining = false;
+      function worker() {
+        if (draining || !current()) return;
+        draining = true;
+        while (running < 4 && next < pending.length && current()) {
+          running++;
+          (function (item) {
+            var id = item.homelab_key;
+            function complete(value) {
+              if (!current()) return;
+              if (value) {
+                metadata[id] = value;
+                Object.assign(item, value, {homelab_key: id, id: +id.split('_')[1]});
+              }
+              if (id.indexOf('tv_') === 0) {
+                item.name = item.name || 'Сериал #' + item.id;
+                item.original_name = item.original_name || item.name;
+              } else item.title = item.title || 'Фильм #' + item.id;
+              describeCard(item);
+              running--; worker();
+            }
+            L.Api.sources.tmdb.get(id.replace('_', '/'), {}, complete, function () { complete(); });
+          })(pending[next++]);
+        }
+        draining = false;
+        if (!running && current()) done();
       }
       worker();
     }
-    L.Account.Api.watchHistory({ page: page, group: 'card' }, function (data) { if (current()) cachedPages[page] = data; build(data); }, function () { build(cachedPages[page] || { results: [] }); });
+    function read(page, done) {
+      // A filtered or short CUB page may end before our 20th newest
+      // position. Advance until later CUB groups cannot displace it.
+      function fill() {
+        var cards = remainingCards();
+        if (cubPage < total && (options.oldest || options.query || cards.length < PAGE || oldestCub > cards[PAGE - 1].homelab_last)) return fetchCub(fill);
+        var visible = [], offset = 0;
+        function batch() {
+          var part = cards.slice(offset, offset + PAGE - visible.length);
+          offset += part.length;
+          resolve(part, function () {
+            part.forEach(function (card) {
+              if (options.query && [card.name, card.title, card.original_name, card.original_title, card.id].join(' ').toLowerCase().indexOf(options.query.toLowerCase()) < 0) {
+                shown[card.homelab_key] = true;
+              } else visible.push(card);
+            });
+            if (visible.length < PAGE && offset < cards.length) return batch();
+            visible.forEach(function (card) { shown[card.homelab_key] = true; });
+            var more = options.query ? (offset < cards.length ? 1 : 0) : Math.ceil((cards.length - offset) / PAGE);
+            done({results: visible, page: page, total_pages: page + Math.max(cubPage < total ? 1 : 0, more)});
+          });
+        }
+        batch();
+      }
+      if (!cubPage) fetchCub(fill); else fill();
+    }
+    return {read: read, days: days, flagsChanged: flagsChanged, update: update, describe: describeCard, mark: mark, flags: function (id) { return flags[id] || {}; },
+      group: function (id) { return index[id]; }};
   }
-  function closePanel() { if (panel) { panel.closed = true; if (panel.visible) L.Select.closeAll(); panel = null; } generation++; }
-  function showPanel(card, owner) {
+  function closePanel() {
+    var previous = panel;
+    panel = null;
+    if (previous && previous.visible && L.Select.opened()) L.Select.closeAll();
+  }
+  function showPanel(card, owner, data, change) {
     closePanel();
-    panel = { owner: owner, card: card, events: [], selection: null, visible: false, scope: sync.scope(), id: generation };
+    panel = {owner: owner, data: data, change: change, card: card, events: [], scope: sync.scope()};
     refreshPanel(panel);
   }
+  function eventNode() {
+    var node = $('<div class="homelab-history-event selector"></div>');
+    var head = $('<div class="homelab-history-event__head"></div>');
+    var title = label('').addClass('homelab-history-event__title'), time = label('').addClass('homelab-history-event__time');
+    var text = label('').addClass('homelab-history-event__state'), bar = $('<div class="homelab-history-track"><div></div></div>');
+    node.append(head.append(title).append(time)).append(text).append(bar);
+    return {html: node, noenter: true, update: function (line) {
+      title.text(line.title); time.text(line.time); text.text(line.text);
+      node.toggleClass('homelab-history-event--watched', line.percent >= 90);
+      bar.toggleClass('hide', line.percent <= 1 || line.percent >= 90);
+      bar.find('div').css('width', line.percent + '%');
+    }};
+  }
+  function eventLines(group, events) {
+    // A season/episode alone is not an event identity. Keep CUB repeats, and
+    // collapse only matching observations from the two sources.
+    var saved = {}, matches = {};
+    function key(event) { return episodeKey(event) + '/' + event.watched_at; }
+    var list = events.map(function (event) {
+      var copy = Object.assign({}, event);
+      matches[key(event)] = copy;
+      return copy;
+    });
+    if (group) group.events.forEach(function (event) {
+      var stamp = key(event);
+      if (matches[stamp]) matches[stamp].row = event.row;
+      else if (!saved[stamp]) list.push(event);
+      saved[stamp] = true;
+    });
+    return list.sort(function (a, b) { return b.watched_at - a.watched_at; }).map(function (event) {
+      var name = episodeKey(event), row = event.row;
+      var identity = event.id != null ? 'cub_' + event.id : row ? 'position_' + name + '/' + (row.id || row.hash) : 'watch_' + key(event);
+      return {id: identity, day: dayTitle(event.watched_at), title: name === 'movie' ? 'Просмотр' : episodeLabel(event.season, event.episode),
+        time: clock(event.watched_at), text: row ? capital(stateText(row)) : '', percent: row ? percentOf(row) : 0};
+    });
+  }
+  function resumeEntry(id) {
+    var api = window.homelabContinue;
+    if (!api || typeof api.resume !== 'function') return;
+    if (typeof api.find === 'function') return api.find(id);
+    if (typeof api.list === 'function') return api.list().filter(function (entry) { return entry.card === id; })[0];
+  }
   function refreshPanel(state, fresh) {
-    var seq = state.sequence = (state.sequence || 0) + 1;
+    var seq = state.sequence = (state.sequence || 0) + 1, id = state.card.homelab_key;
+    function live() { return panel === state && state.scope === sync.scope() && L.Activity.own(state.owner); }
     function fetched() {
-      if (panel !== state || state.scope !== sync.scope()) return;
-      L.Account.Api.watchHistoryCard(state.card.homelab_key, function (events) { render(events, false); }, function () { render(state.events, true); });
-      function render(events, cubError) {
-        if (panel !== state || state.closed || state.sequence !== seq || state.scope !== sync.scope()) return;
-        state.events = events;
-        var seen = {}, list = events.slice();
-        events.forEach(function (event) { if (event.season != null && event.episode != null) seen[event.season + ':' + event.episode] = true; });
-        snapshot(state.card.homelab_key).forEach(function (row) {
-          var extra = sync.extra(row), key = extra.season + ':' + extra.episode;
-          if (row.percent <= 1 || seen[key]) return;
-          list.push({ season: extra.season, episode: extra.episode, watched_at: row.watched_at }); seen[key] = true;
-        });
-        list.sort(function (a, b) { return b.watched_at - a.watched_at; });
-        var resumable = window.homelabContinue && typeof window.homelabContinue.list === 'function' ? window.homelabContinue.list().filter(function (entry) { return entry.card === state.card.homelab_key; })[0] : null;
-        var saved = positions(state.card.homelab_key), described = {}, day = '';
-        var title = summary(state.card, events), warning = sync.error() ? 'Прогресс не обновлён: показаны последние полученные данные' : cubError ? 'История CUB не обновлена: показаны последние полученные события' : '';
-        var subtitle = resumable && resumable.episode > 0 ? episodeLabel(resumable.season, resumable.episode) : '';
-        // Events grouped under day headers; the newest event of an episode
-        // also shows its saved progress, like the Continue row.
-        var lines = list.map(function (event) {
-          var episode = event.season != null && event.episode != null, name = episode ? event.season + ':' + event.episode : 'movie', heading = dayTitle(event.watched_at);
-          var row = !described[name] ? saved[name] : null;
-          described[name] = true;
-          return {day: heading, title: episode ? episodeLabel(event.season, event.episode) : 'Просмотр', time: clock(event.watched_at),
-            text: row ? capital(stateText(row)) : '', percent: row ? percentOf(row) : 0};
-        });
-        // Keep Lampa's selector, focus and scroll intact on equivalent polls.
-        var stamp = JSON.stringify([title, warning, !!resumable, subtitle, lines]);
-        state.resume = resumable;
-        if (state.visible && state.stamp === stamp) return;
-        if (!state.selection && L.Select.opened()) return;
-        if (state.selection && !state.visible) return; // Another selector owns the screen.
-        state.stamp = stamp;
-        var items = [{html: label(title).addClass('homelab-history-summary'), noenter: true}];
-        if (warning) items.unshift({html: label(warning), noenter: true});
-        if (resumable) items.push({title: 'Продолжить', subtitle: subtitle, resume: true});
-        items.push({title: 'Открыть', open: true});
-        lines.forEach(function (line) {
-          if (line.day !== day) { day = line.day; items.push({title: day, separator: true}); }
-          var node = $('<div class="homelab-history-event selector"></div>');
-          var head = $('<div class="homelab-history-event__head"></div>');
-          head.append(label(line.title).addClass('homelab-history-event__title'));
-          head.append(label(line.time).addClass('homelab-history-event__time'));
-          node.append(head).append(label(line.text).addClass('homelab-history-event__state'));
-          if (line.percent >= 90) node.addClass('homelab-history-event--watched');
-          else if (line.percent > 1) { var bar = $('<div class="homelab-history-track"><div></div></div>'); bar.find('div').css('width', line.percent + '%'); node.append(bar); }
-          items.push({ html: node, noenter: true });
-        });
-        if (state.visible) L.Select.closeAll();
-        state.selection = { title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
-          onBack: function () { if (panel === state) { closePanel(); L.Controller.toggle('content'); } },
-          onSelect: function (item) {
-            if (panel !== state || state.scope !== sync.scope()) return;
-            closePanel(); L.Controller.toggle('content');
-            if (item.resume) window.homelabContinue.resume(state.resume); else if (item.open) L.Router.call('full', state.card);
-          }
-        };
-        L.Select.show(state.selection);
+      if (!live()) return;
+      state.data.update();
+      L.Account.Api.watchHistoryCard(id, function (events) { render(events, false); }, function () { render(state.events, true); });
+    }
+    function render(events, cubError) {
+      if (!live() || state.sequence !== seq || (state.selection ? !state.visible : L.Select.opened())) return;
+      state.events = events;
+      var group = state.data.group(id), flags = state.data.flags(id);
+      var lines = eventLines(group, events);
+      var resumable = resumeEntry(id);
+      var title = summary(state.card, group, events), warning = sync.error() ? 'Прогресс не обновлён: показаны последние полученные данные' : cubError ? 'История CUB не обновлена: показаны последние полученные события' : '';
+      var subtitle = resumable && resumable.episode > 0 ? episodeLabel(resumable.season, resumable.episode) : '';
+      var layout = JSON.stringify([warning, !!resumable, subtitle, lines.map(function (line) { return [line.id, line.day]; })]);
+      state.resume = resumable;
+      if (state.visible && state.layout === layout) {
+        state.summary.text(title);
+        lines.forEach(function (line, i) { state.nodes[i].update(line); });
+        return;
       }
+      state.layout = layout;
+      state.summary = label(title).addClass('homelab-history-summary');
+      var items = [{html: state.summary, noenter: true}], day;
+      if (warning) items.unshift({html: label(warning), noenter: true});
+      if (resumable) items.push({title: 'Продолжить', subtitle: subtitle, resume: true, action: 'resume'});
+      items.push({title: 'Открыть', open: true, action: 'open'});
+      items.push({title: flags.watched ? 'Снять отметку просмотра' : 'Отметить просмотренным', subtitle: 'Только в «Истории дома» на этом устройстве', action: 'mark', enabled: !flags.watched});
+      items.push({title: flags.hidden ? 'Вернуть в историю' : 'Скрыть из истории', action: flags.hidden ? 'restore' : 'hide'});
+      state.nodes = lines.map(function (line) {
+        if (line.day !== day) { day = line.day; items.push({title: day, separator: true}); }
+        var node = eventNode();
+        node.action = line.id; node.update(line); items.push(node);
+        return node;
+      });
+      if (state.visible) {
+        items.forEach(function (item) { if (state.focus && item.action === state.focus) item.selected = true; });
+        L.Select.closeAll();
+      }
+      state.selection = {title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
+        onFocus: function (item) { state.focus = item.action; },
+        onBack: function () { if (live()) { closePanel(); L.Controller.toggle('content'); } },
+        onSelect: function (item) {
+          if (!live()) return;
+          closePanel(); L.Controller.toggle('content');
+          if (item.resume) window.homelabContinue.resume(state.resume);
+          else if (item.open) L.Router.call('full', state.card);
+          else state.change(id, item.action, item.enabled);
+        }
+      };
+      L.Select.show(state.selection);
     }
     if (fresh) fetched(); else sync.pull(fetched);
   }
@@ -245,26 +393,121 @@
   L.Select.listener.follow('fullshow', selectState);
   L.Select.listener.follow('toggle', selectState);
   function History(object) {
-    var comp = L.Maker.make('Category', object, function (helper) { return helper.toggle(helper.MASK.base, 'Pagination'); });
-    var destroyed = false, loading = false, page = 1, shown = {}, labels = {};
+    var comp = L.Maker.make('Category', object, function (helper) { return helper.MASK.base; });
+    var destroyed = false, loading = false, page = 1, labels = {}, button, keyboard;
     var scope = resetScope(), obsolete = false, containerStyle;
-    function current() { return !destroyed && !obsolete && scope === sync.scope(); }
+    var generation = sync.generation && sync.generation();
+    var options = Object.assign({}, nextOptions), data = historyData(scope, options, current);
+    object.page = 1;
+    function current() { return !destroyed && !obsolete && scope === sync.scope() && (!sync.generation || generation === sync.generation()); }
     function read(done) {
       loading = true;
-      loadPage(page, current, function (data) {
+      data.update();
+      data.read(page, function (result) {
         loading = false;
-        done(data);
+        comp.total_pages = result.total_pages;
+        done(result);
+      });
+    }
+    function reload() {
+      if (!current()) return;
+      nextOptions = options;
+      comp.next_wait = true;
+      if (comp.activity && typeof comp.activity.refresh === 'function') comp.activity.refresh();
+      else L.Noty.show('Откройте «Историю дома» заново');
+    }
+    function choose(title, items, done) {
+      if (!current() || !L.Activity.own(comp) || L.Select.opened()) return;
+      closePanel();
+      var state = panel = {owner: comp, scope: scope};
+      function finish(item) {
+        if (panel !== state || !current()) return;
+        closePanel(); L.Controller.toggle('content');
+        if (item) done(item.action);
+      }
+      state.selection = {title: title, items: items, onSelect: finish, onBack: function () { finish(); }};
+      L.Select.show(state.selection);
+    }
+    function change(id, action, enabled) {
+      function apply() {
+        if (!data.mark(id, action === 'mark' ? 'watched' : 'hidden', action === 'mark' ? enabled : action === 'hide')) return L.Noty.show('Не удалось сохранить изменение');
+        if (action === 'restore') options.hidden = false;
+        reload();
+      }
+      if (action === 'restore' || action === 'mark') return apply();
+      if (action !== 'hide') return;
+      choose('Скрыть из «Истории дома»?', [
+        {title: 'Отмена', action: 'cancel'},
+        {title: 'Скрыть на этом устройстве', subtitle: 'Позиция, «Продолжить» и CUB сохранятся. Вернуть можно в разделе «Скрытые».', action: 'confirm'}
+      ], function (answer) { if (answer === 'confirm') apply(); });
+    }
+    function controls() {
+      var items = [
+        {title: 'Поиск в истории', action: 'search'},
+        {title: 'По дням', action: 'days'},
+        {title: 'Сбросить фильтры', action: 'reset'},
+        {title: options.hidden ? 'Показать историю' : 'Скрытые', action: 'hidden'},
+        {title: 'Тип', separator: true},
+        {title: 'Фильмы', action: 'movie', selected: options.type === 'movie'},
+        {title: 'Сериалы', action: 'tv', selected: options.type === 'tv'},
+        {title: 'Фильм или последняя серия', separator: true},
+        {title: 'В процессе', action: 'progress', selected: options.status === 'progress'},
+        {title: 'Просмотрено', action: 'watched', selected: options.status === 'watched'},
+        {title: 'Без таймкода', action: 'unknown', selected: options.status === 'unknown'},
+        {title: 'По дате просмотра', separator: true},
+        {title: 'Сначала новые', action: 'newest', selected: !options.oldest},
+        {title: 'Сначала старые', action: 'oldest', selected: !!options.oldest}
+      ];
+      choose('История дома' + (options.query ? ' · ' + options.query : ''), items, function (action) {
+        if (action === 'days') {
+          if (loading) return L.Noty.show('Загружаем историю…');
+          loading = true;
+          data.days(function (days) {
+            loading = false;
+            choose('По дате последнего просмотра', days, function (day) { options.day = day; reload(); });
+          });
+          return;
+        }
+        if (action === 'search') {
+          if (!L.Input || !L.Input.edit) return L.Noty.show('Клавиатура недоступна');
+          return keyboard = L.Input.edit({title: 'Поиск в истории', value: options.query || '', nosave: true}, function (query) {
+            keyboard = null;
+            if (!current() || !L.Activity.own(comp)) return;
+            L.Controller.toggle('content');
+            options.query = query.trim(); reload();
+          });
+        }
+        if (action === 'reset' || action === 'hidden') options = {hidden: action === 'hidden' && !options.hidden};
+        else if (action === 'movie' || action === 'tv') options.type = options.type === action ? '' : action;
+        else if (action === 'progress' || action === 'watched' || action === 'unknown') options.status = options.status === action ? '' : action;
+        else options.oldest = action === 'oldest';
+        reload();
+      });
+    }
+    function removeTools() {
+      if (button) button.remove();
+      button = null;
+      if (keyboard && keyboard.listener && keyboard.listener.send) keyboard.listener.send('back', {});
+      keyboard = null;
+    }
+    function repaint() {
+      data.update();
+      Object.keys(labels).forEach(function (key) {
+        var entry = labels[key], card = data.describe(entry.card);
+        var stamp = JSON.stringify([card.homelab_summary, card.homelab_line, ago(card.homelab_last)]);
+        if (stamp === entry.stamp) return;
+        entry.stamp = stamp; paintCard(entry);
       });
     }
     // Background polls repaint visible progress in place; rebuilding the
     // activity would reset TV focus, scroll and pagination.
     var unsubscribe = sync.subscribe(function () {
       if (destroyed || obsolete) return;
-      if (resetScope() !== scope) {
+      if (resetScope() !== scope || !current()) {
         // Category may still append queued chunks and reattach virtual pages.
         // Hide their container until this slide is rebuilt, even if it is paused.
         obsolete = true;
-        labels = {}; shown = {};
+        labels = {}; removeTools();
         unsubscribe();
         try {
           if (containerStyle) containerStyle.display = 'none';
@@ -279,16 +522,27 @@
         return;
       }
       if (loading || !L.Activity.own(comp)) return;
-      if (panel) { if (panel.visible) refreshPanel(panel, true); return; }
-      Object.keys(labels).forEach(function (key) {
-        var entry = labels[key], text = summary(entry.card), line = latest(entry.card);
-        entry.card.homelab_last = Math.max(newest(snapshot(entry.card.homelab_key)), entry.card.watch_history && entry.card.watch_history.watched_at || 0);
-        var stamp = JSON.stringify([text, line, ago(entry.card.homelab_last)]);
-        if (stamp === entry.stamp) return;
-        entry.stamp = stamp; entry.card.homelab_summary = text; entry.card.homelab_line = line; paintCard(entry);
-      });
+      repaint();
+      if (panel && panel.card && panel.owner === comp && panel.visible) refreshPanel(panel, true);
     });
     comp.use({
+      onStart: function () {
+        if (!current() || !scope) return;
+        if (data.flagsChanged()) return reload();
+        repaint();
+        if (!L.Head || !L.Head.addElement) return;
+        removeTools();
+        var text = options.hidden ? 'Скрытые' : options.query || (options.type || options.status || options.oldest || options.day ? 'Фильтры •' : 'Поиск и фильтры');
+        button = $('<div class="head__action selector homelab-history-tools"></div>').text(text);
+        L.Head.addElement(button, controls);
+      },
+      // Lampa replaces Category.start with Empty.start on a zero-result page.
+      onEmpty: function () {
+        if (this.empty_class && this.empty_class.use) this.empty_class.use({
+          onStart: function () { if (current() && data.flagsChanged()) reload(); }
+        });
+      },
+      onPause: removeTools,
       onCreate: function () {
         if (!current()) return;
         // Lampa attaches the slide after construction. Capture a hideable container
@@ -302,24 +556,26 @@
           console.warn('Homelab history disabled: missing category container');
           return;
         }
+        if (!scope) { self.empty(); return; }
+        if (comp.params) comp.params.empty = {
+          title: options.hidden ? 'Скрытых записей нет' : 'Здесь пока пусто',
+          descr: 'Измените фильтры или проверьте скрытые записи.',
+          buttons: [{title: 'Поиск и фильтры', onEnter: controls}]
+        };
         loading = true;
         sync.pull(function (error) {
           if (!current()) return;
           if (error && sync.rows().length) L.Noty.show('История не обновлена: показаны последние полученные данные');
-          if (error && !sync.rows().length) { loading = false; self.empty(); L.Noty.show('История дома временно недоступна'); return; }
+          if (error && !sync.rows().length) L.Noty.show('Прогресс временно недоступен');
           read(function (data) {
-            data.results.forEach(function (card) { shown[card.homelab_key] = true; });
             if (data.results.length) self.build(data); else self.empty();
           });
         });
       },
       onNext: function (resolve, reject) {
-        if (!current()) return reject();
+        if (!current() || loading) { object.page = page; return reject(); }
         page++;
-        read(function (data) {
-          data.results = data.results.filter(function (card) { if (shown[card.homelab_key]) return false; shown[card.homelab_key] = true; return true; });
-          resolve(data);
-        });
+        read(resolve);
       },
       onInstance: function (item, card) {
         item.use({
@@ -327,20 +583,21 @@
             if (!current()) return;
             var root = $(this.render()), entry = {card: card, line: label('').addClass('homelab-history-progress'), when: label('').addClass('homelab-history-when'),
               bar: $('<div class="homelab-history-bar"><div></div></div>')};
-            entry.stamp = JSON.stringify([card.homelab_summary, card.homelab_line || latest(card), ago(card.homelab_last)]);
+            entry.stamp = JSON.stringify([card.homelab_summary, card.homelab_line, ago(card.homelab_last)]);
             labels[card.homelab_key] = entry; paintCard(entry);
             root.append(entry.line).append(entry.when); root.find('.card__view').append(entry.bar);
           },
-          onEnter: function () { if (current()) showPanel(card, comp); },
+          onEnter: function () { if (current()) showPanel(card, comp, data, change); },
           onFocus: function () { if (current()) L.Background.change(L.Utils.cardImgBackground(card)); }
         });
       },
-      onDestroy: function () { destroyed = true; labels = {}; if (panel && panel.owner === comp) closePanel(); unsubscribe(); }
+      onDestroy: function () { destroyed = true; labels = {}; removeTools(); if (panel && panel.owner === comp) closePanel(); unsubscribe(); }
     });
     return comp;
   }
   L.Component.add('homelab_history', History);
   L.Menu.addButton(icon, 'История дома', function () {
+    nextOptions = {};
     L.Activity.push({ component: 'homelab_history', title: 'История дома', page: 1 });
   }).attr('data-action', 'homelab_history');
 })();

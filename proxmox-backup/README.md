@@ -25,8 +25,9 @@ during the backup hours.
 
 The OPNsense configuration bundle holds `conf/config.xml` and the Unbound
 DNSBL module sources (with the hotfix), exported through the QEMU guest agent.
-The Docker guest's external bind mounts `/mnt/internal` and `/mnt/usb_drive`
-are excluded from the full guest archive and from the application export.
+External bind mounts fall outside the guest archive and application export.
+Verify their coverage separately.
+
 Archive creation, local `zstd` validation, encryption, upload and provider
 SHA256/size checks must succeed before retention prunes older copies. Failed
 uploads leave the local archive for the next run.

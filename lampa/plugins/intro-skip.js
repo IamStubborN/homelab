@@ -1,13 +1,8 @@
 (function () {
   'use strict';
-  // Intro, recap and credits timestamps for series and anime episodes from community databases:
-  // TheIntroDB by TMDB id and SkipDB by IMDb id, then AniSkip for anime (MAL id through ani.zip). Lampa 3.4 draws the
-  // «Пропустить» / «Следующая серия» button from data.segments, which it reads only when an
-  // episode starts, so the timestamps are fetched before playback: the next episode is looked up
-  // while the current one plays, and a cache miss holds the start for at most WAIT ms.
-  // Only the TMDB/IMDb/MAL id, season and episode leave the device.
+  // Use one overlay for provider and community timestamps, including late arrivals.
   if (window.homelabIntroSkip) return;
-  var WAIT = 1500, TIMEOUT = 6000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400;
+  var TIMEOUT = 6000, RETRY = 30000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400;
   var INTRODB = 'https://api.theintrodb.org/v2/media', SKIPDB = 'https://api.skipdb.tv/api/segments', ANIZIP = 'https://api.ani.zip/mappings', ANISKIP = 'https://api.aniskip.com/v2/skip-times/';
 
   function install() {
@@ -15,8 +10,8 @@
     if (window.homelabIntroSkip || !L || !L.Player || !L.Player.listener || typeof L.Player.listener.follow !== 'function' ||
         typeof L.Player.play !== 'function' || typeof window.fetch !== 'function') return;
     var cache = {}, pending = {}, mal = {}, imdb = {};
-    var held = null, prefetch = null, active = null;
-    window.homelabIntroSkip = {version: 2, lookup: lookup, cache: cache};
+    var prefetch = null, active = null;
+    window.homelabIntroSkip = {version: 3, lookup: lookup, cache: cache};
 
     function tmdbId(card) {
       if (!card || typeof card !== 'object') return 0;
@@ -28,28 +23,28 @@
       var genres = (card.genre_ids || []).concat((card.genres || []).map(function (genre) { return genre && genre.id; }));
       return genres.indexOf(16) >= 0 && (card.original_language === 'ja' || (card.origin_country || []).indexOf('JP') >= 0);
     }
-    function number(value) { value = +value; return value > 0 && value % 1 === 0 ? value : 0; }
+    function number(value) { if (typeof value !== 'number' && typeof value !== 'string') return 0; value = +value; return value > 0 && value % 1 === 0 ? value : 0; }
     function target(data) {
       if (!data || typeof data !== 'object' || data.iptv) return null;
       var card = data.card, id = tmdbId(card), season = number(data.season), episode = number(data.episode);
       if (!id || !serial(card) || !season || !episode) return null;
-      return {key: id + ':' + season + ':' + episode, id: id, season: season, episode: episode, anime: anime(card), imdb: card.imdb_id};
+      return {key: id + ':' + season + ':' + episode + ':' + (card.imdb_id || ''), id: id, season: season, episode: episode, anime: anime(card), imdb: card.imdb_id};
     }
     function cached(key) {
       var entry = cache[key];
       if (!entry) return undefined;
-      if (Date.now() > entry.until) { delete cache[key]; return undefined; }
+      if (Date.now() >= entry.until) { delete cache[key]; return undefined; }
       return entry.value;
     }
-    function remember(key, value) {
+    function remember(key, value, ttl) {
       var keys = Object.keys(cache);
       if (keys.length >= LIMIT) keys.sort(function (a, b) { return cache[a].until - cache[b].until; }).slice(0, keys.length - LIMIT + 1).forEach(function (old) { delete cache[old]; });
-      cache[key] = {value: value, until: Date.now() + (value ? HIT : MISS)};
+      cache[key] = {value: value, until: Date.now() + (ttl || (value ? HIT : MISS))};
     }
     function get(job, url, done) {
       var controller = typeof AbortController === 'function' ? new AbortController() : null, finished = false;
       var timer = setTimeout(function () { if (controller) controller.abort(); finish(null); }, TIMEOUT);
-      function finish(value) { if (finished) return; finished = true; clearTimeout(timer); done(value); }
+      function finish(value) { if (finished) return; finished = true; clearTimeout(timer); if (value == null) job.failed = true; done(value); }
       job.cancel.push(function () {
         if (finished) return;
         finished = true; clearTimeout(timer);
@@ -75,28 +70,20 @@
           // An open start is only trusted for a recap; an open end only for the tail of the episode.
           if (!item || typeof item !== 'object' || (item.start_ms == null && name !== 'recap') || (item.end_ms == null && !tail)) return;
           var part = span(item.start_ms == null ? 0 : item.start_ms, item.end_ms == null ? END * 1000 : item.end_ms, 1000);
-          if (part) skip.push(part);
+          if (part) { part.type = tail ? 'credits' : name; skip.push(part); }
         });
       });
-      return merge(skip);
+      return skip;
     }
     function aniskip(answer) {
       var skip = [];
       (answer && answer.found && Array.isArray(answer.results) ? answer.results : []).forEach(function (item) {
         var interval = item && item.interval, part = interval && span(interval.startTime, interval.endTime, 1);
-        if (part) skip.push(part);
+        if (!part || !/^(op|mixed-op|ed|mixed-ed|recap)$/.test(item.skipType)) return;
+        part.type = item.skipType === 'recap' ? 'recap' : /ed$/.test(item.skipType) ? 'credits' : 'intro';
+        skip.push(part);
       });
-      return merge(skip);
-    }
-    function merge(list) {
-      list.sort(function (a, b) { return a.start - b.start; });
-      var out = [];
-      list.forEach(function (part) {
-        var last = out[out.length - 1];
-        if (last && part.start <= last.end + 1) last.end = Math.max(last.end, part.end); else out.push({start: part.start, end: part.end});
-      });
-      // Even individually plausible intervals can overlap into a whole-file skip.
-      return out.length && out[0].start === 0 && out[0].end === END ? [] : out;
+      return skip;
     }
     // AniSkip numbers episodes per MAL entry; ani.zip maps one TMDB show to one MAL entry with
     // TVDB numbering. Only an episode whose MAL number, season and episode all agree (the first
@@ -112,6 +99,7 @@
       if (mal[item.id] !== undefined) return pick(mal[item.id]);
       get(job, ANIZIP + '?themoviedb_id=' + item.id, function (answer) {
         var id = answer && answer.mappings && number(answer.mappings.mal_id);
+        if (!answer) return done(null);
         mal[item.id] = id && answer.episodes && typeof answer.episodes === 'object' ? {id: id, episodes: answer.episodes} : null;
         pick(mal[item.id]);
       });
@@ -120,6 +108,16 @@
       var job = pending[key];
       delete pending[key];
       job.cancel.forEach(function (cancel) { cancel(); });
+    }
+    function aggregateBase() {
+      var sync = window.HomelabSync, config = window.homelabSyncConfig;
+      if (!config || config.timings !== 1 || !sync || typeof sync.url !== 'function') return '';
+      return sync.url('/homelab-sync/timings');
+    }
+    function matches(answer, item) {
+      return answer && (answer.tmdb_id == null || number(answer.tmdb_id) === item.id) &&
+        (answer.season == null || number(answer.season) === item.season) &&
+        (answer.episode == null || number(answer.episode) === item.episode);
     }
     function lookup(item, done) {
       var known = cached(item.key);
@@ -130,8 +128,8 @@
         if (pending[item.key] !== job) return;
         var value = skip && skip.length ? {skip: skip} : null;
         cancelLookup(item.key);
-        remember(item.key, value);
-        job.waiting.forEach(function (fn) { fn(value); });
+        if (!job.failed) remember(item.key, value, job.empty ? RETRY : 0);
+        job.waiting.forEach(function (fn) { fn(value, job.empty); });
       }
       // TheIntroDB and SkipDB are asked together; the first in that order with timestamps wins.
       var answers = [undefined, undefined];
@@ -145,39 +143,285 @@
           get(job, ANISKIP + episode.id + '/' + episode.episode + '?types[]=op&types[]=ed&types[]=recap&types[]=mixed-op&types[]=mixed-ed&episodeLength=0', function (answer) { finish(aniskip(answer)); });
         });
       }
-      get(job, INTRODB + '?tmdb_id=' + item.id + '&season=' + item.season + '&episode=' + item.episode, function (answer) { settle(0, timed(answer)); });
+      var base = aggregateBase();
+      if (base) return imdbId(job, item, function (id) {
+        var url = base + '&id=' + item.id + '&season=' + item.season + '&episode=' + item.episode +
+          '&anime=' + (item.anime ? 1 : 0) + (id ? '&imdb=' + id : '') + '&duration=' + (item.duration || 0);
+        get(job, url, aggregate);
+      });
+      function aggregate(answer) {
+        if (!answer) return fallback();
+        if (answer.version !== 1 || answer.id !== item.id || answer.season !== item.season ||
+            answer.episode !== item.episode || !Array.isArray(answer.segments)) return finish(null);
+        // TheIntroDB is device-only. Keep its results out of the server cache.
+        // HTTP 200 with no segments also covers transient upstream failures.
+        if (!answer.segments.length) { job.empty = true; return fallback(); }
+        var parts = [];
+        answer.segments.forEach(function (segment) {
+          if (!segment || !/^(intro|recap|credits|postcredits)$/.test(segment.type)) return;
+          var part = span(segment.start, segment.end, 1);
+          if (!part) return;
+          part.type = segment.type;
+          part.duration = answer.duration;
+          part.trusted = segment.trusted === true && typeof answer.duration === 'number' && answer.duration > 0;
+          parts.push(part);
+        });
+        // The server trims credits at the start of a confirmed scene. A separate
+        // manual next-episode prompt can begin only after that scene has ended.
+        var scene = parts.find(function (p) { return p.type === 'postcredits' && p.trusted; });
+        if (scene && scene.end < answer.duration && parts.some(function (p) {
+          return p.type === 'credits' && p.end === scene.start;
+        })) parts.push({type: 'credits', start: scene.end, end: answer.duration});
+        finish(parts);
+      }
+      function fallback() {
+        get(job, introUrl(), function (result) { finish(matches(result, item) && timed(result)); });
+      }
+      function introUrl() { return INTRODB + '?tmdb_id=' + item.id + '&season=' + item.season + '&episode=' + item.episode; }
+      get(job, introUrl(), function (answer) { settle(0, matches(answer, item) && timed(answer)); });
       imdbId(job, item, function (id) {
         if (!id) return settle(1, null);
-        get(job, SKIPDB + '?imdb_id=' + id + '&season=' + item.season + '&episode=' + item.episode, function (answer) { settle(1, timed(answer && answer.segments)); });
+        get(job, SKIPDB + '?imdb_id=' + id + '&season=' + item.season + '&episode=' + item.episode, function (answer) { settle(1, matches(answer, item) && (!answer.imdb_id || answer.imdb_id === id) && timed(answer.segments)); });
       });
     }
     // SkipDB knows shows by IMDb id: the card's own, else Lampac's TMDB lookup, once per show.
     function imdbId(job, item, done) {
-      function valid(id) { return typeof id === 'string' && /^tt\d{5,10}$/.test(id) ? id : ''; }
+      function valid(id) { return typeof id === 'string' && /^tt\d{7,8}$/.test(id) ? id : ''; }
       if (valid(item.imdb)) return done(item.imdb);
       if (imdb[item.id] !== undefined) return done(imdb[item.id]);
       var sync = window.HomelabSync, url = sync && typeof sync.url === 'function' ? sync.url('/externalids') : '';
       if (!url) return done('');
-      get(job, url + '&id=' + item.id + '&serial=1', function (answer) { done(imdb[item.id] = valid(answer && answer.imdb_id)); });
-    }
-    function inner(data) {
-      var chosen = data.launch_player || (L.Storage && typeof L.Storage.field === 'function' ? L.Storage.field('player') : '');
-      return !chosen || chosen === 'inner' || chosen === 'lampa';
+      get(job, url + '&id=' + item.id + '&serial=1', function (answer) {
+        var id = valid(answer && answer.imdb_id);
+        if (id) imdb[item.id] = id;
+        else job.failed = true;
+        done(id);
+      });
     }
     function usable(segments) { return segments && typeof segments === 'object' && Array.isArray(segments.skip) && segments.skip.length; }
-    function apply(data, value) {
-      if (!value || usable(data.segments)) return;
-      var skip = value.skip.map(function (part) { return {start: part.start, end: part.end}; });
-      data.segments = Object.assign({ad: []}, data.segments, {skip: skip});
+    // Lampa 3.4 copies all segment arrays into the timeline at start. Its automatic
+    // seek scans only skip and ad. A 'skiped' flag is lost when it remaps duration_ms,
+    // so expose skip under a display-only name while it takes that copy.
+    var staged;
+    function restore() {
+      var pending = staged;
+      staged = null;
+      if (pending && pending.work.segments === pending.copy) pending.work.segments = pending.original;
+      return pending;
+    }
+    function stage(data) {
+      if (!usable(data.segments) || !$ || !C || !C.add || !V || !V.video || !V.to || !L.Player.render) return;
+      var original = data.segments;
+      var copy = Object.assign({}, original, {skip: [], homelab: original.skip});
+      // Android and URL launchers serialize before 'external'. Native Lampa
+      // enumerates the arrays directly, so only JSON clients see the original.
+      Object.defineProperty(copy, 'toJSON', {value: function () { return original; }});
+      staged = {work: data, original: original, copy: copy};
+      data.segments = copy;
+    }
+    function providerMode() {
+      var sync = window.HomelabSync, prefs = sync && sync.preferences;
+      if (prefs && prefs.get) {
+        var mode = prefs.get('player_segments_skip', '');
+        return typeof mode === 'string' ? mode : '';
+      }
+      return L.Storage && L.Storage.get && L.Storage.get('player_segments_skip', '');
+    }
+    function providerParts(segments, duration) {
+      var parts = [], reference = Number(segments.duration_ms) / 1000;
+      segments.skip.forEach(function (segment) {
+        var part = segment && span(segment.start, segment.end, 1);
+        if (!part || segment.skiped) return;
+        part.type = part.start >= duration * 0.7 || part.end >= duration - 15 ? 'credits' :
+          segment.type === 'recap' ? 'recap' : 'intro';
+        part.duration = reference;
+        part.trusted = reference > 0 && part.end <= duration / 2 && part.end - part.start <= 300;
+        parts.push(part);
+      });
+      return parts;
     }
     function scope() {
       var sync = window.HomelabSync;
       return sync && typeof sync.scope === 'function' ? sync.scope() : '';
     }
     function cancelSession(keep) {
-      active = null; clearTimeout(prefetch); prefetch = null;
-      if (held) held(false);
+      restore();
+      if (active) clearTimeout(active.retry);
+      active = null; hide(); clearTimeout(prefetch); prefetch = null;
       Object.keys(pending).forEach(function (key) { if (!keep || keep.key !== key) cancelLookup(key); });
+    }
+
+    function automatic(value) {
+      var sync = window.HomelabSync, prefs = sync && sync.preferences;
+      if (prefs && prefs.get && prefs.set) {
+        if (typeof value === 'boolean') prefs.set('intro_auto', value);
+        return prefs.get('intro_auto', false) === true;
+      }
+      // A synchronization scope can contain an account identifier or token.
+      var owner = scope();
+      if (owner && (!L.Utils || !L.Utils.hash)) return false;
+      var key = 'homelab_intro_auto_' + (owner ? L.Utils.hash(owner) : 'local');
+      if (typeof value === 'boolean' && L.Storage && L.Storage.set) L.Storage.set(key, value);
+      return !!(L.Storage && L.Storage.get && String(L.Storage.get(key, false)) === 'true');
+    }
+    if (L.SettingsApi && L.SettingsApi.addParam) L.SettingsApi.addParam({
+      component: 'player', param: {type: 'button', name: 'homelab_intro_auto'},
+      field: {name: 'Автопропуск заставок и повторов', description: 'Только для проверенных меток. На отмену есть 3 секунды. Источники меток — SkipDB, IntroDB, AniSkip и TheIntroDB.'},
+      onRender: function (item) {
+        var label = window.jQuery('<div class="settings-param__value"></div>').appendTo(item);
+        function update(enabled) { label.text(enabled ? 'Включён' : 'Выключен'); }
+        update(automatic());
+        item.on('hover:enter', function () { update(automatic(!automatic())); });
+      }
+    });
+
+    var $ = window.jQuery, C = L.Controller, control = 'homelab_intro', prompt;
+    if ($) $('<style>' +
+      '.player-panel__timeline-segment--homelab{background:#a5d15f}' +
+      '.homelab-intro{position:absolute;z-index:10;right:4%;bottom:18%;max-width:92%;min-height:44px;padding:.82em 1.24em;' +
+      'border:1px solid rgba(255,255,255,.32);border-radius:.52em;font:inherit;font-weight:700;background:#20232b;color:#fff;' +
+      'box-shadow:0 .3em 1.3em rgba(9,14,22,.55);cursor:pointer}' +
+      '.homelab-intro.focus,.homelab-intro:hover{background:#fbfaf7;color:#121419}' +
+      '</style>').appendTo('head');
+    function controller() { return C && C.enabled && (C.enabled() || {}).name; }
+    function dismiss() {
+      if (prompt) prompt.part.dismissed = true;
+      hide();
+    }
+    function forward(command) {
+      return function (event) {
+        dismiss();
+        if (controller() === 'player') C.trigger(command, event);
+      };
+    }
+    if (C && C.add) C.add(control, {
+      toggle: function () {
+        if (!prompt) return;
+        var root = L.Player.render();
+        C.collectionSet(root);
+        C.collectionFocus(prompt.button[0], root);
+      },
+      gone: function () {
+        if (!prompt) return;
+        prompt.part.manual = true;
+        prompt.state.returnFocus = true;
+        hide(true);
+      },
+      pause: forward('pause'), playpause: forward('playpause'), play: forward('play'), stop: forward('stop'),
+      rewindBack: forward('rewindBack'), rewindForward: forward('rewindForward'),
+      back: dismiss, left: dismiss, right: dismiss,
+      up: function () { dismiss(); L.PlayerPanel.toggle(); },
+      down: function () { dismiss(); L.PlayerPanel.toggle(); }
+    });
+    // A paused video may never emit another timeupdate after a menu closes.
+    if (C && C.listener && C.listener.follow) C.listener.follow('toggle', function (event) {
+      if (event.name !== 'player' || !active || !active.returnFocus) return;
+      active.returnFocus = false;
+      draw(active);
+    });
+    function hide(leaving) {
+      if (!prompt) return;
+      clearTimeout(prompt.timer);
+      prompt.button.remove();
+      prompt = null;
+      if (!leaving && controller() === control) C.toggle('player');
+    }
+    function live(state) {
+      if (active !== state || state.owner !== scope() || L.Player.playdata() !== state.work) return false;
+      var current = target(state.work);
+      return current && state.item.key === current.key &&
+        (state.provider ? state.provider === state.work.segments && providerMode() !== 'none' : !usable(state.work.segments));
+    }
+    function load(state, duration, retrying) {
+      clearTimeout(state.retry);
+      var item = Object.assign({}, state.item);
+      state.duration = item.duration = duration;
+      if (duration) item.key += ':' + duration;
+      state.request = item.key;
+      lookup(item, function (value, empty) {
+        if (!live(state) || state.duration !== duration) return;
+        if (!value) {
+          if (empty && !retrying) state.retry = setTimeout(function () {
+            if (live(state) && state.duration === duration) load(state, duration, true);
+          }, RETRY);
+          return;
+        }
+        state.parts = value.skip.map(function (part) { return Object.assign({}, part); });
+        if (state.started) draw(state);
+      });
+    }
+    function roundedDuration(seconds) { return Math.round(seconds * 10) / 10; }
+    function inside(part, video) {
+      if (!video || !isFinite(video.currentTime) || !isFinite(video.duration) || !(video.duration > 0)) return false;
+      var tail = part.type === 'credits';
+      // Credits may end at the rounded duration sent to the server. Keep seek targets strict.
+      if (part.end > video.duration && !(tail && (part.end === END || part.end === roundedDuration(video.duration)))) return false;
+      if (tail ? part.start < video.duration / 2 : part.end - part.start > video.duration / 2) return false;
+      return video.currentTime >= part.start && video.currentTime < part.end;
+    }
+    function trusted(part, video) { return part.trusted && Math.abs(part.duration - video.duration) <= 2; }
+    function autoEnabled(state) {
+      var mode = state.provider && providerMode();
+      return mode ? mode === 'auto' : automatic();
+    }
+    function canNext() {
+      var list = L.PlayerPlaylist;
+      return list && list.next && list.canNext && list.canNext();
+    }
+    function valid(p) {
+      return prompt === p && live(p.state) && inside(p.part, V.video());
+    }
+    function manual(p) {
+      clearTimeout(p.timer);
+      p.timer = null;
+      p.button.text(p.label);
+    }
+    function activate(p) {
+      if (prompt !== p) return;
+      if (!valid(p) || (p.scene && (V.video().currentTime >= p.to || !trusted(p.scene, V.video())))) return hide();
+      if (p.timer) return manual(p);
+      dismiss();
+      if (p.next) { if (canNext()) L.PlayerPlaylist.next(); }
+      else V.to(p.to);
+    }
+    function countdown(p) {
+      if (prompt !== p) return;
+      if (!valid(p)) return hide();
+      var video = V.video();
+      if (controller() !== control || !trusted(p.part, video) || video.paused || video.seeking || !autoEnabled(p.state)) return manual(p);
+      var left = p.deadline - Date.now();
+      if (left <= 0) { p.timer = null; return activate(p); }
+      p.button.text('Отменить пропуск · ' + Math.ceil(left / 1000) + ' с');
+      p.timer = setTimeout(function () { countdown(p); }, Math.min(left, 1000));
+    }
+    function draw(state) {
+      if (!$ || !L.Player.render || !V.video || !V.to) return hide();
+      var video = V.video(), part = state.parts.find(function (p) {
+        return !p.dismissed && p.type !== 'postcredits' && inside(p, video);
+      });
+      if (!part || !live(state)) return hide();
+      if (prompt && prompt.part === part && (!prompt.scene || video.currentTime < prompt.to)) return;
+      hide();
+      if (controller() !== 'player') return;
+      var label = part.type === 'intro' ? 'Пропустить заставку' : 'Пропустить повтор', to = part.end, next = false;
+      if (part.type === 'credits') {
+        var scene = state.parts.find(function (p) {
+          return p.type === 'postcredits' && trusted(p, video) && p.start > part.start && p.end > video.currentTime && p.end <= video.duration;
+        });
+        if (scene && scene.start <= video.currentTime) return;
+        if (scene) { label = 'Сцена после титров'; to = scene.start; }
+        else if (canNext()) { label = 'Следующая серия'; next = true; }
+        else return;
+      }
+      var button = $('<button type="button" class="homelab-intro selector"></button>').appendTo(L.Player.render());
+      var p = prompt = {state: state, button: button, part: part, label: label, next: next, to: to, scene: scene};
+      button.on('hover:enter', function () { activate(p); });
+      manual(p);
+      C.toggle(control);
+      if (!part.manual && part.type !== 'credits' && trusted(part, video) && autoEnabled(state)) {
+        p.deadline = Date.now() + 3000;
+        countdown(p);
+      }
     }
 
     var boundSync, unsubscribeSync;
@@ -195,37 +439,29 @@
     bindSync();
     L.Player.listener.follow('create', function (event) {
       bindSync();
-      var data = event && event.data, item = target(data);
+      var item = target(event && event.data);
       cancelSession(item);
-      if (!item || usable(data.segments) || data.homelab_intro_checked) return;
-      var known = cached(item.key);
-      if (known !== undefined) { data.homelab_intro_checked = true; return apply(data, known); }
-      // Hold only a fresh start in the built-in player. Cache only for: torrents (other 'create'
-      // handlers prepare them once), an episode switch inside the player (Lampa has already torn
-      // the player down and runs its callbacks right after play) and external players.
-      if (typeof event.abort !== 'function' || data.torrent_hash || data.homelab_torrent_hash || data.continue_play || !inner(data)) return lookup(item, function () {});
-      // Lampa reads segments only at start: hold this start briefly, then play the same data again.
-      event.abort();
-      var owner = scope(), loading = L.Loading && typeof L.Loading.start === 'function' && typeof L.Loading.stop === 'function';
-      function settle(play) {
-        if (held !== settle) return;
-        held = null; clearTimeout(timer);
-        if (loading) L.Loading.stop();
-        var current = target(data);
-        if (!play || owner !== scope() || !current || current.key !== item.key) return;
-        data.homelab_intro_checked = true;
-        apply(data, cached(item.key));
-        L.Player.play(data);
-      }
-      held = settle;
-      var timer = setTimeout(function () { settle(true); }, WAIT);
-      // Back on the loading layer cancels this start, as it cancels the stream lookup before it.
-      if (loading) L.Loading.start(function () { if (held === settle) cancelSession(); });
-      lookup(item, function () { settle(true); });
+      if (item) stage(event.data);
     });
-    // A terminal error can leave the player open indefinitely. Ignore errors while
-    // a new start is held, and the first fatal event that switches to the reserve.
+    // The first fatal event can switch to a reserve source.
     var V = L.PlayerVideo, boundAudio, unsubscribeAudio;
+    if (V && V.listener && typeof V.listener.follow === 'function') V.listener.follow('timeupdate', function (event) {
+      var state = active;
+      if (!state || !event || !(event.duration > 0) || !isFinite(event.duration)) return;
+      state.started = true;
+      // 'start' precedes PlayerVideo.url(), so the previous video's duration can
+      // still be visible there. Wait for this player's own metadata.
+      if (state.duration === undefined || (state.duration > 0 && Math.abs(state.duration - event.duration) > 2)) {
+        hide();
+        state.parts = [];
+        if (state.request && pending[state.request]) cancelLookup(state.request);
+        if (state.provider) {
+          state.duration = event.duration;
+          state.parts = providerParts(state.provider, event.duration);
+        } else load(state, roundedDuration(event.duration));
+      }
+      if (state.parts.length) draw(state);
+    });
     if (V && V.listener && typeof V.listener.follow === 'function') V.listener.follow('error', function (event) {
       if (!active || !event || event.fatal === false) return;
       if (typeof L.Player.playdata === 'function' && L.Player.playdata() !== active.work) return;
@@ -247,26 +483,39 @@
 
     // Look up the next episode while this one plays, so it starts without the wait.
     L.Player.listener.follow('destroy', function () { cancelSession(); });
-    L.Player.listener.follow('external', function (data) { cancelSession(target(data)); if (data) delete data.homelab_intro_checked; });
+    L.Player.listener.follow('external', function () { cancelSession(); });
     L.Player.listener.follow('start', function (data) {
       bindSync();
-      var item = target(data), owner = scope();
+      var item = target(data), owner = scope(), imported = restore();
       cancelSession(item);
-      if (data) delete data.homelab_intro_checked;
       if (!item) return;
-      active = {work: data, reserve: !!data.url_reserve};
+      active = {work: data, item: item, owner: owner, reserve: !!data.url_reserve, parts: [], provider: imported && imported.work === data && imported.original === data.segments ? data.segments : null};
+      if (!active.provider && usable(data.segments)) active.duration = 0; // Native-only provider in unsupported players.
+      else if (!active.provider && !aggregateBase()) load(active, 0);
       bindAudio();
-      var list = L.PlayerPlaylist && typeof L.PlayerPlaylist.get === 'function' ? L.PlayerPlaylist.get() : [];
-      var next = (Array.isArray(list) ? list : []).filter(function (entry) {
-        return entry && number(entry.season) === item.season && number(entry.episode) === item.episode + 1;
-      })[0];
-      var nextItem = next && target({card: next.card || data.card, season: next.season, episode: next.episode});
-      if (nextItem && nextItem.id === item.id) prefetch = setTimeout(function () {
+      // Server results are keyed by actual duration. A duration-zero query cannot warm that cache.
+      if (aggregateBase()) return;
+      // Some providers set the playlist after 'start'.
+      prefetch = setTimeout(function () {
         prefetch = null;
-        if (scope() === owner) lookup(nextItem, function () {});
+        if (!active || active.work !== data || scope() !== owner || aggregateBase()) return;
+        var list = L.PlayerPlaylist && typeof L.PlayerPlaylist.get === 'function' ? L.PlayerPlaylist.get() : [];
+        var next = (Array.isArray(list) ? list : []).find(function (entry) {
+          return entry && number(entry.season) === item.season && number(entry.episode) === item.episode + 1;
+        });
+        var nextItem = next && target({card: next.card || data.card, season: next.season, episode: next.episode});
+        if (nextItem && nextItem.id === item.id && !usable(next.segments)) lookup(nextItem, function () {});
       }, 20000);
     });
   }
   install();
-  if (!window.homelabIntroSkip && window.Lampa && Lampa.Listener) Lampa.Listener.follow('app', function (event) { if (event.type === 'ready') install(); });
+  var listener = window.Lampa && window.Lampa.Listener;
+  if (!window.homelabIntroSkip && listener && typeof listener.follow === 'function' && window.homelabIntroSkipPending !== listener) {
+    window.homelabIntroSkipPending = listener;
+    listener.follow('app', function (event) {
+      if (event.type !== 'ready' || window.homelabIntroSkipPending !== listener) return;
+      delete window.homelabIntroSkipPending;
+      install();
+    });
+  }
 })();

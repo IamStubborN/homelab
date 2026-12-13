@@ -5,22 +5,43 @@
   if (!L || !$ || window.homelabPlaybackStatus || !L.Player || !L.Player.listener || !L.PlayerVideo || !L.PlayerVideo.listener || !L.PlayerPanel || !L.Noty) return;
   if (![L.Player.playdata, L.Player.listener.follow, L.PlayerVideo.video,
     L.PlayerVideo.listener.follow, L.PlayerPanel.render, L.Noty.show, L.Player.opened].every(function (fn) { return typeof fn === 'function'; })) return;
-  window.homelabPlaybackStatus = {version: 13};
-  // Buffering mid-play stays invisible for 5 s (Lampa's spinner too), other short blips for 0.7 s; Lampa's own loader covers a fast
-  // start; a long start suggests another source.
-  var DEBOUNCE = 700, BUFFER_DELAY = 5000, FROZEN = 3000, HUNG = 10000, START_DELAY = 2500, ESCALATE = 20000, STATS_EVERY = 2000, CTRL = 'homelab_playback_card';
-  var state = null, boundAudio = null, retryButton = null, sourceButton = null, card = null;
+  window.homelabPlaybackStatus = {version: 14};
+  // The native loader covers fast starts. Explain a longer wait before attempting recovery.
+  var BUFFER_DELAY = 5000, FROZEN = 3000, HUNG = 30000, ESCALATE = 15000, STATS_EVERY = 2000, CTRL = 'homelab_playback_card';
+  var state = null, boundAudio = null, retryButton = null, sourceButton = null, voiceButton = null, card = null;
   function scope() { return window.HomelabSync ? window.HomelabSync.scope() : L.Timeline.filename(); }
   function valid(s) { return state === s && L.Player.opened() && L.Player.playdata() === s.work && scope() === s.scope; }
   function currentVideo(s) { return valid(s) && s.video && s.video === L.PlayerVideo.video(); }
   function canChoose(s) { return s.work.card && Number.isInteger(s.work.card.id) && (!s.work.card.name || Number.isInteger(s.work.season) && s.work.season >= 0 && Number.isInteger(s.work.episode) && s.work.episode > 0) && window.HomelabSources && typeof window.HomelabSources.recover === 'function'; }
+  function switching(s) {
+    var audio = L.HomelabGstAudio;
+    return audio && typeof audio.switching === 'function' && audio.switching(s.work);
+  }
+  function localTracks(s) {
+    if (s.work.homelab_online) return null;
+    var audio = L.HomelabGstAudio;
+    if (audio && typeof audio.canChooseAudio === 'function' && typeof audio.chooseAudio === 'function' && audio.canChooseAudio(s.work)) return audio;
+    // GST also uses the native button, even for an empty or single-track menu.
+    if (audio && typeof audio.canRetry === 'function' && audio.canRetry(s.work)) return null;
+    var panel = L.PlayerPanel.render(), button = panel && panel.find('.player-panel__tracks');
+    return button && button.length && !button.hasClass('hide') && !(s.trackCount < 2) ? button : null;
+  }
+  function voiceShown(s) { return s.actionable && !switching(s) && (canChoose(s) || localTracks(s)); }
+  function chooseVoice() {
+    var s = state;
+    if (!s || !valid(s) || !voiceShown(s)) return;
+    var local = localTracks(s);
+    if (!local) return recover(false, false, true);
+    if (local === L.HomelabGstAudio) local.chooseAudio(s.work);
+    else local.trigger('hover:enter');
+  }
   function gstRetry(s) {
     var audio = L.HomelabGstAudio; if (!audio || typeof audio.retryCurrent !== 'function') return false;
     return typeof audio.canRetry === 'function' ? !!audio.canRetry(s.work) : true;
   }
   function canRetry(s) { return s.work.homelab_online && canChoose(s) || !s.work.homelab_online && gstRetry(s); }
   // Retry would discard the GST plugin's own recovery while it is running.
-  function retryShown(s) { return s.actionable && s.phase !== 'recovering' && canRetry(s); }
+  function retryShown(s) { return s.actionable && s.phase !== 'recovering' && !switching(s) && canRetry(s); }
   function sourceShown(s) { return (s.actionable || s.escalated) && canChoose(s); }
   function torrentHash(work) { var hash = work.homelab_torrent_hash || work.torrent_hash || ''; return /^[a-f0-9]{40}$/i.test(hash) ? hash : ''; }
   function controller() { var c = L.Controller && typeof L.Controller.enabled === 'function' && L.Controller.enabled(); return c && c.name || ''; }
@@ -29,7 +50,8 @@
     var p = L.PlayerPanel.render(); if (!p || !p.length) return;
     retryButton = $('<div class="button selector hide homelab-playback-retry"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 4a8 8 0 1 1-8 8H2a10 10 0 1 0 3-7L2 2v7h7L6.5 6.5A8 8 0 0 1 12 4z"/></svg><div class="tooltip">Повторить</div></div>').on('hover:enter', function () { recover(true); });
     sourceButton = $('<div class="button selector hide homelab-playback-source"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 6h12V3l6 4-6 4V8H3zm18 12H9v3l-6-4 6-4v3h12z"/></svg><div class="tooltip">Другой источник</div></div>').on('hover:enter', function () { recover(false); });
-    p.find('.player-panel__subs').after(sourceButton).after(retryButton);
+    voiceButton = $('<div class="button selector hide homelab-playback-voice"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9h4l5-5v16l-5-5H3zm12-2a6 6 0 0 1 0 10l-1-2a4 4 0 0 0 0-6zm3-3a10 10 0 0 1 0 16l-1-2a8 8 0 0 0 0-12z"/></svg><div class="tooltip">Другая озвучка</div></div>').on('hover:enter', chooseVoice);
+    p.find('.player-panel__subs').after(voiceButton).after(sourceButton).after(retryButton);
   }
   function toggle(button, show) {
     if (!button) return;
@@ -43,6 +65,7 @@
   }
   function actions(s, show) {
     toggle(retryButton, show && retryShown(s));
+    toggle(voiceButton, show && voiceShown(s));
     toggle(sourceButton, (show || s.escalated) && canChoose(s));
   }
 
@@ -76,7 +99,7 @@
     wait: '<svg class="homelab-playback-card__spin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-opacity=".15" stroke-width="2"/><path d="M12 2a10 10 0 0 1 10 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
     alert: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1 5h2v7h-2zm0 9h2v2h-2z"/></svg>'
   };
-  function buttons() { return card ? [card.retry, card.source].filter(function (b) { return !b.hasClass('hide'); }) : []; }
+  function buttons() { return card ? [card.retry, card.source, card.voice, card.exit].filter(function (b) { return !b.hasClass('hide'); }) : []; }
   function preferred() {
     // After a retry that did not help, the other source is the better default.
     if (state && state.attempts && !card.source.hasClass('hide')) return card.source;
@@ -109,10 +132,15 @@
       actions: $('<div class="homelab-playback-card__actions hide"></div>'),
       retry: $('<div class="simple-button selector hide homelab-playback-card__retry"><span>Повторить</span></div>').on('hover:enter', function () { recover(true); }),
       source: $('<div class="simple-button selector hide homelab-playback-card__source"><span>Другой источник</span></div>').on('hover:enter', function () { recover(false); }),
+      voice: $('<div class="simple-button selector hide homelab-playback-card__voice"><span>Другая озвучка</span></div>').on('hover:enter', chooseVoice),
+      exit: $('<div class="simple-button selector hide homelab-playback-card__exit"><span>Выйти</span></div>').on('hover:enter', function () {
+        if (!state || !valid(state) || !state.actionable) return;
+        if (typeof L.Player.close === 'function') L.Player.close(); else dismiss();
+      }),
       player: root, visible: false, text: {}, timer: null, statTimer: null, layout: ''};
     var body = $('<div class="homelab-playback-card__body"></div>');
     card.box.attr('role', 'status').attr('aria-live', 'polite');
-    card.actions.append(card.retry).append(card.source);
+    card.actions.append(card.retry).append(card.source).append(card.voice).append(card.exit);
     card.bar.append(card.fill);
     body.append(card.title).append(card.detail).append(card.bar).append(card.hint).append(card.actions);
     card.box.append(card.icon).append(body); card.root.append(card.box); root.append(card.root);
@@ -124,7 +152,7 @@
       },
       left: function () { moveFocus(-1); }, right: function () { moveFocus(1); }, up: function () {},
       down: toPanel,
-      gone: function () { card.retry.removeClass('focus'); card.source.removeClass('focus'); },
+      gone: function () { [card.retry, card.source, card.voice, card.exit].forEach(function (b) { b.removeClass('focus'); }); },
       back: dismiss
     });
     // Lampa's menus stack above the player; the card steps aside meanwhile.
@@ -191,6 +219,7 @@
     release();
   }
   function kindOf(s) {
+    if (switching(s)) return 'switching';
     if (s.phase === 'failed') return 'failed';
     if (s.actionable) return 'stall';
     if (s.phase === 'playing' || s.phase === 'ready' || !s.stuck || s.userPaused && s.playedOnce) return '';
@@ -199,9 +228,14 @@
   }
   function elapsedText(ms) { var sec = Math.max(1, Math.floor(ms / 1000)); return sec < 60 ? sec + ' с' : Math.floor(sec / 60) + ' мин ' + sec % 60 + ' с'; }
   function content(s, kind, elapsed, retry, source) {
+    if (kind === 'switching') {
+      var audio = L.HomelabGstAudio, returning = typeof audio.returning === 'function' && audio.returning(s.work);
+      return {title: (returning ? 'Возвращаем прежнюю озвучку… ' : 'Переключаем озвучку… ') + elapsedText(elapsed), detail: s.stats, hint: ''};
+    }
     if (kind === 'preparing') return {title: 'Подготовка видео… ' + elapsedText(elapsed), detail: s.stats || (s.hash ? 'Подключаемся к раздаче' : 'Загружаем видео'),
-      hint: s.escalated ? 'Долго? Можно выбрать другой источник' : ''};
-    if (kind === 'buffering') return {title: 'Буферизация… ' + elapsedText(elapsed), detail: s.stats, hint: ''};
+      hint: elapsed < ESCALATE ? '' : s.escalated ? 'Загрузка затянулась. Можно выбрать другой источник' : 'Ждём данные от источника'};
+    if (kind === 'buffering') return {title: 'Буферизация… ' + elapsedText(elapsed), detail: s.stats,
+      hint: elapsed < ESCALATE ? '' : s.video && s.video.seeking ? 'Перемотка занимает больше времени, чем обычно' : 'Ждём данные от источника'};
     if (kind === 'recovering') return {title: 'Восстановление… ' + elapsedText(elapsed), detail: s.stats || 'Поток перезапускается автоматически', hint: ''};
     var title = kind === 'failed' ? 'Не удалось воспроизвести' : s.seekStuck ? 'Перемотка не завершилась' : s.playedOnce ? 'Воспроизведение остановилось' : 'Видео не загружается';
     return {title: title, detail: kind === 'stall' ? s.stats || (s.seekStuck ? 'Плеер не перешёл к выбранной позиции' : 'Нет прогресса за 30 с') : '',
@@ -237,7 +271,7 @@
     c.player.toggleClass('homelab-played', !!(s && valid(s) && s.playedOnce));
     clearTimeout(c.timer); c.timer = null;
     if (!s || !valid(s)) return hideCard();
-    var kind = kindOf(s), now = Date.now(), waiting = kind === 'preparing' || kind === 'buffering' || kind === 'recovering';
+    var kind = kindOf(s), now = Date.now(), waiting = kind === 'preparing' || kind === 'buffering' || kind === 'recovering' || kind === 'switching';
     if (kind !== s.kind) {
       if (waiting || !kind) s.since = now;
       s.kind = kind; s.dismissed = false; s.offered = false; s.autoFocus = false;
@@ -246,10 +280,10 @@
     if (!kind || s.dismissed || menuOpen()) return hideCard();
     var elapsed = now - s.since;
     if (kind === 'preparing' && !s.escalated && elapsed >= ESCALATE && canChoose(s)) { s.escalated = true; actions(s, s.actionable); }
-    var delay = kind === 'preparing' ? START_DELAY : kind === 'buffering' ? BUFFER_DELAY : DEBOUNCE;
+    var delay = kind === 'recovering' || kind === 'switching' ? 700 : BUFFER_DELAY;
     if (waiting && elapsed < delay) { hideCard(); c.timer = setTimeout(render, delay - elapsed); return; }
-    var retry = retryShown(s), source = sourceShown(s), text = content(s, kind, elapsed, retry, source);
-    var layout = (waiting ? 'wait' : 'alert') + (retry ? ':retry' : '') + (source ? ':source' : ''), changed = c.layout !== layout;
+    var retry = retryShown(s), source = sourceShown(s), voice = voiceShown(s), text = content(s, kind, elapsed, retry, source);
+    var layout = (waiting ? 'wait' : 'alert') + (retry ? ':retry' : '') + (source ? ':source' : '') + (voice ? ':voice' : '') + (s.actionable ? ':exit' : ''), changed = c.layout !== layout;
     line(c.title, 'title', text.title); line(c.detail, 'detail', text.detail || ''); line(c.hint, 'hint', text.hint);
     var ahead = kind !== 'failed' && s.buffer > 0 ? s.buffer : -1; // an empty track reads as a stray line
     c.bar.toggleClass('hide', ahead < 0); if (ahead >= 0) c.fill.css('width', ahead + '%');
@@ -258,7 +292,8 @@
         c.icon.html(waiting ? ICON.wait : ICON.alert); c.root.toggleClass('homelab-playback-card--alert', !waiting);
         if (!waiting) diagnose(s, kind);
       }
-      c.retry.toggleClass('hide', !retry); c.source.toggleClass('hide', !source); c.actions.toggleClass('hide', !retry && !source);
+      c.retry.toggleClass('hide', !retry); c.source.toggleClass('hide', !source); c.voice.toggleClass('hide', !voice);
+      c.exit.toggleClass('hide', !s.actionable); c.actions.toggleClass('hide', !s.actionable && !source);
       c.layout = layout;
     }
     if (!c.visible) { c.visible = true; c.root.removeClass('hide'); }
@@ -267,7 +302,7 @@
     if (waiting) c.timer = setTimeout(render, 1000 - elapsed % 1000);
     if (kind === 'failed') stopStats(s); else pollStats(s);
     var name = controller();
-    if (!retry && !source) { if (name === CTRL) L.Controller.toggle('player'); return; }
+    if (!s.actionable && !source) { if (name === CTRL) L.Controller.toggle('player'); return; }
     if (name === CTRL) { if (changed) L.Controller.toggle(CTRL); return; }
     // Take the remote only from the bare player: in the panel the user may be
     // seeking away from a broken spot, and the panel has the same actions.
@@ -300,7 +335,9 @@
     if (/^(?:https?:\/\/[^\/]+)?\/proxy\//i.test(absolute(url))) return false;
     // TV players swap their own video objects; they keep the full lookup.
     if (P && typeof P.is === 'function' && (P.is('webos') || P.is('tizen') || P.is('orsay'))) return false;
-    // After a fallback to url_reserve the work still names the primary that already failed.
+    // Native fallback leaves work.url pointing to the failed primary. A blob URL
+    // hides the actual HLS manifest, so remember this transition across rebinds.
+    if (s.usedReserve) return false;
     var playing = old && String(old.currentSrc || old.src || '');
     if (playing && playing.indexOf('blob:') !== 0 && absolute(playing) !== absolute(url)) return false;
     // The point is restored here; Lampa's own continue would seek a second time.
@@ -321,9 +358,10 @@
     video.addEventListener('loadedmetadata', seek);
     return true;
   }
-  function recover(same, automatic) {
+  function recover(same, automatic, otherVoice) {
     // Before a stall, only a slow start may offer another source.
     var s = state; if (!s || !valid(s) || !s.actionable && !(s.escalated && !same)) return;
+    if (same && !retryShown(s)) return;
     if (Date.now() - s.retryAt < 5000) { L.Noty.show('Перезапуск уже выполняется, подождите'); return; }
     s.retryAt = Date.now(); capture(s);
     var at = s.observed ? s.position : resumeAt(s);
@@ -335,7 +373,7 @@
     if (automatic) { s.retryAt = -Infinity; return; }
     if ((!same || s.work.homelab_online) && canChoose(s)) {
       if (same) s.attempts++;
-      if (!window.HomelabSources.recover(s.work, {position: at, duration: s.duration}, same)) { s.retryAt = -Infinity; L.Noty.show('Откройте источник заново'); }
+      if (!window.HomelabSources.recover(s.work, {position: at, duration: s.duration, otherVoice: !!otherVoice}, same)) { s.retryAt = -Infinity; L.Noty.show('Откройте источник заново'); }
       return;
     }
     var audio = L.HomelabGstAudio;
@@ -345,7 +383,7 @@
   function set(phase, stalled) {
     var s = state; if (!s || !valid(s)) return;
     if (phase === 'failed') { cancelStall(s); clearTimeout(s.frozen); clearTimeout(s.rebind); }
-    s.phase = phase; s.actionable = phase === 'failed' || !!stalled;
+    s.phase = phase; s.actionable = !switching(s) && (phase === 'failed' || !!stalled);
     if (s.actionable) s.mark = s.video ? s.video.currentTime : 0;
     if (phase === 'playing' || phase === 'ready') { s.stuck = false; s.seekStuck = false; }
     actions(s, s.actionable);
@@ -362,9 +400,10 @@
       // Players without pause events (Tizen AVPlay) report a user pause only
       // through paused after playback has started.
       if (window.document && window.document.hidden || video.paused && (s.started || video.readyState >= 3) || Math.abs(video.currentTime - at) > .5) return arm(s);
+      if (video.seeking && s.hungSeek && s.hungSeek()) return;
       s.seekStuck = !!video.seeking;
       set(s.phase === 'recovering' ? 'recovering' : 'buffering', true);
-    }, 30000);
+    }, HUNG);
   }
   function cancelStall(s) { clearTimeout(s.stall); s.stall = null; }
   function unbind(s) {
@@ -388,13 +427,14 @@
       for (var i = 0; ranges && i < ranges.length; i++) if (ranges.start(i) <= at && at < ranges.end(i) - .5) return true;
       return false;
     }
-    function hungSeek() {
+    s.hungSeek = function () {
       if (s.phase === 'failed' || !inBuffer(video.currentTime) || video.ended || window.document && window.document.hidden) return;
       waiting(); s.seekStuck = true;
       set(s.phase === 'recovering' ? 'recovering' : 'buffering', true);
       // Only the first, in-player reload of an online stream is automatic; later ones are the user's call.
       if (s.work.homelab_online && !s.reloaded && !s.attempts && retryShown(s) && Date.now() - s.retryAt >= 5000) recover(true, true);
-    }
+      return true;
+    };
     function watch(nudged) {
       if (s.video !== video || s.phase === 'failed') return;
       if (!nudged) s.nudging = false;
@@ -403,15 +443,8 @@
       s.frozen = setTimeout(function () {
         s.frozen = null;
         if (!currentVideo(s) || s.video !== video || window.document && window.document.hidden || video.paused || video.ended) return;
-        // A seek inside the buffer that never ends: WebKit does not recover by itself, even from
-        // another seek, so reopen the stream at this point once, if safe.
-        if (video.seeking) {
-          if (!inBuffer(video.currentTime)) return;
-          if (!s.seekSince) s.seekSince = Date.now();
-          var left = HUNG - (Date.now() - s.seekSince);
-          if (left > 0) { s.frozen = setTimeout(function () { s.frozen = null; if (currentVideo(s) && s.video === video && !video.paused && video.seeking) hungSeek(); }, left); return; }
-          return hungSeek();
-        }
+        // arm() handles pending seeks, including seeks with data already buffered.
+        if (video.seeking) return;
         if (video.readyState < 3 || Math.abs(video.currentTime - at) > .2) return;
         if (nudged) return waiting();
         s.nudging = true;
@@ -421,9 +454,15 @@
     s.resumeHungSeek = function () {
       // A fresh script seek may queue its event behind play; only an observed old seek counts.
       if (!currentVideo(s) || !video.seeking || !s.seekSince || !inBuffer(video.currentTime) || Date.now() - s.seekSince < HUNG) return false;
-      s.userPaused = false; hungSeek(); return true;
+      s.userPaused = false; return s.hungSeek();
     };
-    function ready(phase) { if (currentVideo(s)) { cancelStall(s); capture(s); if (phase === 'playing') s.playedOnce = true; set(phase); } }
+    function ready(phase) {
+      // WebKit can signal playable data while the seek itself is still hung.
+      if (!currentVideo(s) || video.seeking) return;
+      cancelStall(s); capture(s);
+      if (phase === 'playing') s.playedOnce = true;
+      set(phase);
+    }
     s.events = {waiting: waiting, stalled: waiting, playing: function () { ready('playing'); }, canplay: function () { if (s.phase !== 'failed') ready('ready'); },
       pause: function () { if (!video.ended) s.userPaused = true; cancelStall(s); if (currentVideo(s)) render(); },
       play: function () {
@@ -437,12 +476,12 @@
         if (!currentVideo(s)) return;
         s.seekSince = Date.now(); cancelStall(s); capture(s);
         // The nudge's own seek keeps its mark, so a second freeze is buffering, not another nudge.
-        if (!video.paused) { arm(s); watch(s.nudging); }
+        if (!video.paused) { waiting(); watch(s.nudging); }
       },
       seeked: function () {
-        if (!currentVideo(s)) return;
+        if (!currentVideo(s) || s.phase === 'failed') return;
         var nudged = s.nudging; s.nudging = false; s.seekSince = 0; capture(s);
-        if (!video.paused && video.readyState < 3) waiting(); else if (!video.paused) watch(nudged);
+        if (!video.paused && video.readyState < 3) waiting(); else if (!video.paused) { ready('playing'); watch(nudged); }
       },
       timeupdate: function () {
         if (!currentVideo(s)) return;
@@ -491,6 +530,7 @@
     boundAudio = audio;
     audio.subscribe(function (event) {
       if (!state || !valid(state) || state.work !== event.work) return;
+      if (event.type === 'switched') { cancelStall(state); set('ready'); return; }
       if (event.type === 'preparing') state.stuck = true;
       if (['preparing', 'recovering', 'failed'].indexOf(event.type) >= 0) { set(event.type); if (event.type !== 'failed') arm(state); }
       if (event.type === 'buffered' && state.phase === 'recovering') set('ready');
@@ -499,13 +539,18 @@
   L.Player.listener.follow('start', start);
   L.Player.listener.follow('ready', function (work) { if (!state || state.work !== work) start(work); if (state) bind(state); });
   L.Player.listener.follow('destroy', clear);
+  L.PlayerVideo.listener.follow('tracks', function (event) {
+    if (!state || !valid(state) || !event || !event.tracks) return;
+    state.trackCount = event.tracks.length;
+    if (state.actionable) { actions(state, true); render(); }
+  });
   L.PlayerVideo.listener.follow('loadeddata', function () { if (state) bind(state); });
   // Native rewind announces intent before its delayed currentTime assignment queues 'seeking'.
   L.PlayerVideo.listener.follow('rewind', function () { if (state && currentVideo(state)) state.seekSince = 0; });
-  L.PlayerVideo.listener.follow('destroy', function (event) { if (state) { unbind(state); if (event && event.savemeta) { state.stuck = true; set('preparing'); var s = state; s.rebind = setTimeout(function () { if (valid(s)) bind(s); }, 0); } } });
+  L.PlayerVideo.listener.follow('destroy', function (event) { if (state) { unbind(state); state.trackCount = undefined; if (event && event.savemeta) { state.stuck = true; set('preparing'); var s = state; s.rebind = setTimeout(function () { if (valid(s)) bind(s); }, 0); } } });
   L.PlayerVideo.listener.follow('error', function (event) {
     // Upstream Player handles a fatal error first by switching to url_reserve.
-    if (state && state.reserve && !state.work.url_reserve) { state.reserve = false; return; }
+    if (state && state.reserve && !state.work.url_reserve) { state.reserve = false; state.usedReserve = true; return; }
     if (state && !state.video) bind(state);
     if (!state || !currentVideo(state) || !event || event.fatal === false || event.fatal !== true && !state.video.error) return;
     capture(state); cancelStall(state); set('failed');

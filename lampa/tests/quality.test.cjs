@@ -17,7 +17,7 @@ test('a source that names 4K but plays 720p is reported after 90 s of play at it
   const h = harness(t); play(h);
   advance(h, 85000); assert.equal(posts(h).length, 0, 'too early to judge');
   advance(h, 10000);
-  assert.deepEqual(posts(h), [{card: 'tv_7', provider: 'phantom', season: 1, voice: 'Anilibria', claimed: 2160, measured: 720, source: 'play'}]);
+  assert.deepEqual(posts(h), [{card: 'tv_7', provider: 'phantom', season: 1, voice: 'Anilibria', claimed: 2160, measured: 720, source: 'play', version: 2, available: [2160, 720], selected: 0, startupMs: 5000, stalls: 0}]);
   advance(h, 60000); assert.equal(posts(h).length, 1, 'the same height is sent once');
 });
 
@@ -106,4 +106,168 @@ test('every plugin file names Lampa. so the extension list reports it as working
   for (const name of require('node:fs').readdirSync(dir).filter(name => name.endsWith('.js'))) {
     assert.match(require('node:fs').readFileSync(require('node:path').join(dir, name), 'utf8'), /Lampa\./, name);
   }
+});
+
+test('quality preview reuses the loaded facts without a network request', async t => {
+  const h = harness(t); h.run('mods/HomelabSync/quality.js');
+  const Q = h.window.HomelabQuality;
+  assert.equal(await Q.peek(card), null);
+  assert.equal(h.calls.length, 0);
+  const loaded = Q.load(card);
+  h.calls[0].finish({version: 1, rows: {}, providers: {}});
+  assert.equal(await Q.peek(card), await loaded);
+  advance(h, 301000);
+  assert.equal(await Q.peek(card), null);
+  assert.equal(h.calls.length, 1);
+});
+
+test('only enough recent rated observations affect ranking', t => {
+  const h = harness(t); h.run('mods/HomelabSync/quality.js');
+  const Q = h.window.HomelabQuality;
+  const stats = {score: 32, samples: 2, successes: 2, at: Date.now(), errors: {source: 0, decode: 1}};
+  const rating = () => Q.rating({providers: {test: stats}}, 'Test');
+  assert.equal(rating().score, 0);
+  stats.samples = stats.successes = 3;
+  assert.equal(rating().score, 32);
+  assert.equal(rating().total, 3);
+  assert.equal(rating().errors.decode, 1);
+  stats.at = Date.now() - 31 * 86400000;
+  assert.equal(rating().neutral, true);
+});
+
+test('a fatal decoder error is diagnostic, a network error and a user downshift are ignored', t => {
+  const h = harness(t); play(h);
+  h.video().error = {code: 2}; h.videoEvent('error', {fatal: true});
+  assert.equal(posts(h).length, 0);
+  h.start({...h.work(), homelab_selected: 720});
+  h.video().error = {code: 3}; h.videoEvent('error', {fatal: true});
+  assert.equal(posts(h).length, 0);
+  h.start({...h.work(), homelab_selected: 2160});
+  h.videoEvent('error', {fatal: true}); h.videoEvent('error', {fatal: true});
+  advance(h, 100000);
+  assert.equal(posts(h).length, 1);
+  assert.equal(posts(h)[0].error, 'decode');
+});
+
+test('a stall is one interruption, never credited as played time', t => {
+  const h = harness(t); play(h);
+  h.tick(1200); h.videoEvent('timeupdate');
+  advance(h, 10000);
+  h.video().readyState = 1;
+  advance(h, 20000);
+  h.video().readyState = 4;
+  advance(h, 75000);
+  assert.equal(posts(h).length, 0);
+  advance(h, 5000);
+  assert.equal(posts(h)[0].startupMs, 1200);
+  assert.equal(posts(h)[0].stalls, 1);
+});
+
+test('top choice retains full available list without disclosing stream URLs', t => {
+  const h = harness(t);
+  play(h, {homelab_selected: 2160, homelab_available: [2160, 1080], quality: {'2160p': '/stream/4k'}});
+  advance(h, 90000);
+  assert.deepEqual(posts(h)[0].available, [2160, 1080]);
+  assert.equal(posts(h)[0].selected, 2160);
+  assert.doesNotMatch(JSON.stringify(posts(h)), /stream/);
+});
+
+test('a known offline connection and an unresolved adaptive level never certify playback', t => {
+  const h = harness(t);
+  h.window.navigator = {onLine: false};
+  play(h);
+  advance(h, 100000);
+  assert.equal(posts(h).length, 0);
+  h.window.navigator.onLine = true;
+  h.start({...h.work(), homelab_levels: () => ({current: 0, top: 0})});
+  advance(h, 100000);
+  assert.equal(posts(h).length, 0);
+});
+
+test('probe and source failure reports distinguish available options and error type', t => {
+  const h = harness(t); h.run('mods/HomelabSync/quality.js');
+  const Q = h.window.HomelabQuality;
+  Q.report(card, 'test', 1, 'voice', 2160, 2160, 'probe', {available: [2160,1080,1080,999]});
+  Q.report(card, 'test', 1, 'voice', 2160, 0, 'error', {error: 'source'});
+  Q.report(card, 'test', 1, 'voice', 2160, 0, 'error', {error: 'network'});
+  assert.equal(posts(h).length, 2);
+  assert.deepEqual(posts(h)[0].available, [2160,1080]);
+  assert.equal(posts(h)[1].error, 'source');
+});
+
+test('switching profiles aborts reads and ignores a late reply even after switching back', async t => {
+  const h = harness(t); h.run('mods/HomelabSync/quality.js');
+  const Q = h.window.HomelabQuality;
+  const read = Q.load(card);
+  h.profile('b'); h.profile('a');
+  assert.equal(h.calls[0].options.signal.aborted, true);
+  h.calls[0].finish({version: 1, rows: {}, providers: {}});
+  assert.equal(await read, null);
+  assert.equal(await Q.peek(card), null);
+});
+
+test('native adaptive streams with unknown levels cannot certify a maximum, even after a late upgrade', t => {
+  const h = harness(t);
+  play(h, {url: 'https://cdn.test/master.m3u8', quality: null});
+  advance(h, 90000);
+  Object.assign(h.video(), {videoWidth: 3840, videoHeight: 2160});
+  advance(h, 95000);
+  assert.deepEqual(posts(h), []);
+});
+
+test('an adaptive media URL behind a fixed-looking resolver still needs a level', t => {
+  const h = harness(t); play(h);
+  h.video().currentSrc = 'https://cdn.test/MASTER.M3U8?stream=1';
+  advance(h, 95000);
+  assert.deepEqual(posts(h), []);
+});
+
+test('startup time measures first playback, not convergence on the highest adaptive level', t => {
+  const h = harness(t); let current = 720;
+  play(h, {homelab_levels: () => ({current, top: 2160})});
+  h.tick(1000); h.videoEvent('timeupdate');
+  advance(h, 90000);
+  assert.deepEqual(posts(h), []);
+  current = 2160;
+  Object.assign(h.video(), {videoWidth: 3840, videoHeight: 2160});
+  advance(h, 95000);
+  assert.equal(posts(h).length, 1);
+  assert.equal(posts(h)[0].startupMs, 1000);
+  assert.equal(posts(h)[0].measured, 2160);
+});
+
+for (const changeProfile of [false, true]) {
+  test('a late quality report leaves a newer GET intact, profile changed ' + changeProfile, async t => {
+    const h = harness(t); h.run('mods/HomelabSync/quality.js');
+    const Q = h.window.HomelabQuality;
+    Q.report(card, 'test', 1, 'voice', 2160, 2160, 'probe');
+    if (changeProfile) h.profile('b');
+    const read = Q.load(card);
+    h.calls[0].finish({success: true}); await flush();
+    assert.equal(h.calls[1].options.signal.aborted, false);
+    const facts = {version: 1, rows: {}, providers: {}};
+    h.calls[1].finish(facts);
+    assert.equal(await read, facts);
+    assert.equal(await Q.peek(card), facts);
+  });
+}
+
+test('only successful reports invalidate the original read after it finishes', async t => {
+  const h = harness(t); h.run('mods/HomelabSync/quality.js');
+  const Q = h.window.HomelabQuality;
+  const read = Q.load(card);
+  Q.report(card, 'test', 1, 'voice', 2160, 2160, 'probe');
+  h.calls[1].finish({success: true}); await flush();
+  assert.equal(h.calls[0].options.signal.aborted, false);
+  assert.equal(Q.load(card), read);
+  const facts = {version: 1, rows: {}, providers: {}};
+  h.calls[0].finish(facts);
+  assert.equal(await read, facts);
+  await flush();
+  assert.equal(await Q.peek(card), null);
+  const fresh = Q.load(card);
+  h.calls[2].finish(facts); await fresh;
+  Q.report(card, 'test', 1, 'voice', 2160, 2160, 'probe');
+  h.calls[3].finish({}, 500); await flush();
+  assert.equal(await Q.peek(card), facts);
 });

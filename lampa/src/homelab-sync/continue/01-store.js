@@ -1,13 +1,8 @@
 (function install() {
   'use strict';
   // Public methods exist before native storage, favorites and menu are initialized.
-  if (!window.appready) {
-    var listener = window.Lampa && window.Lampa.Listener;
-    if (listener && typeof listener.follow === 'function') listener.follow('app', function (event) {
-      if (event.type === 'ready') install();
-    });
-    return;
-  }
+  // @include shared/when-ready.js
+  if (!window.appready) return whenReady('resume', install);
   var L = window.Lampa, sync = window.HomelabSync;
   if (!L || !sync || !sync.url || window.homelabContinue) return;
   if (!L.Player || !L.Player.listener || !L.PlayerVideo || !L.PlayerVideo.listener || !L.Timeline || !L.Controller || !L.Api || !L.Utils || !L.Router || !L.Noty) return;
@@ -47,26 +42,30 @@
         queue(playing); playing = null;
       }
       scope = key; generation++;
-      if (!confirmed[key]) confirmed[key] = cached(key);
+      var saved = profileCache().find(function (entry) { return entry.scope === cacheOwner(key); }) || {};
+      if (!confirmed[key]) confirmed[key] = Array.isArray(saved.items) ? saved.items.map(normal).filter(accepted) : [];
+      offlineNative = Array.isArray(saved.native) ? saved.native.filter(accepted).map(compact) : [];
+      offlineOverrides = cachedOverrides(saved.overrides);
+      projection = saved.projection || {};
+      Object.keys(metadataTimers).forEach(function (card) { clearTimeout(metadataTimers[card]); });
+      metadataTimers = {}; metadataDirty = false; cacheStamp = null;
       showProgress();
-      remembered = cachedMetadata(key); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
+      remembered = cachedMetadata(saved); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;
       cancelResume();
       publish();
     }
     return key;
   }
-  function publish() { listeners.slice().forEach(function (fn) { fn(); }); }
-  // The last server list is kept per scope so the main row renders at once.
-  function cached(key) {
-    var value = null;
-    try { value = L.Storage.get(CACHE, null); } catch (_) {}
-    return key && value && value.scope === key && Array.isArray(value.items) ? value.items.map(normal).filter(accepted) : [];
+  var publishedIndex;
+  function publish() {
+    publishedIndex = history();
+    listeners.slice().forEach(function (fn) { fn(); });
   }
-  function cachedMetadata(key) {
-    var value = null, result = {};
-    try { value = L.Storage.get(CACHE, null); } catch (_) {}
-    if (!key || !value || value.scope !== key || !value.metadata || typeof value.metadata !== 'object') return result;
+  // The last server list is kept per scope so the main row renders at once.
+  function cachedMetadata(value) {
+    var result = {};
+    if (!value.metadata || typeof value.metadata !== 'object') return result;
     Object.keys(value.metadata).forEach(function (card) {
       var entry = value.metadata[card], clean = {};
       if (!/^(tv|movie)_\d+$/.test(card) || !entry || typeof entry !== 'object') return;
@@ -82,12 +81,39 @@
     });
     return result;
   }
+  var cacheStamp;
   function persist() {
+    metadataDirty = false;
     var shown = (confirmed[scope] || []).slice(0, 50), kept = {};
     // Cards that only exist in Lampa's own history need their titles kept too.
-    var cards = merged().filter(function (item) { return !item.deleted; }).sort(function (a, b) { return b.observed - a.observed; }).slice(0, 50);
-    cards.forEach(function (item) { var value = Object.assign({}, remembered[item.card] || {}, metadata[item.card] || {}); if (Object.keys(value).length) kept[item.card] = value; });
-    try { L.Storage.set(CACHE, {scope: scope, items: shown, metadata: kept}, true); } catch (_) {}
+    var native = [], plans = {}, captured = {}, visible = {};
+    list().forEach(function (item) { visible[item.card] = true; });
+    shown.forEach(function (item) { captured[item.card] = true; });
+    var cards = merged().filter(candidate).sort(function (a, b) {
+      return (visible[b.card] ? 1 : 0) - (visible[a.card] ? 1 : 0) || b.observed - a.observed;
+    }).slice(0, 50);
+    cards.forEach(function (item) {
+      var value = metadata[item.card] || remembered[item.card];
+      if (value) kept[item.card] = value;
+      if (!captured[item.card] && !pending[writeKey(scope, item.card)]) native.push(compact(item));
+      if (projection[item.card]) plans[item.card] = projection[item.card];
+    });
+    // Cache the winning TimeCode observations independently of the ledger.
+    // Replaying them through the same merge rules also handles a newer save
+    // arriving before the next TimeCode pull. Never persist optimistic edits.
+    var snapshot = mergeCache;
+    if (Object.keys(pending).some(function (id) { return pending[id].scope === scope; }))
+      snapshot = combine(history(), shown);
+    var overrides = snapshot.overrides.map(function (row) {
+      var extra = snapshot.index.details.get(row);
+      return {card: extra.card, season: extra.season, episode: extra.episode, hash: row.hash,
+        watched_at: row.watched_at, position: row.position, duration: row.duration, deleted: !!row.deleted};
+    });
+    var saved = {scope: cacheOwner(scope), items: shown, metadata: kept, native: native, overrides: overrides, projection: plans};
+    var stamp = JSON.stringify(saved);
+    if (stamp === cacheStamp) return;
+    saved.others = profileCache().filter(function (entry) { return entry.scope !== saved.scope; }).slice(0, 4);
+    try { L.Storage.set(CACHE, saved, true); cacheStamp = stamp; } catch (_) {}
   }
   // Lampac omits default values such as a zero position.
   function normal(item) { return item && !item.deleted && item.position === undefined ? Object.assign({}, item, {position: 0}) : item; }
@@ -103,14 +129,14 @@
     if (Date.now() - readAt < 15000) return done();
     var job = reading = {changed: {}, abort: new AbortController(), callbacks: [done]}, timer = setTimeout(function () { job.abort.abort(); }, 10000);
     readAt = Date.now();
-    fetch(url, {signal: job.abort.signal, cache: 'no-store'}).then(function (r) { if (!r.ok) throw new Error('resume'); return r.json(); }).then(function (data) {
+    readRows(job, url).then(function (data) {
       if (context() !== key || reading !== job) return;
       if (data.version !== 1 || !Array.isArray(data.items)) throw new Error('contract');
       var result = data.items.map(normal).filter(accepted).map(function (item) {
         // Lampac omits default-valued season=0 from captured Specials records.
         return item.card.indexOf('tv_') === 0 && item.season === undefined && !item.deleted && (item.kind === 'online' || item.kind === 'torrent') ? Object.assign({}, item, {season: 0}) : item;
       });
-      // A GET may have reached the server either before or after a concurrent
+      // A read may have reached the server either before or after a concurrent
       // save. Compare only server-confirmed stamps, monotone per versioned card.
       result.forEach(function (item) {
         if (item.revision && item.observed > job.changed[item.card]) delete job.changed[item.card];
@@ -118,12 +144,16 @@
       confirmed[key] = confirmed[key].filter(function (item) { return job.changed[item.card]; })
         .concat(result.filter(function (item) { return !job.changed[item.card]; })).slice(0, 50);
       showProgress();
+      project(job, data, result);
       readError = false; loadedOnce = true;
-      persist(); publish();
+      job.received = true; publish();
     }).catch(function () { if (context() === key && reading === job) { readError = true; loadedOnce = true; publish(); } }).then(function () {
       clearTimeout(timer);
       if (reading !== job) return;
-      reading = null; enrich(); job.callbacks.splice(0).forEach(function (callback) { callback(); });
+      reading = null;
+      enrich(job.received);
+      if (job.received && context() === key) persist();
+      job.callbacks.splice(0).forEach(function (callback) { callback(); });
     });
   }
   function later(next, old) {
@@ -132,12 +162,41 @@
     if (next.season === 0 || !Number.isInteger(old.season) || old.season === 0) return true;
     return next.season > old.season || next.season === old.season && next.episode > old.episode;
   }
+  // TimeCode returns a shallow copy. Rows are replaced on changes, so reuse
+  // the index for the two lines, overlay and every metadata callback.
+  var historyIndex, mergeCache;
+  function history() {
+    var rows = sync.rows();
+    if (offlineNative.length || offlineOverrides.length) {
+      if (rows.length || sync.loaded && sync.loaded()) {
+        offlineNative = []; offlineOverrides = []; historyIndex = null;
+      } else rows = offlineOverrides;
+    }
+    if (historyIndex && historyIndex.owner === generation && rows.length === historyIndex.rows.length &&
+        rows.every(function (row, i) { return row === historyIndex.rows[i]; })) return historyIndex;
+    var episodes = {}, details = new WeakMap();
+    rows.forEach(function (row) {
+      var extra = sync.extra(row);
+      details.set(row, extra);
+      if (row.deleted || !/^tv_\d+$/.test(extra.card) || !Number.isInteger(extra.season) || !(extra.episode > 0)) return;
+      var name = extra.card + ':' + extra.season, states = episodes[name] || (episodes[name] = {}), old = states[extra.episode];
+      if (!old || old.at < row.watched_at) states[extra.episode] = {at: row.watched_at, percent: row.duration > 0 ? row.position / row.duration * 100 : +row.percent || 0};
+    });
+    return historyIndex = {rows: rows, owner: generation, details: details, episodes: episodes};
+  }
   function merged() {
     context();
-    var byCard = {}, captured = {}, natives = {};
-    items.forEach(function (item) { byCard[item.card] = Object.assign({}, item); captured[item.card] = true; });
-    sync.rows().forEach(function (row) {
-      var extra = sync.extra(row), key = extra.card;
+    var index = history();
+    if (mergeCache && mergeCache.index === index && mergeCache.items === items) return mergeCache.values;
+    mergeCache = combine(index, items);
+    return mergeCache.values;
+  }
+  function combine(index, records) {
+    var byCard = {}, captured = {}, natives = {}, overrides = [];
+    records.forEach(function (item) { byCard[item.card] = Object.assign({}, item); captured[item.card] = true; });
+    offlineNative.forEach(function (item) { if (!captured[item.card]) byCard[item.card] = item; });
+    index.rows.forEach(function (row) {
+      var extra = index.details.get(row), key = extra.card;
       if (!/^(tv|movie)_\d+$/.test(key || '')) return;
       var old = byCard[key];
       // Native TimeCode stamps even a stale paused player's close as new. For
@@ -154,7 +213,7 @@
           if (!row.deleted && row.watched_at > old.observed && row.position > 1 && (!natives[key] || natives[key].watched_at < row.watched_at)) natives[key] = row;
           return;
         }
-        if (row.deleted && String(row.hash) === old.timeline && row.watched_at > old.observed) { old.deleted = true; return; }
+        if (row.deleted && String(row.hash) === old.timeline && row.watched_at > old.observed) { old.deleted = true; overrides.push(row); return; }
         if (row.deleted || !(row.watched_at > old.observed) || !(row.position > 1) || natives[key] && natives[key].watched_at >= row.watched_at) return;
         var same = key.indexOf('movie_') === 0 || extra.season === old.season && extra.episode === old.episode;
         // Another cut of the same episode has its own positions.
@@ -169,14 +228,16 @@
         position: row.position, duration: row.duration, observed: row.watched_at, deleted: row.deleted});
     });
     Object.keys(natives).forEach(function (key) {
-      var row = natives[key], extra = sync.extra(row), old = byCard[key];
+      var row = natives[key], extra = index.details.get(row), old = byCard[key];
+      overrides.push(row);
       if (!old.deleted && (key.indexOf('movie_') === 0 || extra.season === old.season && extra.episode === old.episode)) {
         byCard[key] = Object.assign(old, {position: row.position, duration: row.duration, observed: row.watched_at});
         return;
       }
-      byCard[key] = {card: key, title: old.title, poster: old.poster, backdrop: old.backdrop, original: old.original, date: old.date,
+      byCard[key] = {card: key, revision: old.revision, title: old.title, poster: old.poster, backdrop: old.backdrop, original: old.original, date: old.date,
         season: Number.isInteger(extra.season) && extra.season >= 0 ? extra.season : undefined, episode: extra.episode || 0,
         timeline: row.hash != null ? String(row.hash) : undefined, position: row.position, duration: row.duration, observed: row.watched_at};
     });
-    return Object.keys(byCard).map(function (key) { return Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {}); });
+    var values = Object.keys(byCard).map(function (key) { return Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {}); });
+    return {index: index, items: records, values: values, overrides: overrides};
   }

@@ -9,6 +9,7 @@
     var match = (a.unavailable ? 1 : 0) - (b.unavailable ? 1 : 0); if (match) return match;
     match = seeded(b) - seeded(a); if (match) return match;
     match = rankQuality(b) - rankQuality(a); if (match) return match;
+    match = reliability(b) - reliability(a); if (match) return match;
     if (a.release && b.release) { match = (Number(b.release.Seeders) || 0) - (Number(a.release.Seeders) || 0); if (match) return match; }
     match = (b.measured ? 1 : 0) - (a.measured ? 1 : 0);
     return match || String(a.providerName).localeCompare(String(b.providerName)) || a.key.localeCompare(b.key);

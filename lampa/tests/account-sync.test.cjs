@@ -60,6 +60,7 @@ function harness({ ready = true } = {}) {
   const window = { appready: ready, addEventListener(name, fn) { on(name, fn); } };
   const Lampa = {
     Account: account,
+    Socket: {listener:listen('socket:')},
     Favorite: { all() { assert.equal(window.appready, true, 'Favorite methods exist before their internal data is initialized'); bookmarkReads++; return store; } },
     Player: player,
     Activity: { listener: listen('activity:') },
@@ -345,4 +346,59 @@ test('account sync waits for native Favorite initialization and starts only once
   h.emit('app', { type: 'ready' }); h.reload();
   assert.equal(h.intervalCount, 1);
   h.tick(300); assert.equal(h.requests, 1, 'repeated plugin injection is harmless');
+});
+
+test('only a confirmed lack of Premium suppresses extra Timeline pulls, never bookmarks', () => {
+  for (const [premium, user, expected] of [[0, {id: 3}, false], [0, {}, true], [2, {id: 3}, true], [undefined, {}, true], [false, {id: 3}, false]]) {
+    const h = harness();
+    h.permit.user = user;
+    h.account.hasPremium = () => premium;
+    h.tick(300);
+    assert.equal(h.calls.includes('timeline'), expected);
+    assert.equal(h.requests, 1);
+  }
+});
+
+test('native read suppresses extra polls and navigation until stale, foreground return still checks', () => {
+  const h = harness();
+  h.emit('state:changed', {target:'favorite', reason:'read'});
+  h.tick(30000); h.emit('activity', {type:'start'}); h.tick(40000);
+  assert.equal(h.requests, 0);
+  h.document.hidden = true; h.emit('visibilitychange'); h.tick(1000);
+  h.document.hidden = false; h.emit('visibilitychange'); h.tick(300);
+  assert.equal(h.requests, 1);
+  h.complete(); h.tick(65000);
+  assert.equal(h.requests, 1);
+  h.tick(180000); assert.ok(h.requests > 1);
+});
+
+test('profile switch starts a new check without needing a focus event', () => {
+  const h = harness();
+  h.tick(300); h.complete();
+  h.permit.account.profile.id = 7; h.emit('account:profile_select');
+  h.tick(16000);
+  assert.equal(h.requests, 2);
+});
+
+test('a live CUB socket avoids minute polls and a disconnect restores fallback checking', () => {
+  const h = harness();
+  h.emit('socket:open'); h.tick(300); h.complete();
+  h.tick(60000); h.emit('activity', {type:'start'}); h.tick(60000);
+  assert.equal(h.requests, 1);
+  h.emit('socket:close'); h.tick(300);
+  assert.equal(h.requests, 2);
+  h.complete(); h.tick(61000);
+  assert.equal(h.requests, 3);
+});
+
+test('same profile id in another account cannot complete the old account pull', () => {
+  const h = harness();
+  h.permit.account.id = 1;
+  h.tick(300);
+  h.permit.account.id = 2;
+  h.emit('storage:change', {name:'account'});
+  h.complete(categories({book:[card(9)]}));
+  assert.equal(h.refreshes().length, 0);
+  h.tick(16000);
+  assert.equal(h.requests, 2);
 });

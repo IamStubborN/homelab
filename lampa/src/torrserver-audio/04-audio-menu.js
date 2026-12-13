@@ -89,6 +89,7 @@
         var seconds = Math.floor((Date.now() - state.preparing.started) / 1000);
         return seconds >= 2 ? 'готовится… ' + seconds + ' с' : 'готовится…';
       }
+      if (state.change && track.selected) return state.change.returning ? 'возвращаю прежнюю озвучку…' : 'переключаю озвучку…';
       if (track.unsupported) return 'не подходит к этому видео';
       if (track.failed || track.prepareFailed) return 'не загрузилась — выберите ещё раз';
       return '';
@@ -243,14 +244,17 @@
 
     // Keep the current audio playing until the sidecar has the rendition's
     // playlist, then switch to it.
-    function prepareExternal(state, track, automatic) {
+    function prepareExternal(state, track, automatic, retry) {
       if (state.preparing && state.preparing.track === track) return;
       cancelPreparation(state);
       var limit = 120000;
       var video = Lampa.PlayerVideo.video();
       if (!video) return;
+      // A manual choice after failed rollback replaces an element that is
+      // already in error; only a new failure cancels this preparation.
+      var previousError = (retry || state.switchFailed) && video.error;
       watchAudioVideo(state, video);
-      var preparing = state.preparing = {track: track, abort: new AbortController(), timer: null, started: Date.now()};
+      var preparing = state.preparing = {track: track, retry: retry, abort: new AbortController(), timer: null, started: Date.now()};
       track.prepareFailed = false;
       if (!automatic) notify('Готовлю озвучку «' + audioName(track) + '»…');
       function fail(error) {
@@ -262,12 +266,16 @@
         console.warn('Homelab external audio:', error.message);
         report('audio-external-failed', {track: track.label, reason: error.message}, state.work);
         notify('Не удалось подготовить озвучку «' + audioName(track) + '»');
+        if (retry) {
+          state.switchFailed = true;
+          phase('failed', state.work);
+        }
       }
       function expire() { fail(new Error('Preparation timed out')); }
       // A suspended tab can receive a response or retry before its overdue timeout.
       function inTime() {
         if (state.preparing !== preparing) return false;
-        if (active !== state || Lampa.Player.playdata() !== state.work || Lampa.PlayerVideo.video() !== video || video.error) {
+        if (active !== state || Lampa.Player.playdata() !== state.work || Lampa.PlayerVideo.video() !== video || video.error && video.error !== previousError) {
           stopAudioSwitch(state);
           return false;
         }
@@ -278,13 +286,16 @@
       function attempt() {
         if (!inTime()) return;
         paintTrack(state, track);
-        window.fetch(new URL(externalUrl(track), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
+        // Retry prepares the same track at the saved position. The failed
+        // replacement element can still report zero before metadata.
+        var at = retry && state.pendingPlayback ? state.pendingPlayback.time : undefined;
+        window.fetch(new URL(externalUrl(track, at), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
           if (!inTime()) return;
           if (response.ok) {
             track.ready = true;
             cancelPreparation(state);
             if (automatic && Date.now() >= state.autoUntil + AUTO_PREPARE_MS - AUTO_APPLY_MS) return lateTrack(state, track);
-            return selectTrack(state, track, true);
+            return selectTrack(state, track, true, retry);
           }
           if (response.status === 503 || response.status === 429) {
             preparing.timer = setTimeout(attempt, response.status === 429 ? 10000 : 2000);
@@ -313,16 +324,19 @@
       return Boolean(data.frag && data.frag.type === 'audio') || data.parent === 'audio' || /^audioTrack/.test(data.details || '');
     }
 
+    function markExternalFailure(failed, layout) {
+      if (!failed) return;
+      // A layout never changes; a failed rendition is prepared again when chosen.
+      if (layout) failed.unsupported = true;
+      else { failed.ready = false; failed.failed = true; }
+    }
+
     function abandonExternal(work, reason) {
       var carrier = embeddedFallback(work);
       if (!carrier) return;
       var failed = selectedTrack(active, masterUrl(work));
       var layout = reason === 'unsupported fragment layout';
-      if (failed) {
-        // A layout never changes; a failed rendition is prepared again when chosen.
-        if (layout) failed.unsupported = true;
-        else { failed.ready = false; failed.failed = true; }
-      }
+      markExternalFailure(failed, layout);
       console.warn('Homelab external audio:', reason);
       report('audio-external-fallback', {track: failed && failed.label, to: carrier.label, reason: reason}, work);
       // Once per voice and play: a voice failing again stays quiet.
@@ -335,6 +349,8 @@
         notify(name + (layout ? ' не подходит к этому видео' : ' недоступна') + ' — включена встроенная');
       }
       selectTrack(state, carrier, true);
+      // The failed external voice is not a viable rollback target.
+      if (state.change) state.change.returning = true;
       repaintTracks(state);
     }
 

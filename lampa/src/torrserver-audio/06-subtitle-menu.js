@@ -157,7 +157,7 @@
         return sub.index !== -1 && (!sub.kind || sub.kind === 'subtitles' || sub.kind === 'captions') &&
           ['disabled', 'hidden', 'showing'].indexOf(sub.mode) !== -1;
       });
-      if (!subtitles.length) return updateSignsToggle();
+      if (!subtitles.length) { updateTrackMenu(state); return updateSignsToggle(); }
       state.subtitles = subtitles;
       var preference = state.preferences.subtitles || state.restoreSubtitle;
       if (preference) {
@@ -178,6 +178,7 @@
         Lampa.PlayerVideo.subsview(Boolean(selected));
         delete state.restoreSubtitle;
       }
+      updateTrackMenu(state);
       updateSignsToggle();
     }
 
@@ -294,47 +295,29 @@
       state.hlsSubs = lastSubtitles.originals;
     }
 
-    function embeddedSubtitles(state, work, revision) {
-      if (!work.homelab_torrent_hash || !Number.isInteger(work.homelab_file_index) || !assSupported()) return;
-      var url = new URL('/homelab-media/' + encodeURIComponent(work.homelab_torrent_hash) + '/' + work.homelab_file_index + '/embedded', window.location.href);
-      var signal = state.abort.signal;
-      function lookup(attempts) {
-        return window.fetch(url.href, {signal: signal}).then(function (response) {
-          // Busy lookup slots (429) or a torrent still fetching its file list (503).
-          if ((response.status === 429 || response.status === 503) && attempts > 1) {
-            return new Promise(function (resolve, reject) {
-              var timer = setTimeout(function () { resolve(lookup(attempts - 1)); }, 5000);
-              signal.addEventListener('abort', function () {
-                clearTimeout(timer);
-                var error = new Error('The operation was aborted');
-                error.name = 'AbortError';
-                reject(error);
-              }, {once: true});
-            });
-          }
-          if (!response.ok) throw new Error('embedded subtitle lookup: HTTP ' + response.status);
-          return response.json();
-        });
-      }
-      lookup(4).then(function (data) {
-        if (active !== state || generation !== revision || !data || typeof data.renderer !== 'string' || !Array.isArray(data.subtitles)) return;
-        if (!data.subtitles.some(function (sub) { return TEXT_CODECS[sub.codec]; })) return;
-        state.assRenderer = data.renderer;
-        state.embedded = data;
-        adoptSubtitles(state);
-        if (state.subtitleList) applySubtitles(state, withAss(state, state.subtitleList));
-      }).catch(function (error) {
-        if (error.name === 'AbortError') return;
-        console.warn('Homelab embedded ASS:', error.message);
-        report('ass-lookup-failed', {reason: error.message}, work);
-      });
+    function installEmbedded(state, data) {
+      if (!data || typeof data.renderer !== 'string' || !Array.isArray(data.subtitles)) return;
+      if (!data.subtitles.some(function (sub) { return TEXT_CODECS[sub.codec]; })) return;
+      state.assRenderer = data.renderer;
+      state.embedded = data;
+      adoptSubtitles(state);
+      if (state.subtitleList) applySubtitles(state, withAss(state, state.subtitleList));
     }
 
     function installAss(state, data) {
       if (!data || typeof data.renderer !== 'string' || !Array.isArray(data.subtitles) || !data.subtitles.length) return;
       if (!assSupported()) return;
       state.assRenderer = data.renderer;
-      state.assItems = assItems(state, data);
+      // Pending lookups may repeat the first files and add more. Keep the
+      // objects already attached to the renderer and any open menu.
+      state.assItems = state.assItems || [];
+      assItems(state, data).forEach(function (item) {
+        if (state.assItems.some(function (known) {
+          return subtitleFile(known) === subtitleFile(item) && known.homelabSigns === item.homelabSigns;
+        })) return;
+        item.index = 1000 + state.assItems.length;
+        state.assItems.push(item);
+      });
       if (!state.assItems.length) return;
       // Embedded subtitles may have arrived before this player state, or may
       // never arrive; then the external ones form the menu on their own.
@@ -342,8 +325,8 @@
       if (!state.subtitleList) {
         state.subtitleList = [];
         state.hlsSubs = [];
-        Lampa.PlayerPanel.setSubs(state.subtitleList);
       }
       applySubtitles(state, withAss(state, state.subtitleList));
+      Lampa.PlayerPanel.setSubs(state.subtitleList);
     }
 

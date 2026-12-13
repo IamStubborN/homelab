@@ -150,12 +150,13 @@ lock only serializes invocations of this CLI using the same state directory.
   Both the version and generated-extension-script endpoints must return a
   successful nonempty response. The enabled module must also return a versioned
   resume read through `/homelab-sync/resume` using the canary’s synthetic identity.
-  If the extension fails, a second canary keeps
-  its source mounted with `manifest.enable: false` and probes the core alone.
-  A healthy core can still be approved; the pending record stores whether
-  HomelabSync must be disabled. A broken core remains blocked. Every later
-  update retries an enabled copy, including when the live module is disabled.
-  These probes check compilation and routes, not future JavaScript semantics.
+  The runtime patches the upstream TimeCode template during the image build.
+  TimeCode relies on HomelabSync for profile routing in this installation.
+  The generated script must include both the profile router and the native CUB
+  owner guard. If these checks fail, the candidate stays staged and the running
+  version remains in place. A later check retries with the module enabled.
+  The check covers compilation, routes and script markers. Test JavaScript
+  behavior separately against the base image's TimeCode template.
   The canary is removed after the
   check, including on ordinary failures. Its small private scratch directory
   and logs remain for diagnosis. A killed process/host outage may leave the
@@ -164,9 +165,9 @@ lock only serializes invocations of this CLI using the same state directory.
 - **apply** rejects changed Compose/config/plugin inputs or a replaced baseline
   container. It stops only Lampa, copies every supported bind with ownership
   and permissions intact, and flushes the snapshot before changing the live
-  tag. After this snapshot it sets the optional module manifest to the checked
-  enable/disable decision. Its original manifest is included in rollback.
-  The existing nightly-update report mentions a disabled extension explicitly.
+  tag. Only a check with HomelabSync enabled can authorize apply. After the
+  snapshot the updater enables the module and retains its previous manifest
+  for rollback. The live health check verifies the generated script again.
   It then uses root Compose with `--no-deps --no-build --pull never` to
   recreate only Lampa and probes HTTP. This is the only step that updates the
   production tag to the candidate. A failed apply leaves a journal and exits;

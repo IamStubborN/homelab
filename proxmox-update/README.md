@@ -59,9 +59,9 @@ not come back at all, nothing on it can report that.
   recovery snapshot before enabling unattended kernel updates. A different
   bootloader layout needs a separate review.
 
-- `/etc/fstab` mounts `/mnt/usb_drive` with
-  `nofail,x-systemd.device-timeout=30s`, so a missing USB drive cannot stop
-  the boot in emergency mode (a dependent container may fail to start instead).
+- For removable media in `/etc/fstab`, use
+  `nofail,x-systemd.device-timeout=30s` so a missing drive cannot block boot.
+  Check dependent containers after startup.
 - `/etc/apt/preferences.d/homelab-no-auto-ookla` pins the third-party Ookla
   repository to priority 99, so it is never upgraded unattended.
 

@@ -10,21 +10,22 @@ function bus() {
   const handlers = {};
   return { follow(name, fn) { (handlers[name] ||= []).push(fn); }, emit(name, data) { (handlers[name] || []).forEach(fn => fn(data)); } };
 }
-function harness({ screen = false, missingApi = false } = {}) {
+function harness({ screen = false, missingApi = false, initial = {}, fetch, physical, socket, permit, config } = {}) {
   let now = 100000, readCount = 0, refreshCount = 0, cacheReads = 0, timerId = 0, selection, comp, built, menu, historyCalls = 0;
   let totalPages = 1, events = [], cubCards = [{ id: 42, name: 'Test', original_name: 'Test', watch_history: { watched_at: 1000 } }];
-  const requests = [], timers = new Map(), storage = {}, components = {};
+  const requests = [], timers = new Map(), storage = Object.assign({homelab_legacy_cub_account:33}, initial), components = {};
   const timelineEvents = bus(), activityEvents = bus(), changes = bus(), selectEvents = bus();
-  const account = { Permit: { access: true, sync: true, account: { id: 33, profile: { id: 1, main: true } } }, Api: {
+  const account = { listener: bus(), Permit: { access: true, sync: true, account: { id: 33, profile: { id: 1, main: true } } }, Api: {
     watchHistory(params, done) { done({ results: cubCards, total_pages: totalPages }); },
     watchHistoryCard(key, done) { historyCalls++; done(events.slice()); }
   } };
+  if (permit) Object.assign(account.Permit, permit);
   const label = text => { if (text && typeof text === 'object') { if (!text.append) Object.assign(text, label('')); return text; } const node = { value: typeof text === 'string' && text[0] !== '<' ? text : '', html: typeof text === 'string' ? text : '', classes: new Set(typeof text === 'string' ? (/class="([^"]*)"/.exec(text) || ['', ''])[1].split(' ').filter(Boolean) : []), children: [], styles: {}, found: {},
-    text(v) { this.value = v; return this; }, attr() { return this; }, addClass(name) { this.classes.add(name); return this; }, toggleClass(name, on) { on ? this.classes.add(name) : this.classes.delete(name); return this; },
+    text(v) { this.value = v; return this; }, attr() { return this; }, remove() {}, addClass(name) { this.classes.add(name); return this; }, toggleClass(name, on) { on ? this.classes.add(name) : this.classes.delete(name); return this; },
     append(child) { this.children.push(child); return this; }, css(name, v) { this.styles[name] = v; return this; }, find(selector) { return this.found[selector] ||= label(''); } }; return node; };
   const L = {
-    Account: account, Utils: { secondsToTimeHuman: n => String(n), cardImgBackground() {} }, Noty: { show() {} },
-    Storage: { get: (key, fallback) => key in storage ? storage[key] : fallback, cache: (key, n, fallback) => { cacheReads++; return storage[key] || fallback; }, set: (key, data) => { storage[key] = data; }, listener: changes },
+    Account: account, Socket: socket, Utils: { hash: str => require('node:crypto').createHash('sha256').update(str).digest('hex'), secondsToTimeHuman: n => String(n), cardImgBackground() {} }, Noty: { show() {} },
+    Storage: { keys: () => Object.keys(storage), value: physical && (key => physical[key] || ''), get: (key, fallback) => key in storage ? storage[key] : fallback, cache: (key, n, fallback) => { cacheReads++; return storage[key] || fallback; }, set: (key, data) => { storage[key] = data; if (physical) physical[key] = JSON.stringify(data); }, listener: changes },
     Reguest: function () {
       this.timeout = n => assert.equal(n, 10000);
       this.clear = () => {};
@@ -37,7 +38,7 @@ function harness({ screen = false, missingApi = false } = {}) {
     Maker: { make() {
       const body = {style: {}, children: []};
       const component = {
-        body, html: {style: {}}, render() { return this.html; },
+        body, params: {}, html: {style: {}}, render() { return this.html; },
         use(hooks) { this.hooks = hooks; },
         build(data) { built = data; },
         empty() { body.children.push('empty'); }
@@ -53,7 +54,7 @@ function harness({ screen = false, missingApi = false } = {}) {
   if (missingApi) delete L.Timeline.read;
   const context = { console: { warn() {} }, Date: class extends Date { static now() { return now; } }, document: { hidden: false, addEventListener(name, fn) { activityEvents.follow(name, fn); } },
     setTimeout(fn) { const id = ++timerId; timers.set(id, fn); return id; }, clearTimeout(id) { timers.delete(id); }, setInterval() {}, $: label,
-    window: { appready: true, Lampa: L, $: label, homelabSyncConfig: { version: 1, url: 'https://test.invalid', uid: 'synthetic', token: '' }, addEventListener(name, fn) { activityEvents.follow(name, fn); } }
+    window: { appready: true, fetch, AbortController, Lampa: L, $: label, homelabSyncConfig: { version: 1, url: 'https://test.invalid', uid: 'synthetic', token: '', ...config }, addEventListener(name, fn) { activityEvents.follow(name, fn); } }
   };
   vm.runInNewContext(core, context);
   if (screen) vm.runInNewContext(ui, context);
@@ -64,8 +65,8 @@ function harness({ screen = false, missingApi = false } = {}) {
     advance(n) { now += n; }, get cacheReads() { return cacheReads; },
     flush() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); },
     pull(done) { now += 10001; context.window.HomelabSync.pull(done); }, historyEvents(value) { events = value; }, cards(value) { cubCards = value; },
-    start(configure) {
-      const component = new components.homelab_history({});
+    start(configure, object = {}) {
+      const component = new components.homelab_history(object);
       // Lampa attaches ActivitySlide after the component constructor returns.
       component.activity = {refresh() { this.waiting = true; if (L.Activity.own(component)) refreshCount++; }};
       if (configure) configure(component);
@@ -126,8 +127,8 @@ test('own history screen updates a still-open panel and refetches CUB rewatches 
   h.pull(); h.resolve([row(20)]);
   assert.equal(h.requests.length, requests + 1, 'panel repaint must not pull recursively');
   assert.ok(h.historyCalls > before, 'CUB event history is fetched again');
-  assert.equal(h.selection.items.length, 5, 'two rewatches remain separate events under one day header');
-  assert.equal(h.selection.items[2].separator, true); assert.equal(h.selection.items[2].title, 'Сегодня');
+  assert.equal(h.selection.items.filter(item => item.html?.classes.has('homelab-history-event')).length, 3, 'two rewatches plus a distinct local watch');
+  assert.equal(h.selection.items.find(item => item.separator).title, 'Сегодня');
 });
 
 test('unchanged history keeps the open selector, including on an equivalent CUB response', () => {
@@ -140,7 +141,8 @@ test('unchanged history keeps the open selector, including on an equivalent CUB 
   assert.ok(h.historyCalls > calls);
   assert.ok(h.selection === original, 'same panel and focused nodes');
   h.pull(); h.resolve([row(1, {position: 400, percent: 40, watched_at: 6000})]);
-  assert.ok(h.selection !== original, 'progress still updates on the same episode');
+  assert.ok(h.selection !== original, 'a new local event expands the same episode’s history');
+  assert.ok(h.selection.items.some(item => item.html?.children[1]?.value === 'Осталось 10 мин'));
 });
 
 test('a stable history selector resumes from the latest position, even if the label is unchanged', () => {
@@ -167,7 +169,7 @@ for (const sync of [true, false]) test('profile switch hides history with CUB sy
   assert.equal(h.sync.rows().length, 0);
   assert.equal(h.selection, null);
   assert.notEqual(h.sync.scope(), scope);
-  if (!sync) assert.equal(h.sync.url('/homelab-sync/resume/v2'), url, 'Lampac routing stays unchanged');
+  assert.notEqual(h.sync.url('/homelab-sync/resume/v2'), url, 'secondary profile has its own server route');
   assert.equal(comp.body.style.display, 'none');
   assert.equal(h.refreshes, 1);
 });
@@ -227,6 +229,7 @@ test('returning to a profile cannot revive a previous dump or subscribe to its p
 
 test('a retained inactive history drops stale pagination and card actions even after switching back', () => {
   const h = harness({screen: true}); h.pages(2);
+  h.cards(Array.from({length: 20}, (_, i) => ({id: i + 1, title: 'Card', watch_history: {watched_at: 3000 - i}})));
   const comp = h.start(); h.resolve([row(1)]);
   let actions, late;
   const node = {};
@@ -268,7 +271,7 @@ test('same profile id in another CUB account invalidates history even with fixed
   const url = h.sync.url('/homelab-sync/resume/v2');
   h.L.Account.Permit.account.id = 44;
   switchProfile(h, 1);
-  assert.equal(h.sync.url('/homelab-sync/resume/v2'), url);
+  assert.notEqual(h.sync.url('/homelab-sync/resume/v2'), url);
   assert.equal(h.sync.rows().length, 0);
   assert.equal(comp.body.style.display, 'none');
 });
@@ -303,11 +306,12 @@ test('CUB-only episodes contribute to the card and panel count without duplicati
   assert.equal(h.built.results[0].homelab_summary, 'Серии: 1');
   h.open(h.built.results[0]); h.resolve([]);
   assert.equal(h.selection.items[0].html.value, 'Серии: 1');
-  assert.equal(h.selection.items.length, 5);
+  assert.equal(h.selection.items.filter(item => item.html?.classes.has('homelab-history-event')).length, 2);
 });
 
 test('an unchanged poll on page two does not reset pagination', () => {
   const h = harness({ screen: true }); h.pages(2);
+  h.cards(Array.from({length: 20}, (_, i) => ({id: i + 1, title: 'Card', watch_history: {watched_at: 3000 - i}})));
   const comp = h.start(); h.resolve([row(1)]);
   h.cards([{ id: 43, name: 'Second', original_name: 'Second' }]);
   comp.hooks.onNext(() => {}, () => assert.fail('next page failed'));
@@ -494,4 +498,653 @@ test('a websocket timecode event from another device pulls at once, other events
   assert.equal(h.requests.length, before + 1, 'a request already out is not doubled');
   h.resolve([row(1)]); h.flush();
   assert.equal(h.requests.length, before + 2, 'but is followed by one more pull');
+});
+
+function movies(count) {
+  return Array.from({length: count}, (_, i) => row(i + 1, {
+    card: (i + 1) + '_movie', extra: '{}', watched_at: 90000 - i
+  }));
+}
+
+test('history indexes 300 positions once and resolves only each requested page of 20', () => {
+  const h = harness({screen: true}), methods = [];
+  h.cards([]);
+  let parsed = 0;
+  const extra = h.sync.extra;
+  h.sync.extra = row => { parsed++; return extra(row); };
+  h.L.Api.sources.tmdb.get = (method, _, done) => {
+    methods.push(method);
+    done({title: method});
+  };
+  const comp = h.start();
+  h.resolve(movies(300));
+  assert.equal(methods.length, 20);
+  assert.equal(parsed, 300);
+  assert.equal(h.built.total_pages, 15);
+  const keys = [];
+  for (let page = 1; page <= 15; page++) {
+    let data = h.built;
+    if (page > 1) comp.hooks.onNext(value => { data = value; }, assert.fail);
+    assert.equal(data.page, page);
+    assert.equal(data.results.length, 20);
+    assert.equal(methods.length, page * 20);
+    keys.push(...data.results.map(card => card.homelab_key));
+  }
+  assert.deepEqual(keys, movies(300).map((_, i) => 'movie_' + (i + 1)));
+  assert.equal(parsed, 300);
+});
+
+test('history merges CUB pages without duplicate cards, keeping both CUB and distinct local watches', () => {
+  const h = harness({screen: true});
+  const first = {id: 1, title: 'First', watch_history: {watched_at: 95000}};
+  h.L.Account.Api.watchHistory = ({page}, done) => done({
+    results: page === 1 ? [first] : [first, {id: 22, title: 'More', watch_history: {watched_at: 100}}],
+    total_pages: 2
+  });
+  const rows = movies(21);
+  const comp = h.start();
+  h.resolve(rows);
+  let page;
+  comp.hooks.onNext(value => { page = value; }, assert.fail);
+  assert.deepEqual([...page.results].map(card => card.id), [21, 22]);
+  h.historyEvents([{watched_at: 95000}, {watched_at: 91000}]);
+  h.open(h.built.results[0]); h.resolve(rows);
+  assert.equal(h.selection.items.filter(item => item.html?.classes.has('homelab-history-event')).length, 3);
+});
+
+test('an open history selector retains the actual event node when progress changes', () => {
+  const h = harness({screen: true});
+  h.start(); h.resolve([row(1)]);
+  h.open(h.built.results[0]); h.resolve([row(1)]);
+  const original = h.selection, node = original.items.find(item => item.html?.classes.has('homelab-history-event')).html;
+  h.pull(); h.resolve([row(1, {position: 400, percent: 40, watched_at: 6000})]);
+  assert.ok(h.selection === original);
+  assert.equal(node.children[1].value, 'Осталось 10 мин');
+  assert.equal(node.classes.has('homelab-history-event--watched'), false);
+  assert.equal(node.children[2].find('div').styles.width, '40%');
+});
+
+test('history hide asks first, survives reopen per profile and is reversible without modifying playback', () => {
+  const h = harness({screen: true});
+  const rows = [row(1, {position: 345, percent: 34.5})];
+  const comp = h.start();
+  h.resolve(rows);
+  const original = JSON.stringify(h.storage.file_view_1);
+  function choose(action) {
+    const item = h.selection.items.find(item => item.action === action);
+    assert.ok(item, action); h.selection.onSelect(item);
+  }
+  h.open(h.built.results[0]); h.resolve(rows);
+  choose('hide'); choose('cancel');
+  assert.equal(h.refreshes, 0);
+  h.open(h.built.results[0]); h.resolve(rows);
+  choose('hide'); choose('confirm');
+  assert.equal(h.refreshes, 1);
+  assert.equal(JSON.stringify(h.storage.file_view_1), original);
+  assert.equal(h.sync.rows()[0].position, 345);
+  assert.doesNotMatch(JSON.stringify(h.storage), /synthetic/);
+  comp.hooks.onDestroy();
+  const hidden = h.start();
+  assert.deepEqual(hidden.body.children, ['empty']);
+  assert.ok(hidden.params.empty.buttons.some(button => button.onEnter), 'restore is reachable on the native empty screen');
+  switchProfile(h, 2);
+  h.start(); h.resolve(rows);
+  assert.equal(h.built.results[0].id, 42);
+  switchProfile(h, 1);
+  const object = {};
+  let controls;
+  h.L.Head = {addElement(_, action) { controls = action; }};
+  const screen = h.start(null, object); h.resolve(rows);
+  screen.hooks.onStart();
+  controls(); choose('hidden');
+  h.start(null, object);
+  h.open(h.built.results[0]); h.resolve(rows); choose('restore');
+  const restored = h.start();
+  assert.deepEqual(restored.body.children, []);
+  assert.equal(h.built.results[0].homelab_line.percent, 34.5);
+});
+
+test('history search, type, status and reverse order apply across pages, independently of native search', () => {
+  const h = harness({screen: true}), object = {};
+  let controls;
+  h.L.Head = {addElement(_, action) { controls = action; }};
+  h.L.Input = {edit(_, done) { done('пример'); }};
+  h.L.Api.sources.tmdb.get = (method, _, done) => done({title: method === 'movie/30' ? 'Пример' : method});
+  function apply(comp, action) {
+    comp.hooks.onStart();
+    controls();
+    h.selection.onSelect(h.selection.items.find(item => item.action === action));
+    comp.hooks.onDestroy();
+    return h.start(null, object);
+  }
+  let comp = h.start(null, object);
+  h.resolve(movies(30));
+  comp = apply(comp, 'search');
+  assert.deepEqual([...h.built.results].map(card => card.id), [30]);
+  comp = apply(comp, 'reset');
+  comp = apply(comp, 'movie');
+  comp = apply(comp, 'watched');
+  comp = apply(comp, 'oldest');
+  assert.equal(h.built.results.length, 20);
+  assert.equal(h.built.results[0].id, 30);
+  assert.equal(h.built.results[19].id, 11);
+});
+
+test('silent profile check invalidates reads and does not import into the shared native timeline', () => {
+  const h = harness();
+  h.L.Account.Permit.sync = false;
+  h.pull(); h.resolve([]);
+  assert.equal(h.sync.loaded(), true);
+  let changes = 0; h.sync.subscribe(() => changes++);
+  h.L.Account.Permit.account.profile = {id: 2};
+  h.L.Account.listener.emit('profile_check');
+  assert.equal(changes, 1);
+  assert.equal(h.sync.loaded(), false);
+  h.pull(); assert.match(h.requests.at(-1).url, /profile_id=2/);
+  h.resolve([row(2)]);
+  assert.equal(Object.keys(h.storage.file_view).length, 0);
+});
+
+test('offline preferences migrate once and follow their original owner across profile and player changes', () => {
+  const initial = {language:'en', subtitles_start:true, video_quality_default:1080, player:'local', homelab_gst_track_preferences:{'online:tv_8':{subtitles:{off:true}}}};
+  const h = harness({initial}), p = h.sync.preferences, owner = p.bind();
+  assert.equal(p.get('video_quality_default'), '1080');
+  p.set('intro_auto', true);
+  switchProfile(h, 2);
+  assert.equal(h.storage.language, 'ru');
+  assert.equal(h.storage.subtitles_start, false);
+  assert.equal(h.storage.player, 'local');
+  assert.equal(p.get('intro_auto', false), false);
+  assert.equal(p.get('homelab_gst_track_preferences', null), null);
+  owner.set('spoilers', true);
+  h.changes.emit('change', {name:'language', value:'uk'});
+  switchProfile(h, 1);
+  assert.equal(h.storage.language, 'en');
+  assert.equal(p.get('spoilers'), true);
+  assert.ok(p.get('homelab_gst_track_preferences')['online:tv_8'].subtitles.off);
+  switchProfile(h, 2);
+  assert.equal(h.storage.language, 'uk');
+  assert.equal(p.get('spoilers', false), false);
+  assert.equal(p.set('player', 'other'), false);
+  assert.equal(harness({initial:h.storage}).sync.preferences.get('language'), 'en');
+});
+
+test('preferences ignore an abandoned GET, preserve local edits and submit only the changed keys', async () => {
+  const pending = [], fetch = (url, options) => new Promise(resolve => pending.push({url, options, reply(values) {
+    resolve({ok: true, json: () => ({version:1, values})});
+  }}));
+  const h = harness({fetch}), p = h.sync.preferences;
+  const flush = async () => { h.flush(); await new Promise(resolve => setImmediate(resolve)); };
+  await flush();
+  switchProfile(h, 2); await flush();
+  assert.ok(pending[0].options.signal.aborted);
+  assert.match(pending[1].url, /homelab-sync\/preferences.*profile_id=2/);
+  p.set('intro_auto', true);
+  pending[0].reply({language:'fr'}); pending[1].reply({intro_auto:false, language:'uk', player:'x'});
+  await new Promise(resolve => setImmediate(resolve)); await flush();
+  assert.equal(h.storage.language, 'uk');
+  assert.equal(h.storage.player, undefined);
+  assert.equal(p.get('intro_auto'), true);
+  assert.deepEqual(JSON.parse(pending[2].options.body), {intro_auto:true,player_segments_skip:'auto'});
+  switchProfile(h, 1);
+  pending[2].reply({language:'ja'});
+  await flush();
+  assert.equal(h.storage.language, 'ru');
+});
+
+test('history return from a card repaints retained nodes without resetting page or activity', () => {
+  const h = harness({screen: true}), comp = h.start();
+  h.cards([]); h.resolve(movies(21));
+  let last, actions;
+  comp.hooks.onNext(value => { last = value.results[0]; }, assert.fail);
+  comp.hooks.onInstance({use(hooks) { actions = hooks; }}, last);
+  const node = {};
+  actions.onCreate.call({render: () => node});
+  const line = node.children[0];
+  comp.hooks.onPause();
+  h.L.Activity.own = () => false;
+  const rows = movies(21);
+  rows[20].position = 400;
+  h.pull(); h.resolve(rows);
+  assert.equal(line.value, 'Просмотрено');
+  h.L.Activity.own = () => true;
+  comp.hooks.onStart();
+  assert.equal(line.value, 'Осталось 10 мин');
+  assert.equal(h.refreshes, 0);
+});
+
+test('history mark can be removed and a stale confirmation cannot modify another profile', () => {
+  const h = harness({screen: true}), rows = [row(1, {position: 400, percent: 40})];
+  function choose(action) { h.selection.onSelect(h.selection.items.find(item => item.action === action)); }
+  h.start(); h.resolve(rows);
+  h.open(h.built.results[0]); h.resolve(rows); choose('mark');
+  h.start();
+  assert.equal(h.built.results[0].homelab_line.text, '✓ Просмотрено');
+  h.open(h.built.results[0]); h.resolve(rows); choose('mark');
+  h.start();
+  assert.equal(h.built.results[0].homelab_line.percent, 40);
+  h.open(h.built.results[0]); h.resolve(rows); choose('hide');
+  const stale = h.selection;
+  switchProfile(h, 2);
+  assert.equal(h.selection, null);
+  stale.onSelect(stale.items[1]);
+  assert.ok(!JSON.stringify(h.storage).includes('hidden'));
+});
+
+test('date groups reflect local calendar days and can narrow a history page', () => {
+  const h = harness({screen: true});
+  let controls;
+  h.L.Head = {addElement(_, action) { controls = action; }};
+  const comp = h.start(), rows = movies(3);
+  h.advance(Date.UTC(2025, 3, 5, 12));
+  rows.forEach(row => row.watched_at += Date.UTC(2025, 3, 5, 12));
+  rows[2].watched_at -= 86400000;
+  h.cards([]); h.resolve(rows); comp.hooks.onStart();
+  controls();
+  h.selection.onSelect(h.selection.items.find(item => item.action === 'days'));
+  assert.ok(h.selection.items.some(item => item.title === 'Сегодня · 2'));
+  h.selection.onSelect(h.selection.items.find(item => item.title === 'Вчера · 1'));
+  h.start();
+  assert.deepEqual([...h.built.results].map(card => card.id), [3]);
+});
+
+test('history resumes an older card outside the twenty home tiles, using the current position', () => {
+  const h = harness({screen: true}), rows = movies(21);
+  rows[20].position = 200;
+  h.cards([]);
+  let resumed, card;
+  h.context.window.homelabContinue = {
+    list() { return []; },
+    find(key) { return key === 'movie_21' && {card: key, position: 200}; },
+    resume(entry) { resumed = entry; }
+  };
+  const comp = h.start(); h.resolve(rows);
+  comp.hooks.onNext(value => { card = value.results[0]; }, assert.fail);
+  h.open(card); h.resolve(rows);
+  const action = h.selection.items.find(item => item.resume);
+  assert.ok(action);
+  h.selection.onSelect(action);
+  assert.equal(resumed.card, 'movie_21');
+  assert.equal(resumed.position, 200);
+});
+
+test('same-day updates keep the focused watch after another CUB event arrives', () => {
+  const h = harness({screen: true});
+  h.start(); h.resolve([row(1)]);
+  h.historyEvents([{id: 71, season: 1, episode: 1, watched_at: 3000}]);
+  h.open(h.built.results[0]); h.resolve([row(1)]);
+  const events = () => h.selection.items.filter(item => item.html?.classes.has('homelab-history-event'));
+  h.selection.onFocus(events()[0]);
+  h.historyEvents([{id: 72, season: 1, episode: 1, watched_at: 6000}, {id: 71, season: 1, episode: 1, watched_at: 3000}]);
+  h.pull(); h.resolve([row(1)]);
+  assert.ok(events()[1].selected);
+  assert.equal(events()[1].html.children[1].value, 'Просмотрено');
+  assert.equal(events()[0].html.children[1].value, '');
+});
+
+test('unmapped main accounts and guests never claim historical server data on a shared uid', () => {
+  const h = harness({initial:{homelab_legacy_cub_account:'', file_view:{old:true}}});
+  const route = () => h.sync.profileId();
+  assert.equal(route(), 'cub-33-1');
+  h.storage.file_view_1 = {a:true};
+  h.L.Account.Permit.account.id = 44;
+  switchProfile(h, 1);
+  assert.equal(route(), 'cub-44-1');
+  assert.equal(h.storage.file_view_1.a, undefined);
+  h.storage.file_view_1 = {b:true};
+  h.L.Account.Permit.account.id = 33;
+  switchProfile(h, 1);
+  assert.equal(h.storage.file_view_1.a, true);
+  assert.equal(h.storage.file_view_1.b, undefined);
+  h.storage.homelab_legacy_cub_account = 33;
+  assert.equal(route(), '');
+  h.L.Account.Permit.sync = h.L.Account.Permit.access = false;
+  assert.equal(route(), 'guest');
+  assert.equal(h.storage.file_view.old, undefined);
+  h.storage.homelab_legacy_cub_account = 'guest';
+  assert.equal(route(), '');
+});
+
+test('manual namespace preserves mapped main and separates secondary profiles with sync off', () => {
+  const h = harness({initial:{lampac_profile_id:'fixed'}});
+  h.L.Account.Permit.sync = false;
+  assert.equal(h.sync.profileId(), 'fixed');
+  switchProfile(h, 2);
+  assert.equal(h.sync.profileId(), 'fixed-cub-2');
+  h.L.Account.Permit.account.id = 44;
+  assert.equal(h.sync.profileId(), 'fixed-cub-44-2');
+});
+
+test('history hidden state follows the same profile when native timeline sync changes', () => {
+  const h = harness({screen: true});
+  const screen = h.start();
+  h.resolve([row(1)]);
+  h.open(h.built.results[0]); h.resolve([row(1)]);
+  for (const action of ['hide', 'confirm']) h.selection.onSelect(h.selection.items.find(item => item.action === action));
+  screen.hooks.onDestroy();
+  h.L.Account.Permit.sync = false;
+  const next = h.start();
+  h.resolve([row(1)]);
+  assert.deepEqual(next.body.children, ['empty']);
+});
+
+test('history does not query CUB while the signed-in profile has no identity', () => {
+  const h = harness({screen: true});
+  h.L.Account.Permit.account.profile = null;
+  let requests = 0;
+  h.L.Account.Api.watchHistory = () => { requests++; };
+  h.start();
+  assert.equal(requests, 0);
+});
+
+test('reading an owner key ahead of native notifications cannot swallow a profile switch', () => {
+  const h = harness();
+  h.pull(); h.resolve([row(1)]);
+  const notices = [];
+  h.sync.subscribe(() => notices.push(h.sync.ownerKey()));
+  h.L.Account.Permit.account.profile = {id: 2};
+  const key = h.sync.ownerKey();
+  h.L.Account.listener.emit('profile_check');
+  h.L.Account.listener.emit('profile_select');
+  assert.deepEqual(notices, [key]);
+  assert.equal(h.sync.profileId(), '2');
+});
+
+test('native first initialization writes must not mark restored video quality dirty', async () => {
+  const calls = [];
+  const h = harness({initial:{video_quality_default:720}, fetch(url, opts) {
+    calls.push(opts.method || 'GET');
+    return Promise.resolve({ok:true, json: () => ({version:1, values:{video_quality_default:'1080'}})});
+  }});
+  h.context.window.homelabBootstrap = {initializing:() => true};
+  for (const value of ['2160', '720']) h.changes.emit('change', {name:'video_quality_default', value});
+  h.flush(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['GET']);
+  assert.equal(h.storage.video_quality_default, '1080');
+});
+
+test('shared timeline and old global preferences wait for an explicit account mapping', () => {
+  const h = harness({initial:{homelab_legacy_cub_account:'', language:'de', file_view:{old:true}, file_view_1:{prior:true}}});
+  assert.equal(h.storage.file_view_1.prior, undefined);
+  assert.notEqual(h.storage.language, 'de');
+  h.storage.homelab_legacy_cub_account = 33;
+  switchProfile(h, 1);
+  assert.equal(h.storage.language, 'de');
+  assert.equal(h.storage.file_view_1.prior, true);
+  h.L.Account.Permit.sync = false;
+  switchProfile(h, 1);
+  assert.equal(h.storage.file_view.old, true);
+});
+
+test('retained history reads the latest local flags and merges a pending change on another card', () => {
+  const h = harness({screen: true}), rows = movies(2);
+  h.cards([]);
+  const first = h.start();
+  h.resolve(rows);
+  const old = h.built.results;
+  function choose(action) { h.selection.onSelect(h.selection.items.find(item => item.action === action)); }
+  first.hooks.onPause();
+  const second = h.start();
+  h.open(h.built.results[0]); h.resolve(rows); choose('hide'); choose('confirm');
+  second.hooks.onDestroy();
+  first.hooks.onStart();
+  assert.ok(first.activity.waiting, 'the retained page must reflect the new hidden membership');
+  let hooks;
+  first.hooks.onInstance({use(value) { hooks = value; }}, old[1]);
+  hooks.onEnter(); choose('mark');
+  h.start();
+  assert.deepEqual([...h.built.results].map(card => card.id), [2]);
+  assert.equal(h.built.results[0].homelab_line.text, '✓ Просмотрено');
+});
+
+test('late confirmation sets hidden explicitly and preserves newer changes in the profile', () => {
+  const h = harness({screen: true}), rows = movies(2);
+  h.cards([]);
+  h.start(); h.resolve(rows);
+  h.open(h.built.results[0]); h.resolve(rows);
+  const choose = action => h.selection.onSelect(h.selection.items.find(item => item.action === action));
+  choose('mark');
+  const key = Object.keys(h.storage).find(k => k.startsWith('homelab_history_'));
+  h.start(); h.open(h.built.results[0]); h.resolve(rows); choose('hide');
+  h.storage[key] = {movie_1: {hidden: true}, movie_2: {watched: true}};
+  choose('confirm');
+  assert.deepEqual(JSON.parse(JSON.stringify(h.storage[key])), {movie_1: {hidden: true}, movie_2: {watched: true}});
+});
+
+test('history labels the episode basis of status and separates CUB entries without a position', () => {
+  const h = harness({screen: true});
+  let controls;
+  h.L.Head = {addElement(_, action) { controls = action; }};
+  h.cards([{id: 42, name: 'Show', number_of_episodes: 20, watch_history: {watched_at: 3000}}, {id: 3, title: 'Film', watch_history: {watched_at: 1000}}]);
+  const comp = h.start();
+  h.resolve([row(1)]);
+  comp.hooks.onStart(); controls();
+  assert.ok(h.selection.items.some(item => item.separator && /последняя серия/.test(item.title)));
+  h.selection.onSelect(h.selection.items.find(item => item.action === 'unknown'));
+  h.start();
+  assert.deepEqual([...h.built.results].map(card => card.id), [3]);
+});
+
+for (const hide of [false, true]) test('native silent language and TMDB choice survives reload, pagehide=' + hide, async () => {
+  const h = harness({initial:{language:'en',tmdb_lang:'de'}});
+  h.L.Storage.set('language','uk',true);
+  h.L.Storage.set('tmdb_lang','uk',true);
+  if (hide) h.events.emit('pagehide');
+  const sent = [];
+  const reload = harness({initial:h.storage, fetch(url, opts) {
+    sent.push(opts.body && JSON.parse(opts.body));
+    return Promise.resolve({ok:true,json:()=>({version:1,values:sent[0]})});
+  }});
+  assert.equal(reload.storage.language,'uk');
+  assert.equal(reload.sync.preferences.get('tmdb_lang'),'uk');
+  reload.flush(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent,[{language:'uk',tmdb_lang:'uk'}]);
+  switchProfile(reload,2);
+  assert.equal(reload.storage.tmdb_lang,'ru');
+  reload.sync.preferences.set('tmdb_lang','de');
+  switchProfile(reload,1);
+  assert.equal(reload.storage.tmdb_lang,'uk');
+});
+
+test('native first-run language pair can be kept without claiming old progress', () => {
+  const h = harness({initial:{homelab_legacy_cub_account:'', language:'uk',tmdb_lang:'uk'}});
+  assert.equal(h.storage.language,'uk');
+  assert.equal(h.sync.profileId(),'cub-33-1');
+  switchProfile(h,2);
+  assert.equal(h.storage.language,'ru');
+});
+
+for (const sync of [false,true]) test('native local favorites and history are isolated with CUB sync ' + sync, () => {
+  const h = harness({initial:{favorite:{card:[{id:7}],history:[7]}}});
+  let current = h.storage.favorite;
+  h.L.Favorite = {read(silent) { assert.equal(silent,true); current = h.storage.favorite; }};
+  h.L.Account.Permit.sync = sync;
+  switchProfile(h,2);
+  assert.equal(current.card,undefined);
+  assert.equal(h.storage.favorite.history,undefined);
+  h.storage.favorite = {card:[{id:8}],history:[8]};
+  switchProfile(h,1);
+  assert.deepEqual(current.history,[7]);
+  switchProfile(h,2);
+  assert.deepEqual(current.history,[8]);
+});
+
+test('cached empty profile timeline still needs a physical file to stop native shared seeding', () => {
+  const physical = {file_view:'{"guest":{"time":434}}'};
+  harness({physical,initial:{file_view_1:{},file_view:{guest:{time:434}}}});
+  assert.equal(physical.file_view_1,'{}');
+});
+
+test('both local viewed lists switch owners and drop delayed torrent additions for another account', () => {
+  const sent = [], socket = {send(method, data) { sent.push(data.params.value); }};
+  const h = harness({socket, initial:{account:{token:'synthetic',profile:{id:1}},online_view:['A'],torrents_view:['X']}});
+  h.changes.emit('change',{name:'torrents_view',value:['X','Y']});
+  h.storage.account.profile.id = 2;
+  switchProfile(h,2);
+  assert.equal(h.storage.online_view.length,0);
+  assert.equal(h.storage.torrents_view.length,0);
+  socket.send('storage',{params:{id:null,name:'torrents_view',value:'Y'}});
+  assert.deepEqual(sent,[]);
+  h.storage.account.profile.id = 1;
+  switchProfile(h,1);
+  assert.deepEqual(h.storage.online_view,['A']);
+  assert.deepEqual(h.storage.torrents_view,['X']);
+});
+
+for (const mode of ['auto','user','none']) test('native skip choice ' + mode + ' belongs to the active profile and follows its switch', () => {
+  const h = harness(), prefs = h.sync.preferences;
+  h.L.Storage.set('player_segments_skip',mode);
+  h.changes.emit('change',{name:'player_segments_skip',value:mode});
+  assert.equal(prefs.get('player_segments_skip'),mode);
+  assert.equal(prefs.get('intro_auto'),mode === 'auto');
+  switchProfile(h,2);
+  assert.equal(prefs.get('player_segments_skip',null),null);
+  assert.equal(h.storage.player_segments_skip,'user');
+  assert.equal(prefs.get('intro_auto',false),false);
+  prefs.set('intro_auto',true);
+  assert.equal(h.storage.player_segments_skip,'auto');
+  prefs.set('intro_auto',false);
+  assert.equal(h.storage.player_segments_skip,'user');
+  switchProfile(h,1);
+  assert.equal(h.storage.player_segments_skip,mode);
+  assert.equal(prefs.get('intro_auto'),mode === 'auto');
+});
+
+test('native cached default auto is not an explicit preference, stored none is', () => {
+  const h = harness({physical:{},initial:{player_segments_skip:'auto'}});
+  assert.equal(h.sync.preferences.get('player_segments_skip',null),null);
+  assert.equal(h.storage.player_segments_skip,'user');
+  const original = harness({physical:{player_segments_skip:'none'},initial:{player_segments_skip:'none'}});
+  assert.equal(original.sync.preferences.get('player_segments_skip'),'none');
+  switchProfile(original,2);
+  assert.equal(original.storage.player_segments_skip,'user');
+});
+
+function beforeProfileUpgrade() {
+  const item = {card:'tv_42', title:'Example show', kind:'torrent', torrent:'a'.repeat(40),
+    index:1, timeline:'125122', season:1, episode:2, position:340, duration:2100,
+    observed:1797191000000, revision:'A1'.repeat(32)};
+  return {homelab_legacy_cub_account:'', homelab_continue_cache:{
+    scope:'file_view_1::uid=synthetic:cub:[33,1]',items:[item,
+      {card:'movie_7',title:'Example movie',kind:'online',online:{provider:'example',voice:'Dub'},
+        timeline:'204582',position:600,duration:6700,observed:1797190000000,revision:'L' + 'BA'.repeat(32)}
+    ],metadata:{tv_42:{title:'Example show'}}}};
+}
+
+test('the previous confirmed main cache selects its exact legacy route before slots or requests, including offline', t => {
+  const initial = beforeProfileUpgrade();
+  initial.favorite = {history:[42]};
+  const h = harness({initial});
+  assert.equal(String(h.storage.homelab_legacy_cub_account),'33');
+  assert.equal(h.sync.scope(),initial.homelab_continue_cache.scope);
+  assert.deepEqual(h.storage.favorite.history,[42]);
+  assert.equal(h.requests.length,0);
+  assert.equal(h.sync.url('/homelab-sync/resume'), 'https://test.invalid/homelab-sync/resume?uid=synthetic');
+  const offline = require('./ux-harness.cjs').harness(t);
+  offline.window.HomelabSync = h.sync;
+  offline.L.Utils.hash = h.L.Utils.hash;
+  offline.storage.set('homelab_continue_cache',h.storage.homelab_continue_cache);
+  offline.run('mods/HomelabSync/continue.js');
+  assert.equal(offline.window.homelabContinue.list()[0].position,340);
+  h.L.Account.Permit.account.id = 44;
+  switchProfile(h,1);
+  assert.equal(h.sync.profileId(),'cub-44-1');
+});
+
+test('legacy mapping rejects ambiguous, unconfirmed, malformed and already migrated caches', () => {
+  for (const change of [
+    (s,c) => { delete s.homelab_continue_cache; },
+    (s,c) => { c.scope = 'file_view_1::uid=other:cub:[33,1]'; },
+    (s,c) => { c.scope = 'file_view_9::uid=synthetic:cub:[33,1]'; },
+    (s,c) => { c.scope = 'file_view_1::uid=synthetic:cub:[33,2]'; },
+    (s,c) => { c.scope = 'file_view_1::uid=synthetic:cub:[34,1]'; },
+    (s,c) => { c.scope = 'file_view_1:manual:uid=synthetic:cub:[33,1]'; },
+    (s,c) => { c.items = []; }, (s,c) => { c.others = []; },
+    (s,c) => { c.items.push({...c.items[0]}); },
+    (s,c) => { c.items[0].deleted = true; },
+    (s,c) => { c.items[0].revision = 'pending'; },
+    (s,c) => { c.items[0].observed = -1; },
+    (s,c) => { c.items[0].torrent = 'invalid'; },
+    (s,c) => { c.items[0].position = 9000; },
+    (s,c) => { c.items[0].baseRevision = '0'; },
+    (s,c) => { c.items.push(null); },
+    s => { s.lampac_profile_id = 'manual'; },
+    s => { s.homelab_owner_file_view_7 = 'other'; },
+    s => { s.homelab_preferences_original = {}; },
+    s => { s.homelab_preferences_v1_other = {}; }
+  ]) {
+    const initial = beforeProfileUpgrade();
+    change(initial,initial.homelab_continue_cache);
+    assert.ok(harness({initial}).sync.profileId(),String(change));
+  }
+  for (const permit of [{access:false,sync:false},{sync:false},{account:{id:33,profile:{id:1,main:false}}}]) {
+    assert.ok(harness({initial:beforeProfileUpgrade(),permit}).sync.profileId());
+  }
+  for (const config of [{uid:'other'},{token:'test'}]) {
+    assert.ok(harness({initial:beforeProfileUpgrade(),config}).sync.profileId());
+  }
+});
+
+test('legacy mapping never retries after a late matching login or overrides a previous binding', () => {
+  const initial = beforeProfileUpgrade(), h = harness({initial,permit:{account:{id:44,profile:{id:1,main:true}}}});
+  h.L.Account.Permit.account.id = 33;
+  switchProfile(h,1);
+  assert.equal(h.sync.profileId(),'cub-33-1');
+  assert.equal(harness({initial:h.storage}).sync.profileId(),'cub-33-1');
+  initial.homelab_legacy_cub_account = 99;
+  assert.equal(harness({initial}).sync.profileId(),'cub-33-1');
+});
+
+test('signed-in main with CUB sync disabled can recover its confirmed cache without importing the shared native file', () => {
+  const initial = beforeProfileUpgrade();
+  initial.homelab_continue_cache.scope = 'file_view::uid=synthetic:cub:[33,1]';
+  initial.file_view = {guest:{time:434}};
+  const h = harness({initial,permit:{sync:false}});
+  assert.equal(h.sync.scope(),initial.homelab_continue_cache.scope);
+  assert.equal(h.sync.profileId(),'');
+  assert.equal(h.sync.canImport(),false);
+  assert.equal(h.storage.file_view.guest,undefined);
+  assert.equal(h.storage.homelab_owner_file_view_unassigned.guest.time,434);
+  h.pull(); h.resolve([row(1)]);
+  assert.equal(h.storage.file_view['1'],undefined);
+  switchProfile(h,2);
+  assert.equal(h.sync.profileId(),'2');
+  h.L.Account.Permit.access = false;
+  h.changes.emit('change',{name:'account'});
+  assert.equal(h.sync.profileId(),'guest');
+});
+
+test('a shared-file cache cannot bind a guest, another profile, another UID or a different sync slot', () => {
+  const initial = beforeProfileUpgrade();
+  initial.homelab_continue_cache.scope = 'file_view::uid=synthetic:cub:[33,1]';
+  for (const permit of [{access:false,sync:false},{sync:true},
+    {sync:false,account:{id:33,profile:{id:1,main:false}}},
+    {sync:false,account:{id:33,profile:{id:2,main:true}}},
+    {sync:false,account:{id:44,profile:{id:1,main:true}}}]) {
+    assert.ok(harness({initial,permit}).sync.profileId());
+  }
+  assert.ok(harness({initial,permit:{sync:false},config:{uid:'other'}}).sync.profileId());
+  initial.homelab_continue_cache.items[0].revision = 'pending';
+  assert.ok(harness({initial,permit:{sync:false}}).sync.profileId());
+});
+
+test('only the CUB string flag 1 identifies a main profile with a matching old cache', () => {
+  for (const main of ['1','0','true']) {
+    const h = harness({initial:beforeProfileUpgrade(),permit:{account:{id:33,profile:{id:1,main}}}});
+    assert.equal(h.sync.profileId(),main === '1' ? '' : 'cub-33-1');
+  }
+});
+
+for (const sync of [true,false]) test('mapped main 1 cannot lend its route to secondary string 0 with sync=' + sync, () => {
+  const initial = beforeProfileUpgrade();
+  if (!sync) initial.homelab_continue_cache.scope = 'file_view::uid=synthetic:cub:[33,1]';
+  const h = harness({initial,permit:{sync,account:{id:33,profile:{id:1,main:'1'}}}});
+  assert.equal(h.sync.profileId(),'');
+  h.L.Account.Permit.account.profile = {id:2,main:'0'};
+  h.changes.emit('change',{name:'account'});
+  assert.equal(h.sync.profileId(),'2');
+  assert.match(h.sync.url('/homelab-sync/resume'), /profile_id=2$/);
+  h.L.Account.Permit.account.profile = {id:1,main:'1'};
+  h.changes.emit('change',{name:'account'});
+  assert.equal(h.sync.profileId(),'');
 });

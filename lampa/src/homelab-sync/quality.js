@@ -1,9 +1,7 @@
 (function install() {
   'use strict';
-  if (!window.appready) {
-    if (window.Lampa && Lampa.Listener) Lampa.Listener.follow('app', function (event) { if (event.type === 'ready') install(); });
-    return;
-  }
+  // @include shared/when-ready.js
+  if (!window.appready) return whenReady('quality', install);
   // Sources often name a quality their stream does not have (a "4K" row that plays 720p). This keeps,
   // on the server and for every device, the height a manifest probe or a playback really showed for
   // a provider's voice on a title, and how often each provider claims more than it delivers.
@@ -17,18 +15,38 @@
   }
   // One row per provider voice and the quality its page names: two variants of one voice (4K and 1080p) stay apart.
   function key(provider, season, voice, claimed) { return String(provider || '').toLowerCase() + '|' + (season || 0) + '|' + String(voice || '').trim().toLowerCase() + '|' + (claimed || 0); }
+  function evict(card) {
+    var entry = cache[card];
+    delete cache[card];
+    if (entry && entry.abort) entry.abort.abort();
+  }
+  if (typeof sync.subscribe === 'function') sync.subscribe(function () {
+    var scope = sync.scope();
+    Object.keys(cache).forEach(function (card) { if (cache[card].scope !== scope) evict(card); });
+  });
+  function peek(movie) {
+    var entry = cache[cardOf(movie)];
+    return entry && entry.scope === sync.scope() && Date.now() - entry.at < TTL ? entry.promise : Promise.resolve(null);
+  }
   function load(movie) {
     var card = cardOf(movie), url = card && sync.url('/homelab-sync/quality');
     if (!url) return Promise.resolve(null);
     var scope = sync.scope(), entry = cache[card];
     if (entry && entry.scope === scope && Date.now() - entry.at < TTL) return entry.promise;
-    var promise = fetch(url + '&card=' + encodeURIComponent(card), {cache: 'no-store'}).then(function (response) {
+    evict(card);
+    var abort = window.AbortController ? new window.AbortController() : null, options = {cache: 'no-store'};
+    if (abort) options.signal = abort.signal;
+    var promise = fetch(url + '&card=' + encodeURIComponent(card), options).then(function (response) {
       if (!response.ok) throw new Error('quality'); return response.json();
     }).then(function (data) {
       if (!data || data.version !== 1 || typeof data.rows !== 'object' || typeof data.providers !== 'object') throw new Error('contract');
+      if (!cache[card] || cache[card].promise !== promise || sync.scope() !== scope) return null;
+      cache[card].abort = null;
       return data;
     }).catch(function () { if (cache[card] && cache[card].promise === promise) delete cache[card]; return null; });
-    cache[card] = {scope: scope, at: Date.now(), promise: promise};
+    var keys = Object.keys(cache);
+    if (keys.length >= 100) evict(keys[0]);
+    cache[card] = {scope: scope, abort: abort, at: Date.now(), promise: promise};
     return promise;
   }
   // A provider claims more than it delivers on at least a third of at least three checked rows.
@@ -36,17 +54,38 @@
     var stats = data && data.providers && data.providers[String(provider || '').toLowerCase()];
     return !!stats && (stats.total || 0) >= 3 && (stats.inflated || 0) * 3 >= stats.total;
   }
+  function rating(data, provider) {
+    var stats = data && data.providers && data.providers[String(provider || '').toLowerCase()] || {};
+    var total = stats.samples || 0, neutral = total < 3 || !(Date.now() - stats.at < 30 * 86400000);
+    return {score: neutral ? 0 : stats.score || 0, neutral: neutral, total: total, successes: stats.successes || 0,
+      startupMs: stats.startupMs == null ? null : stats.startupMs, stalls: stats.stalls || 0,
+      errors: stats.errors || {source: 0, decode: 0}, at: stats.at || 0};
+  }
   function fact(data, provider, season, voice, claimed) {
     var row = data && data.rows && data.rows[key(provider, season, voice, claimed)];
     return row && HEIGHTS.indexOf(row.height) >= 0 ? row : null;
   }
-  function report(movie, provider, season, voice, claimed, measured, source) {
+  function report(movie, provider, season, voice, claimed, measured, source, details) {
     var card = cardOf(movie), url = card && sync.url('/homelab-sync/quality');
-    if (!url || HEIGHTS.indexOf(measured) < 0 || typeof voice !== 'string' || voice.length > 200 || !/^[a-z0-9_.-]{1,80}$/i.test(provider || '')) return;
-    var body = {card: card, provider: provider, season: season || 0, voice: voice, claimed: HEIGHTS.indexOf(claimed) >= 0 ? claimed : 0, measured: measured, source: source};
-    // The next read asks the server again and sees this observation.
-    delete cache[card];
-    fetch(url, {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(function () {});
+    details = details || {};
+    var failure = source === 'error' && measured === 0 && ['source', 'decode'].indexOf(details.error) >= 0;
+    if (source === 'error' ? !failure : HEIGHTS.indexOf(measured) < 0) return;
+    if (!url || typeof voice !== 'string' || voice.length > 200 || !/^[a-z0-9_.-]{1,80}$/i.test(provider || '')) return;
+    var body = {version: 2, card: card, provider: provider, season: season || 0, voice: voice, claimed: HEIGHTS.indexOf(claimed) >= 0 ? claimed : 0, measured: measured, source: source};
+    if (failure) body.error = details.error;
+    if (Array.isArray(details.available)) body.available = details.available.filter(function (h, i, list) { return HEIGHTS.indexOf(h) >= 0 && list.indexOf(h) === i; });
+    if (source === 'play') {
+      body.selected = details.selected || 0;
+      body.startupMs = details.startupMs;
+      body.stalls = details.stalls || 0;
+    }
+    // Let existing readers finish. A late write cannot own a newer request.
+    var entry = cache[card];
+    fetch(url, {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).then(function (response) {
+      if (response.ok && entry && cache[card] === entry) return entry.promise.then(function () {
+        if (cache[card] === entry) delete cache[card];
+      });
+    }).catch(function () {});
   }
   // Native online rows: the voice a row plays under, as the resume identity names it.
   function rowVoice(movie, file, choice) {
@@ -78,20 +117,44 @@
     // A url that matches no entry (a proxy, a switch inside the player) may be any quality.
     return labels.length === 1 || !!current && qualityHeight(current) >= qualityHeight(top);
   }
+  function ready(state, video) {
+    if (window.navigator && window.navigator.onLine === false) return false;
+    if (!video || video.paused || video.seeking || video.ended || !selectedTop(state.work)) return false;
+    if (video.readyState < 3 || !(video.videoHeight > 0)) {
+      if (state.startupMs != null && !state.waiting) state.stalls++;
+      state.waiting = true;
+      return false;
+    }
+    if (state.startupMs == null) state.startupMs = Math.max(0, Math.min(300000, Date.now() - state.start));
+    state.waiting = false;
+    return true;
+  }
+  // An adaptive stream can start quickly on a low rendition. Only the time
+  // spent on the highest rendition can certify a maximum, even on native HLS.
+  function topVariant(work, video) {
+    if (typeof work.homelab_levels === 'function') {
+      try {
+        var levels = work.homelab_levels();
+        return levels && levels.top > 0 && levels.current >= levels.top;
+      } catch (error) { return false; }
+    }
+    var adaptive = /\.(?:m3u8|mpd)|^blob:|mpegurl|dash\+xml/i;
+    return !adaptive.test(work.url) && !adaptive.test(video.currentSrc) && !adaptive.test(video.src) && !adaptive.test(work.type);
+  }
   function tick(state) {
     if (watch !== state) return;
     state.timer = setTimeout(function () { tick(state); }, STEP);
     if (!L.Player.opened() || L.Player.playdata() !== state.work) return stop(state);
     var video = L.PlayerVideo && typeof L.PlayerVideo.video === 'function' ? L.PlayerVideo.video() : null;
-    if (!video || video.paused || !(video.videoHeight > 0) || !selectedTop(state.work)) return;
-    var levels = null;
-    try { levels = typeof state.work.homelab_levels === 'function' ? state.work.homelab_levels() : null; } catch (error) { return; }
-    if (levels && levels.top > 0 && !(levels.current >= levels.top)) return;
+    if (!ready(state, video) || !topVariant(state.work, video)) return;
     state.played += STEP; state.best = Math.max(state.best, pictureHeight(video.videoWidth, video.videoHeight));
-    if (state.played >= PLAYED && state.best > state.sent) {
-      state.sent = state.best;
+    if (state.played >= PLAYED) {
+      stop(state);
       // The key and the verdict use the height the provider page named, as the picker sees it.
-      report(state.work.card, state.online.provider, state.season, state.voice, state.work.homelab_claimed || 0, state.best, 'play');
+      report(state.work.card, state.online.provider, state.season, state.voice, state.work.homelab_claimed || 0, state.best, 'play', {
+        available: state.work.homelab_available || listedQualities({quality: state.work.quality}), selected: state.work.homelab_selected,
+        startupMs: state.startupMs, stalls: Math.min(100, state.stalls)
+      });
     }
   }
   function stop(state) { if (state && watch === state) { clearTimeout(state.timer); watch = null; } }
@@ -100,9 +163,23 @@
     var online = work && work.homelab_online, movie = work && work.card;
     if (!online || !cardOf(movie) || !L.PlayerVideo) return;
     var voice = movie.name ? online.voice : online.text || online.voice;
-    watch = {work: work, online: online, voice: String(voice || ''), season: movie.name ? work.season || 0 : 0, played: 0, best: 0, sent: 0};
+    watch = {work: work, online: online, voice: String(voice || ''), season: movie.name ? work.season || 0 : 0, played: 0, best: 0, start: Date.now(), stalls: 0};
     var state = watch; state.timer = setTimeout(function () { tick(state); }, STEP);
   });
   L.Player.listener.follow('destroy', function () { stop(watch); });
-  window.HomelabQuality = {load: load, fact: fact, doubtful: doubtful, report: report, decorate: decorate, key: key};
+  if (L.PlayerVideo && L.PlayerVideo.listener && typeof L.PlayerVideo.listener.follow === 'function') {
+    L.PlayerVideo.listener.follow('timeupdate', function () {
+      if (watch && L.Player.playdata() === watch.work && typeof L.PlayerVideo.video === 'function') ready(watch, L.PlayerVideo.video());
+    });
+    L.PlayerVideo.listener.follow('error', function (event) {
+      var state = watch;
+      if (!state || !event || !event.fatal || L.Player.playdata() !== state.work) return;
+      stop(state);
+      var video = typeof L.PlayerVideo.video === 'function' && L.PlayerVideo.video();
+      // Code 2 is a network failure. Code 3 can mean a device codec issue.
+      if (video && video.error && video.error.code === 3 && selectedTop(state.work))
+        report(state.work.card, state.online.provider, state.season, state.voice, state.work.homelab_claimed || 0, 0, 'error', {error: 'decode'});
+    });
+  }
+  window.HomelabQuality = {peek: peek, rating: rating, load: load, fact: fact, doubtful: doubtful, report: report, decorate: decorate, key: key};
 })();

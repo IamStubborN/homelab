@@ -5,7 +5,6 @@ using Shared.Attributes;
 using Shared.Services;
 using Shared.Services.Utilities;
 using System;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web;
@@ -60,40 +59,45 @@ public class TracksController : BaseController
                 return ContentTo(showerror ? "media" : "{}");
         }
 
-        string argumentList = string.Empty;
-
-        string memKey = $"tracks:ffprobe:{media}";
-        if (!hybridCache.TryGetValue(memKey, out string outPut))
+        string outPut = null;
+        #region getFolder
+        static string getFolder(string magnethash)
         {
-            #region getFolder
-            static string getFolder(string magnethash)
-            {
-                return $"database/tracks/{magnethash}";
-            }
-            #endregion
+            return $"database/tracks/{magnethash}";
+        }
+        #endregion
 
-            if (media.Contains("/stream/"))
-            {
-                magnethash = Regex.Match(media, "link=([a-z0-9]+)").Groups[1].Value;
-                string index = Regex.Match(media, @"index=([0-9]+)", RegexOptions.IgnoreCase).Groups[1].Value;
+        if (media.Contains("/stream/"))
+        {
+            magnethash = Regex.Match(media, "link=([a-z0-9]+)").Groups[1].Value;
+            string index = Regex.Match(media, @"index=([0-9]+)", RegexOptions.IgnoreCase).Groups[1].Value;
 
-                if (!string.IsNullOrWhiteSpace(magnethash))
-                    magnethash = $"{magnethash}_{index}";
-            }
-            else if (media.Contains("/lite/pidtor/"))
-            {
-                magnethash = Regex.Match(media, "/lite/pidtor/s([a-z0-9]+)").Groups[1].Value;
-                string index = Regex.Match(media, @"tsid=([0-9]+)", RegexOptions.IgnoreCase).Groups[1].Value;
+            if (!string.IsNullOrWhiteSpace(magnethash))
+                magnethash = $"{magnethash}_{index}";
+        }
+        else if (media.Contains("/lite/pidtor/"))
+        {
+            magnethash = Regex.Match(media, "/lite/pidtor/s([a-z0-9]+)").Groups[1].Value;
+            string index = Regex.Match(media, @"tsid=([0-9]+)", RegexOptions.IgnoreCase).Groups[1].Value;
 
-                if (!string.IsNullOrWhiteSpace(magnethash))
-                    magnethash = $"{magnethash}_{index}";
-            }
+            if (!string.IsNullOrWhiteSpace(magnethash))
+                magnethash = $"{magnethash}_{index}";
+        }
 
-            if (string.IsNullOrEmpty(magnethash))
-                magnethash = media;
+        if (string.IsNullOrEmpty(magnethash))
+            magnethash = media;
 
-            // A cache key must never remain a user-controlled filesystem path.
-            magnethash = CrypTo.md5(magnethash);
+        // A cache key must never remain a user-controlled filesystem path.
+        magnethash = CrypTo.md5(magnethash);
+
+        var slot = Probe.Slot(magnethash);
+        if (!await slot.WaitAsync(TimeSpan.FromSeconds(13), HttpContext.RequestAborted))
+            return ContentTo("{}");
+        try
+        {
+            string failureKey = "tracks:failed:" + magnethash;
+            if (hybridCache.TryGetValue(failureKey, out string failed))
+                return ContentTo("{}");
 
             if (System.IO.File.Exists(getFolder(magnethash)))
                 outPut = await BrotliTo.DecompressAsync(getFolder(magnethash));
@@ -104,45 +108,33 @@ public class TracksController : BaseController
                     (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
                     return ContentTo(showerror ? "uri" : "{}");
 
-                var process = new System.Diagnostics.Process();
-                process.StartInfo.UseShellExecute = false;
-                process.StartInfo.RedirectStandardOutput = true;
-                process.StartInfo.StandardOutputEncoding = Encoding.UTF8;
-                process.StartInfo.FileName = CoreInit.Win32NT ? "data/ffprobe.exe" : System.IO.File.Exists("data/ffprobe") ? "data/ffprobe" : "ffprobe";
-
-                process.StartInfo.ArgumentList.Add("-v");
-                process.StartInfo.ArgumentList.Add("quiet");
-                process.StartInfo.ArgumentList.Add("-print_format");
-                process.StartInfo.ArgumentList.Add("json");
-                process.StartInfo.ArgumentList.Add("-show_format");
-                process.StartInfo.ArgumentList.Add("-show_streams");
-                process.StartInfo.ArgumentList.Add(AccsDbInvk.Args(uri.AbsoluteUri, HttpContext));
-
-                argumentList = process.StartInfo.FileName + " " + string.Join(" ", process.StartInfo.ArgumentList);
-
-                process.Start();
-
-                outPut = await process.StandardOutput.ReadToEndAsync();
-                await process.WaitForExitAsync();
-
-                if (outPut == null)
-                    outPut = string.Empty;
+                string exe = CoreInit.Win32NT ? "data/ffprobe.exe" : System.IO.File.Exists("data/ffprobe") ? "data/ffprobe" : "ffprobe";
+                outPut = await Probe.Run(exe, new[] {
+                    "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams",
+                    AccsDbInvk.Args(uri.AbsoluteUri, HttpContext)
+                }, HttpContext.RequestAborted);
+                if (HttpContext.RequestAborted.IsCancellationRequested)
+                    return ContentTo("{}");
 
                 if (Regex.Replace(outPut, "[\n\r\t ]+", "") == "{}")
                     outPut = string.Empty;
 
-                if (!string.IsNullOrWhiteSpace(outPut) && !string.IsNullOrWhiteSpace(magnethash))
+                if (!string.IsNullOrWhiteSpace(outPut))
                 {
                     await BrotliTo.CompressAsync(getFolder(magnethash), outPut);
                 }
                 else
                 {
-                    // заглушка
-                    hybridCache.Set(memKey, outPut, DateTime.Now.AddMinutes(5), inmemory: true);
+                    // Back off briefly after failure, including when a second caller was waiting.
+                    hybridCache.Set(failureKey, "failed", DateTime.Now.AddSeconds(15), inmemory: true);
                 }
             }
         }
+        finally
+        {
+            slot.Release();
+        }
 
-        return ContentTo(string.IsNullOrEmpty(outPut) ? (showerror ? argumentList : "{}") : outPut);
+        return ContentTo(string.IsNullOrEmpty(outPut) ? (showerror ? "probe failed" : "{}") : outPut);
     }
 }

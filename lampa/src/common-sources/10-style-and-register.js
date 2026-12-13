@@ -120,7 +120,8 @@
     '.homelab-common-verdict.is-ok{background:rgba(165,209,95,.12);color:#a5d15f}.homelab-common-verdict.is-warn{background:rgba(223,193,84,.12);color:#dfc154}.homelab-common-verdict.is-bad{background:rgba(225,113,113,.12);color:#e17171}',
     '.homelab-common-detail-subs{font-size:.86em;opacity:.7;margin:-.2em 0 .9em}',
     '.homelab-common-detail-label{font-size:1em;opacity:.8;margin-bottom:.6em}',
-    '.homelab-common-sources{min-height:0;overflow:hidden}',
+    '.homelab-common-reliability{font-size:.87em;line-height:1.4;margin-bottom:.9em;color:#d4dae4}',
+    '.homelab-common-sources{min-height:0;overflow-x:hidden;overflow-y:auto}',
     '.homelab-common-source{display:flex;align-items:center;padding:.85em .8em;border-radius:.5em;background:rgba(255,255,255,.07);margin-bottom:.55em}',
     '.homelab-common-source-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '.homelab-common-source.is-best .homelab-common-source-name{font-weight:700}',
@@ -190,7 +191,7 @@
   L.Listener.follow('full', function (event) {
     if (event.type !== 'complite') return;
     addButton(event.data.movie, event.object.activity.render());
-    prefetch(event.data.movie, event.object);
+    prefetch(event.data.movie, event.object, event.object.activity.render());
   });
   var active = L.Activity.active(); if (active && active.component === 'full' && active.activity) addButton(active.card, active.activity.render());
   window.HomelabSources = {Search: Search, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, resume: resumeSource, recover: recover};

@@ -66,11 +66,11 @@
     function installOnline(work) {
       if (!work.homelab_online_subtitles) return;
       var state = active = {
-        work: work, online: true, abort: new AbortController(), externalAbort: new AbortController(),
+        work: work, online: true, store: playbackStore || profileStore(),
         embeddedProxies: {}, embeddedBroken: {}, autoUntil: Infinity, preferenceKey: onlinePreferenceKey(work)
       };
-      var stored = Lampa.Storage.get(preferenceKey, {});
-      state.preferences = state.preferenceKey && stored && stored[state.preferenceKey] || {};
+      var stored = state.store.get(preferenceKey, {});
+      state.preferences = Object.assign({}, state.preferenceKey && stored && stored[state.preferenceKey]);
       state.assRenderer = '/homelab-media/jassub/';
       state.assItems = onlineItems(state, work);
       if (!state.assItems.length) return onlineFallback(state, null);
@@ -85,9 +85,9 @@
       if (!state.subtitleList) {
         state.subtitleList = [];
         state.hlsSubs = [];
-        Lampa.PlayerPanel.setSubs(state.subtitleList);
       }
       applySubtitles(state, withAss(state, state.subtitleList));
+      Lampa.PlayerPanel.setSubs(state.subtitleList);
     }
 
     // The renderer or the sidecar failed: Lampa shows the files as before, as text.

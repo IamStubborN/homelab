@@ -174,7 +174,7 @@ test('a failed retry can be pressed again, a running one explains why a repeat i
 // ---- State card
 const card = h => {
   const node = cls => h.elements.find(e => e.classes.has('homelab-playback-card' + cls));
-  return {root: node(''), title: node('__title'), detail: node('__detail'), hint: node('__hint'), retry: node('__retry'), source: node('__source'), bar: node('__bar'), fill: node('__fill')};
+  return {root: node(''), title: node('__title'), detail: node('__detail'), hint: node('__hint'), retry: node('__retry'), source: node('__source'), voice: node('__voice'), exit: node('__exit'), bar: node('__bar'), fill: node('__fill')};
 };
 const focusLog = h => { const log = [], original = h.L.Controller.collectionFocus; h.L.Controller.collectionFocus = (node, html) => { log.push(node); original(node, html); }; return log; };
 const controllerName = h => h.L.Controller.enabled().name;
@@ -193,20 +193,20 @@ test('a short buffering blip never shows the card, a longer one counts seconds a
   video.data(); assert.ok(!shown(c.root), 'resumed playback hides at once');
 });
 
-test('preparation shows a live timer and after twenty seconds suggests another source without a stall', t => {
+test('preparation shows a live timer and after fifteen seconds suggests another source without a stall', t => {
   const h = harness(t), calls = [];
   h.window.HomelabSources = {recover: (...args) => { calls.push(args); return true; }};
   realistic(h); h.run('plugins/playback-status.js'); const log = focusLog(h);
   h.start({card: {id: 7}, homelab_torrent_hash: hash});
   const c = card(h), panelButtons = buttons(h);
-  h.tick(2400); assert.ok(!shown(c.root), "Lampa's loader covers a fast start");
+  h.tick(4900); assert.ok(!shown(c.root), "Lampa's loader covers a fast start");
   assert.ok(!h.L.Player.render().hasClass('homelab-card-wait'), "Lampa's loader is the wait mark until the card shows");
-  h.tick(100); assert.ok(shown(c.root)); assert.equal(c.title.text(), 'Подготовка видео… 2 с');
+  h.tick(100); assert.ok(shown(c.root)); assert.equal(c.title.text(), 'Подготовка видео… 5 с');
   assert.ok(h.L.Player.render().hasClass('homelab-card-wait'), 'one spinner: the card hides Lampa\'s loader');
-  h.tick(5500); assert.equal(c.title.text(), 'Подготовка видео… 8 с');
+  h.tick(3000); assert.equal(c.title.text(), 'Подготовка видео… 8 с');
   assert.equal(c.detail.text(), 'Подключаемся к раздаче'); assert.ok(!shown(c.hint) && !shown(c.source));
   assert.equal(controllerName(h), 'player', 'nothing to focus yet');
-  h.tick(12000);
+  h.tick(7000);
   assert.match(c.hint.text(), /другой источник/); assert.ok(shown(c.source) && !shown(c.retry));
   assert.ok(shown(panelButtons.source) && !shown(panelButtons.retry), 'the panel offers the same action');
   assert.equal(controllerName(h), 'homelab_playback_card'); assert.equal(log.at(-1), c.source);
@@ -256,6 +256,10 @@ test('the card never takes the remote from a menu and left/right move between it
   h.L.Controller.toggle('homelab_playback_card'); assert.equal(log.at(-1), c.retry);
   c.retry.addClass('focus'); h.L.Controller.controllers.homelab_playback_card.right(); assert.equal(log.at(-1), c.source);
   c.retry.removeClass('focus'); c.source.addClass('focus'); h.L.Controller.controllers.homelab_playback_card.right();
+  assert.equal(log.at(-1), c.voice);
+  c.source.removeClass('focus'); c.voice.addClass('focus'); h.L.Controller.controllers.homelab_playback_card.right();
+  assert.equal(log.at(-1), c.exit);
+  c.voice.removeClass('focus'); c.exit.addClass('focus'); h.L.Controller.controllers.homelab_playback_card.right();
   assert.equal(controllerName(h), 'player_panel', 'the last action hands off to the panel');
   h.L.Controller.toggle('homelab_playback_card'); c.source.removeClass('focus'); c.retry.addClass('focus');
   h.L.Controller.controllers.homelab_playback_card.left(); assert.equal(controllerName(h), 'player_panel', 'so does the first');
@@ -287,7 +291,7 @@ test('torrent statistics come from Lampa TorrServer cache only while the card is
   h.L.Torserver.url = () => 'https://lampa.test/torrserver';
   h.L.Torserver.cache = (value, ok, fail) => asked.push({value, ok, fail});
   const video = realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
-  h.tick(2400); assert.equal(asked.length, 0, 'nothing is polled behind a hidden card');
+  h.tick(4900); assert.equal(asked.length, 0, 'nothing is polled behind a hidden card');
   h.tick(100); assert.equal(asked.length, 1); assert.equal(asked[0].value, hash);
   asked[0].ok({Torrent: {active_peers: 12, download_speed: 3.4 * 1048576}, Readers: [{Reader: 100, End: 110}],
     Pieces: {100: {Completed: true}, 101: {Completed: true}, 102: {Completed: true}, 103: {Completed: true}, 105: {Completed: true}}});
@@ -378,7 +382,7 @@ test('resuming a hung seek without an in-player URL waits for an explicit Retry'
   video.buffered = {length: 1, start: () => 0, end: () => 1250};
   // After a long pause WebKit is left seeking with the target buffered; Play changes nothing.
   video.paused = true; video.seeking = true; video.currentTime = 1159; video.fire('seeking');
-  h.tick(10000); assert.equal(calls.length, 0, 'never while paused');
+  h.tick(30000); assert.equal(calls.length, 0, 'never while paused');
   video.paused = false; video.fire('play'); h.tick(3000);
   assert.equal(calls.length, 0);
   card(h).retry.trigger('hover:enter');
@@ -408,7 +412,7 @@ test('the first Retry of an online stream reloads it in the player at the same p
   video.play(); video.data(); video.advance(2);
   video.buffered = {length: 1, start: () => 0, end: () => 1250};
   video.seeking = true; video.currentTime = 1159; video.fire('seeking');
-  h.tick(9000); assert.equal(loads.length, 0, 'a slow seek is given ten seconds');
+  h.tick(29000); assert.equal(loads.length, 0, 'a slow seek is given thirty seconds');
   h.tick(1000);
   assert.deepEqual(loads, [['destroy', true], ['url', 'https://lampa.example/lite/one/video.m3u8', true]]);
   assert.equal(calls.length, 0, 'no lookup on the first Retry');
@@ -561,7 +565,7 @@ test('after a fallback to the reserve, Retry does not reload the primary that fa
   video.src = 'https://media.example/reserve.m3u8';
   video.play(); video.data(); video.advance(2);
   video.buffered = {length: 1, start: () => 0, end: () => 300};
-  video.seeking = true; video.currentTime = 100; video.fire('seeking'); h.tick(10000);
+  video.seeking = true; video.currentTime = 100; video.fire('seeking'); h.tick(30000);
   assert.equal(loads.length, 0); assert.equal(calls.length, 0);
   card(h).retry.trigger('hover:enter');
   assert.equal(calls.length, 1, 'looked up again on request');
@@ -621,7 +625,7 @@ test('a torrent read-ahead fills the bar but does not hold back the stall: TorrS
   realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
   const answer = done => { const pieces = {}; for (let i = 0; i < done; i++) pieces[100 + i] = {Completed: true};
     asked.at(-1)({Torrent: {active_peers: 50, download_speed: 20 * 1048576}, Readers: [{Reader: 100, End: 200}], Pieces: pieces}); };
-  h.tick(2500); answer(1);
+  h.tick(5000); answer(1);
   for (let i = 2; i <= 12; i++) { h.tick(2000); answer(i * 2); }
   assert.ok(!card(h).bar.hasClass('hide')); assert.equal(card(h).fill.attrs['style:width'], '24%');
   for (let i = 0; i < 4; i++) { h.tick(2000); answer(30 + i * 5); }
@@ -655,7 +659,7 @@ for (const mode of ['proxy', 'unsupported TV', 'reload throws']) test('a hung se
   h.start({card: {id: 7}, homelab_online: {provider: 'one'}, url: mode === 'proxy' ? '/proxy/one' : '/lite/one.m3u8'});
   video.play(); video.data(); video.advance(2);
   video.buffered = {length: 1, start: () => 0, end: () => 300};
-  video.seek(100); h.tick(10000);
+  video.seek(100); h.tick(30000);
   assert.equal(calls.length, 0);
   assert.equal(loads.length, mode === 'reload throws' ? 1 : 0);
   assert.doesNotMatch(card(h).detail.text(), /30 с/);
@@ -670,13 +674,13 @@ for (const failure of ['video', 'audio']) test('final ' + failure + ' failure st
   h.L.Torserver.url = () => 'https://lampa.test/torrserver';
   h.L.Torserver.cache = (value, ok) => asked.push(ok);
   const video = realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
-  h.tick(2500); assert.equal(asked.length, 1);
+  h.tick(5000); assert.equal(asked.length, 1);
   if (failure === 'video') h.videoEvent('error', {fatal: true}); else h.phase('failed');
   asked[0]({Torrent: {active_peers: 10}}); video.fire('waiting');
   h.tick(35000);
   assert.equal(asked.length, 1);
   assert.equal(card(h).title.text(), 'Не удалось воспроизвести');
-  card(h).retry.trigger('hover:enter'); h.tick(2500);
+  card(h).retry.trigger('hover:enter'); h.tick(5000);
   assert.equal(asked.length, 2);
   assert.doesNotMatch(card(h).detail.text(), /пиров/);
 });
@@ -686,7 +690,7 @@ test('late canplay cannot restart polling after failure, actual playback clears 
   h.L.Torserver.url = () => 'https://lampa.test/torrserver';
   h.L.Torserver.cache = (value, ok) => asked.push(ok);
   const video = realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
-  h.tick(2500); h.phase('failed');
+  h.tick(5000); h.phase('failed');
   video.fire('canplay'); video.fire('waiting'); h.tick(11000);
   assert.equal(asked.length, 1);
   assert.equal(card(h).title.text(), 'Не удалось воспроизвести');
@@ -704,9 +708,149 @@ test('late sync is bound once and a profile round trip clears the active card', 
   h.sync.subscribe = fn => { subscriptions++; return subscribe(fn); };
   h.window.HomelabSync = h.sync;
   h.start({homelab_torrent_hash: hash}); h.destroy();
-  h.start({homelab_torrent_hash: hash}); h.tick(2500);
+  h.start({homelab_torrent_hash: hash}); h.tick(5000);
   assert.ok(shown(card(h).root));
   h.profile('b'); h.profile('a');
   assert.ok(!shown(card(h).root));
   assert.equal(subscriptions, 1);
+});
+
+for (const action of ['voice', 'exit', 'resume']) test('proxy seek explains the delay, then allows ' + action, t => {
+  const h = harness(t), calls = [], video = realistic(h);
+  h.window.HomelabSources = {recover: (...args) => { calls.push(args); return true; }};
+  let exits = 0; h.L.Player.close = () => { exits++; h.destroy(); };
+  h.run('plugins/playback-status.js');
+  const work = {card: {id: 7, name: 'Series'}, season: 0, episode: 3, url: '/proxy/test', homelab_online: {provider: 'one', voice: 'A'}};
+  h.start(work); video.play(); video.data(); video.advance(2);
+  video.buffered = {length: 1, start: () => 0, end: () => 300};
+  video.currentTime = 77; video.seeking = true; video.fire('seeking');
+  const c = card(h);
+  h.tick(4999); assert.ok(!shown(c.root)); h.tick(1); assert.ok(shown(c.root));
+  h.tick(10000); assert.match(c.hint.text(), /перемотк/i); assert.ok(!shown(c.retry));
+  h.tick(15000); assert.equal(calls.length, 0); assert.equal(exits, 0);
+  assert.ok([c.retry, c.source, c.voice, c.exit].every(shown));
+  if (action === 'resume') {
+    video.seeking = false; video.advance(1);
+    assert.ok(!shown(c.root)); assert.equal(controllerName(h), 'player'); return;
+  }
+  c[action].trigger('hover:enter');
+  if (action === 'exit') return assert.equal(exits, 1);
+  assert.equal(calls[0][0], work); assert.equal(calls[0][1].position, 77);
+  assert.equal(calls[0][1].otherVoice, true); assert.equal(calls[0][2], false);
+});
+
+test('GST owns the switch until final failure, then offers its native track picker even without Common', t => {
+  const h = harness(t), video = realistic(h), work = {homelab_torrent_hash: hash};
+  let switching = true, chosen = null;
+  Object.assign(h.L.HomelabGstAudio, {
+    canChooseAudio: value => value === work,
+    switching: value => value === work && switching,
+    chooseAudio(value) { chosen = value; return true; }
+  });
+  h.run('plugins/playback-status.js'); h.start(work); video.play(); video.data();
+  h.phase('preparing'); video.fire('waiting'); h.tick(30000);
+  assert.ok(!shown(card(h).retry)); assert.ok(!shown(card(h).voice));
+  switching = false; h.phase('failed');
+  assert.ok(shown(card(h).retry)); assert.ok(shown(card(h).voice));
+  card(h).voice.trigger('hover:enter');
+  assert.equal(chosen, work); assert.equal(h.retryCount(), 0);
+});
+
+test('a late seeked does not erase the failure card without actual playback', t => {
+  const h = harness(t), video = realistic(h);
+  h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
+  video.play(); video.data(); video.seek(90); video.fire('error');
+  video.readyState = 4; video.seeking = false; video.fire('seeked');
+  assert.ok(shown(card(h).root) && shown(card(h).retry));
+});
+
+test('a blob-backed HLS reserve never returns to the failed primary after a hung seek', t => {
+  const h = harness(t), loads = [], calls = [], V = h.L.PlayerVideo;
+  h.window.HomelabSources = {recover: (...args) => { calls.push(args); return true; }};
+  V.destroy = savemeta => h.videoEvent('destroy', {savemeta});
+  V.url = url => {
+    loads.push(url);
+    h.replaceVideo();
+    realistic(h).currentSrc = 'blob:https://lampa.example/media';
+  };
+  V.listener.follow('error', event => {
+    const work = h.work();
+    if (event.fatal && work.url_reserve) {
+      V.destroy(true); V.url(work.url_reserve, true); delete work.url_reserve;
+    }
+  });
+  realistic(h); h.run('plugins/playback-status.js');
+  const work = {card: {id: 7}, homelab_online: {provider: 'one'}, url: '/lite/broken.m3u8', url_reserve: '/lite/good.m3u8'};
+  h.start(work); h.videoEvent('error', {fatal: true}); h.tick(0);
+  const video = h.video();
+  video.play(); video.data(); video.advance(2);
+  video.buffered = {length: 1, start: () => 0, end: () => 300};
+  video.seek(100); h.tick(30000);
+  assert.deepEqual(loads, ['/lite/good.m3u8']); assert.equal(calls.length, 0);
+  card(h).retry.trigger('hover:enter');
+  assert.deepEqual(loads, ['/lite/good.m3u8']); assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].position, 100); assert.equal(calls[0][2], true);
+});
+
+for (const proxy of [false, true]) test('canplay does not end a pending ' + (proxy ? 'proxy' : 'direct') + ' seek until seeked or progress', t => {
+  const h = harness(t), video = realistic(h), loads = [], calls = [];
+  h.window.HomelabSources = {recover: (...args) => { calls.push(args); return true; }};
+  h.L.PlayerVideo.destroy = savemeta => h.videoEvent('destroy', {savemeta});
+  h.L.PlayerVideo.url = url => { loads.push(url); h.replaceVideo(); realistic(h); };
+  h.run('plugins/playback-status.js');
+  const url = proxy ? '/proxy/video.m3u8' : '/lite/video.m3u8';
+  h.start({card: {id: 7}, homelab_online: {provider: 'one'}, url});
+  video.play(); video.data(); video.advance(2);
+  video.currentTime = 83; video.seeking = true; video.readyState = 1; video.fire('seeking');
+  h.tick(1000);
+  video.buffered = {length: 1, start: () => 0, end: () => 180};
+  video.readyState = 4; video.fire('canplay');
+  h.tick(4000); assert.ok(shown(card(h).root));
+  h.tick(25000); assert.equal(calls.length, 0);
+  if (proxy) {
+    assert.deepEqual(loads, []); assert.ok(shown(card(h).retry));
+    video.seeking = false; video.fire('seeked'); assert.ok(!shown(card(h).root));
+  } else {
+    assert.deepEqual(loads, [url]);
+    h.video().fire('loadedmetadata'); assert.equal(h.video().currentTime, 83);
+  }
+});
+
+test('paused GST audio switch and rollback show their own status until the switch completes', t => {
+  const h = harness(t), video = realistic(h);
+  let switching = false, returning = false;
+  Object.assign(h.L.HomelabGstAudio, {switching: () => switching, returning: () => returning});
+  h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
+  video.play(); video.data(); video.advance(2); video.pause();
+  switching = true; h.phase('preparing'); h.tick(1000);
+  assert.ok(shown(card(h).root)); assert.match(card(h).title.text(), /Переключаем озвучку/);
+  returning = true; h.phase('recovering'); h.phase('preparing'); h.tick(30000);
+  assert.match(card(h).title.text(), /Возвращаем прежнюю озвучку/);
+  assert.ok(!shown(card(h).retry)); assert.equal(controllerName(h), 'player');
+  switching = false; h.phase('switched');
+  assert.ok(!shown(card(h).root)); assert.ok(video.paused);
+});
+
+for (const common of [false, true]) test('direct torrent uses native audio tracks in place, Common=' + common, t => {
+  const h = harness(t), calls = [];
+  if (common) h.window.HomelabSources = {recover: () => { calls.push('lookup'); return true; }};
+  Object.assign(h.L.HomelabGstAudio, {canRetry: () => false, canChooseAudio: () => false, chooseAudio: () => false});
+  const native = h.L.PlayerPanel.render().find('.player-panel__tracks');
+  native.on('hover:enter', () => calls.push('native'));
+  h.run('plugins/playback-status.js'); h.start({card: {id: 42}, torrent_hash: hash, url: '/stream/file'});
+  h.videoEvent('tracks', {tracks: [{}, {}]}); h.videoEvent('error', {fatal: true});
+  assert.ok(shown(card(h).voice)); card(h).voice.trigger('hover:enter');
+  assert.deepEqual(calls, ['native']); assert.equal(h.notices.length, 0);
+});
+
+for (const mode of ['hidden', 'single', 'GST']) test('voice button needs an available alternative for ' + mode, t => {
+  const h = harness(t);
+  Object.assign(h.L.HomelabGstAudio, {canRetry: () => mode === 'GST', canChooseAudio: () => false, chooseAudio: () => false});
+  const native = h.L.PlayerPanel.render().find('.player-panel__tracks');
+  if (mode === 'hidden') native.addClass('hide');
+  h.run('plugins/playback-status.js'); h.start({torrent_hash: hash, url: '/stream/file'});
+  if (mode === 'single') h.videoEvent('tracks', {tracks: [{}]});
+  h.videoEvent('error', {fatal: true});
+  assert.ok(!shown(card(h).voice));
+  assert.ok(!shown(h.elements.find(e => e.classes.has('homelab-playback-voice'))));
 });

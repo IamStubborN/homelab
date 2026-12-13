@@ -146,6 +146,7 @@ for (const selected of [1080, 2160]) {
     const quality = {'2160p': '/uhd', '1080p': '/hd'};
     const work = {...c.toPlayElement({...file(), qualitys: quality}), quality};
     c.setDefaultQuality(work);
+    assert.deepEqual([...work.homelab_available], [2160, 1080]);
     assert.equal(work.homelab_claimed, 2160);
     Object.assign(h.video(), {videoWidth: 1920, videoHeight: 1080, paused: false});
     h.start(work);

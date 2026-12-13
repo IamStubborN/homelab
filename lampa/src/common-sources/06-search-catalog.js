@@ -35,6 +35,7 @@
         matching.forEach(function (file) {
           if (BLOCKED.test(file.voice_name || '') || BLOCKED.test(file.translate || '')) return;
           var row = {kind: 'online', provider: source.key, providerName: source.name, seasonIndex: state.seasonIndex, qualities: listedQualities(file), subtitles: onlineSubtitles(file)}, identityVoice;
+          row.available = row.qualities.slice();
           row.claimed = row.qualities[0] || 0;
           // Quality log key, the same one native rows and playback use (HomelabSync resume identity).
           row.factVoice = movie.name ? String(voice || file.voice_name || '') : String(file.translate || file.text || '').trim().slice(0, 200);
@@ -60,8 +61,7 @@
           row.voice = labels[label] > 1 ? label + ' · вариант ' + labels[label] : label;
           row.identityVoice = identityVoice;
           row.canon = identityVoice === UNNAMED ? {key: '', label: UNNAMED, subs: false} : canonVoice(identityVoice);
-          add(row);
-          if (self.rows[self.rows.length - 1] === row) probeable(row, file.url);
+          if (add(row)) probeable(row, file.method === 'play' ? topStream(file, row.claimed) : file.url);
         });
         if (!matching.length && !voices.length) fallback(source, 'Уточнить серию в источнике');
         voices.forEach(function (choice) { if (!choice.active && choice.url && choice.text && !voiceSeen(source, state.seasonIndex, choice.text)) enqueue(source, choice.url, {seasonIndex: state.seasonIndex, voice: choice.text}, 1); });
@@ -87,12 +87,14 @@
     function pump() {
       if (!live()) return;
       while (running < CATALOG_PARALLEL && (queue.length || voiceQueue.length)) {
+        if (preparing && preparedPages >= 2) break;
         if (Date.now() >= deadline) { queue.splice(0).concat(voiceQueue.splice(0)).forEach(function (job) { pendingBy[job.source.key]--; fallback(job.source, 'Другие варианты в источнике'); }); break; }
         // At most two pages per provider at once, so one slow provider cannot hold every slot.
         var list = queue, index = firstFree(queue);
         if (index < 0) { list = voiceQueue; index = firstFree(voiceQueue); }
         if (index < 0) break;
         (function (job) {
+          if (preparing) preparedPages++;
           var key = job.source.key; running++; runningBy[key] = (runningBy[key] || 0) + 1;
           always(request(job.url, false, 0, key).then(function (text) { catalog(job, text); }).catch(function () { if (live()) fallback(job.source); }), function () { running--; runningBy[key]--; pendingBy[key]--; pump(); settle(); });
         })(list.splice(index, 1)[0]);
@@ -110,6 +112,7 @@
     }
     function poll(memkey, seen) {
       // The live window starts with polling itself, as in native Lampac, not when the picker opened.
+      if (preparing && pollUntil) { pendingPoll = function () { poll(memkey, seen); }; return; }
       if (!pollUntil) pollUntil = Date.now() + 15000;
       request(server('/lifeevents').href + '&memkey=' + encodeURIComponent(memkey) + '&seen=' + seen, true, 4000).then(function (text) {
         var json = JSON.parse(text); sources(json.online);
@@ -129,7 +132,7 @@
       parserOwner = self; parserPending = true; self.torrentPending = true;
       function done(result, failed) {
         if (!live() || parserOwner !== self || !parserPending) return;
-        parserPending = false; self.torrentPending = false; clearTimeout(parserTimer);
+        parserPending = false; clearTimeout(parserTimer);
         if (failed) self.errors.push('Торрент-поиск недоступен');
         (result && Array.isArray(result.Results) ? result.Results : []).forEach(function (release) {
           var magnet = release.MagnetUri || release.Link;
@@ -138,8 +141,10 @@
           var row = {key: 'torrent:' + (release.hash || magnet), kind: 'torrent', voice: described.title, providerName: release.Tracker || 'Торрент', qualities: listedQualities(release), release: release, described: described,
             canon: described.voices.length ? canonVoice(described.voices[0]) : {key: '', label: described.title, subs: false}};
           if (!described.voices.length && releaseVoiceCache[magnetKey(magnet)]) applyReleaseVoices(row, releaseVoiceCache[magnetKey(magnet)]);
+          if (voiceBusy && voiceBusy === magnetKey(magnet) && !described.voices.length) row.voiceProbe = 'pending';
           add(row);
-        }); notify();
+        });
+        self.torrentPending = false; notify();
       }
       parserTimer = setTimeout(function () { if (live() && parserOwner === self && parserPending) { L.Parser.clear(); done(null, true); } }, 45000);
       var name = movie.title || movie.name || '', original = movie.original_title || movie.original_name || name;
@@ -160,21 +165,35 @@
     var voiceBusy = false, voiceEnabled = true;
     this.resumeVoices = function () { voiceEnabled = true; };
     this.voices = function (row) {
-      if (!voiceEnabled || scope !== sync.scope() || self.rows.indexOf(row) < 0 || voiceBusy || !canReadVoices(row)) return false;
-      var release = row.release, link = release.MagnetUri, key = magnetKey(link);
-      if (releaseVoiceCache[key]) { applyReleaseVoices(row, releaseVoiceCache[key]); changed(self); return true; }
+      var key = row && row.release && magnetKey(row.release.MagnetUri);
+      if (!key || !voiceEnabled || scope !== sync.scope() || voiceBusy) return false;
+      function matches(entry) { return entry.release && magnetKey(entry.release.MagnetUri) === key; }
+      row = self.rows.find(matches);
+      if (!row || !canReadVoices(row)) return false;
+      var release = row.release, link = release.MagnetUri;
+      // JacRed may replace the displayed rows between the command and its answer.
+      function updateRows(state, value) {
+        var rows = self.rows.concat(staging || []);
+        if (rows.indexOf(row) < 0) rows.push(row);
+        rows.forEach(function (entry) {
+          if (!matches(entry) || entry.described.voices.length) return;
+          if (value) applyReleaseVoices(entry, value);
+          else entry.voiceProbe = state;
+        });
+      }
+      if (releaseVoiceCache[key]) { updateRows('done', releaseVoiceCache[key]); changed(self); return true; }
       var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, 90000), url = new URL('/homelab-media/voices', window.location.href);
       url.searchParams.set('link', link); url.searchParams.set('title', String(release.Title).slice(0, 150));
-      voiceBusy = true; row.voiceProbe = 'pending'; requests.push(abort); changed(self);
+      voiceBusy = key; updateRows('pending'); requests.push(abort); changed(self);
       function strings(list) { return Array.isArray(list) ? list.filter(function (item) { return typeof item === 'string' && item.trim(); }).slice(0, 12) : []; }
       function finish(data) {
         voiceBusy = false; clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
-        if (!voiceEnabled || scope !== sync.scope()) { row.voiceProbe = ''; return; }
+        if (!voiceEnabled || scope !== sync.scope()) { updateRows(''); return; }
         if (data && Array.isArray(data.voices) && Array.isArray(data.languages)) {
           var value = {voices: strings(data.voices), languages: strings(data.languages)};
           releaseVoiceCache[key] = value;
-          applyReleaseVoices(row, value);
-        } else row.voiceProbe = 'failed';
+          updateRows('done', value);
+        } else updateRows('failed');
         changed(self);
       }
       // Old TV fetch implementations ignore abort, so settle synchronously and ignore late answers.
@@ -185,15 +204,31 @@
       }).catch(function () { return null; }).then(function (data) { if (!abort.signal.aborted) finish(data); });
       return true;
     };
+    this.activate = function () {
+      if (!preparing || !live()) return;
+      preparing = false; deadline = Date.now() + 60000;
+      torrents();
+      if (pendingPoll) { pollUntil = 0; pendingPoll(); pendingPoll = null; }
+      pump();
+    };
     this.start = function () {
       started = true;
-      var kept = !options.fresh && searchCache.values[cacheKey];
-      if (kept && Date.now() - kept.at < SEARCH_TTL) {
-        self.cachedAt = kept.at; self.rows = kept.rows.slice(); self.errors = kept.errors.slice();
-        self.rows.forEach(function (row) { seenRows[row.key] = true; });
-        discoveryDone = true; self.onlinePending = false; self.torrentPending = false; changed(self); return;
+      loadFacts();
+      var kept = !options.fresh && cachedSearch(cacheKey);
+      if (kept) {
+        self.cachedAt = kept.at; self.rows = kept.rows.slice();
+        if (Date.now() - kept.at < (kept.retrySoon ? RETRY : SEARCH_FRESH)) {
+          probeUrls = kept.urls;
+          self.rows.forEach(function (row) {
+            var target = probeUrls[row.key];
+            if (row.unavailable && target && !probeCached(target.key)) row.unavailable = false;
+          });
+          discoveryDone = true; self.onlinePending = false; self.torrentPending = false; changed(self); return;
+        }
+        // Keep the entire old list stable until both lanes settle, including its focused source.
+        staging = []; previousUrls = kept.urls;
       }
-      torrents();
+      if (!preparing) torrents();
       // External ids are remembered per card; with one id already known the wait is short.
       var idKey = (movie.name ? 'tv:' : 'movie:') + movie.id, ids = Promise.resolve();
       function applyIds(data) { ['imdb_id', 'kinopoisk_id', 'tmdb_id'].forEach(function (key) { if (!movie[key] && (typeof data[key] === 'string' || Number.isInteger(data[key]))) movie[key] = data[key]; }); }

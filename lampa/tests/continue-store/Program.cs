@@ -21,7 +21,7 @@ try
         Console.WriteLine("PASS " + name);
     }
     SaveResult Save(ResumeItem change) => ResumeStore.Save(scope, change);
-    ResumeItem Current() => ResumeStore.Read(scope).Single();
+    ResumeItem Current() => ResumeStore.Read(scope).Single(item => item.card == "movie_42");
 
     Check(Save(Change(null, 10)) == null, "v2 requires predecessor");
     SaveResult Legacy(ResumeItem change) => ResumeStore.Save("legacy", change, true);
@@ -45,6 +45,36 @@ try
     Check(Save(Remove(second.revision)).stale && !Current().deleted, "old delete replay");
     var results = Enumerable.Range(11, 10).AsParallel().Select(position => Save(Change(rewind.revision, position))).ToArray();
     Check(results.Count(result => !result.stale) == 1, "concurrent writers");
+    var series = Change("0", 115);
+    series.card = "tv_2"; series.season = 1; series.episode = 2;
+    var version = Save(series);
+    var query = new HomeQuery {
+        native = new[] {new HomeProgress {card = "movie_3", position = 12, duration = 100, observed = now}},
+        schedules = new() { ["tv_2"] = new HomeSchedule {
+            seasons = new() { [1] = 2, [2] = 1 },
+            aired = new HomeEpisode {season = 2, episode = 1, date = "2099-01-01"}
+        }}
+    };
+    var home = HomeStore.Read(scope, query);
+    Check(home.fresh.Single().next.season == 2 && home.watching.Length == 2 &&
+          home.items.Single(i => i.card == series.card).revision == version.revision, "two rows share original versions");
+    query.schedules["tv_2"].aired.season = 1;
+    Check(HomeStore.Read(scope, query).fresh.Length == 0 && ResumeStore.Read(scope).Length == 2, "announced episode hidden, native never saved");
+    Check(HomeStore.Read("other", new HomeQuery()).items.Length == 0, "rows isolated by profile");
+    var native = new HomeQuery {native = Enumerable.Range(1, 300).Select(id =>
+        new HomeProgress {card = "movie_" + id, position = 90, duration = 100, observed = now + id}).ToArray()};
+    var empty = HomeStore.Read("other", native);
+    Check(empty.fresh.Length == 0 && empty.watching.Length == 0, "300 finished movies filtered on server");
+    foreach (var progress in native.native) progress.position = 10;
+    var active = HomeStore.Read("other", native);
+    Check(active.watching.Length == 20 && active.watching.First().card == "movie_300", "20 newest cards");
+    native.native = new[] {new HomeProgress {card = "tv_9", position = 95, duration = 100, observed = now, season = 0, episode = 2}};
+    native.schedules = new() { ["tv_9"] = new HomeSchedule {seasons = new() { [0] = 2, [1] = 5 }} };
+    Check(HomeStore.Read("other", native).watching.Length == 0, "specials stay separate");
+    native.native[0].season = 3;
+    Check(HomeStore.Read("other", native).watching.Single().next.episode == 3, "provider season missing in TMDB");
+    Check(Save(new ResumeItem {card = series.card, deleted = true, baseRevision = version.revision}).ok &&
+          HomeStore.Read(scope, query).watching.Length == 2, "projection leaves dismissal predecessor intact");
     var file = Directory.GetFiles("database", "*.json", SearchOption.AllDirectories).Single(path => File.ReadAllText(path).Contains(Current().revision));
     File.WriteAllText(file, JsonSerializer.Serialize(new[] { Change(null, 40) }));
     var legacy = Current();

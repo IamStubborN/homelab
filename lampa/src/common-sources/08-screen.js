@@ -18,7 +18,7 @@
     var detail = $('<div class="homelab-common-detail hide"></div>'), picking = null, PICK = 'homelab_common_pick';
     var search, last = null, kind = recovery ? 'online' : 'all', q = recovery ? 0 : pref.quality, subsOnly = !recovery && pref.subs, tiles = {}, models = {}, shown = 20, visibleItems = [], order = [], locked = false, restoringFocus = false, more = null, torrentsOpen = null, toggled = false, rerank = null, fresh = 0, freshKeys = {}, sequence = '', sequenceKeys = [], reorderAt = 0, dead = false, started = false, refresh, uiIntent = 0, currentScope = sync.scope();
     // Grouped by voice, recovery too: its providers mostly carry the same voice, so one card leads to all of them.
-    // untouched: until the first key press, focus follows the top (recommended) card so one OK plays it.
+    // Focus follows the recommendation until the first user action.
     var grouped = true, untouched = true, placeholder = null, placeholderState = '';
     // A single backdrop behind the title, playback action and scrolling voice list.
     var title = $('<div class="homelab-common-heading"></div>').text(movie.title || movie.name || 'Общий');
@@ -48,7 +48,7 @@
     var summary = button('', 'homelab-common-summary', function () { openSettings(); }), summaryText = $('<span class="homelab-common-summary-text"></span>');
     summary.append($('<span class="homelab-common-summary-icon"></span>')).append(summaryText).append($('<span class="homelab-common-summary-go"></span>').text('›'));
     filters.append(summary); root.append(art).append(filters).append(strip).append(head);
-    // The hero: the top recommendation, played by one OK; the list continues under it.
+    // The hero: the top recommendation; the list continues under it.
     var heroBox = $('<div class="homelab-common-herobox hide"></div>'); root.append(heroBox);
     // A finger scroll started between rows fixes the order like a touch on a row.
     scroll.render().on('touchmove', function () { locked = true; });
@@ -82,7 +82,14 @@
         html.append($('<div class="selectbox-item__subtitle"></div>').text(item.subtitle || ''));
         item.html = html; return item;
       });
-      L.Select.show({title: titleText, items: values, onSelect: function (value) { L.Select.close(); onSelect(value); if (active()) self.start(); }, onBack: function () { if (active()) self.start(); }});
+      // Native Select hides itself before onSelect. Restore the list first:
+      // a later toggle to content would close Torrent.start's loading modal.
+      var intent = uiIntent;
+      function restore() {
+        if (!active() || intent !== uiIntent || sync.scope() !== currentScope) return false;
+        L.Controller.toggle('content'); return true;
+      }
+      L.Select.show({title: titleText, items: values, onSelect: function (value) { if (restore()) onSelect(value); }, onBack: restore});
     }
     function resetList() {
       Object.keys(tiles).forEach(function (key) { tiles[key].remove(); }); tiles = {}; models = {};
@@ -468,11 +475,17 @@
       if (item.mine) model.cls += ' is-mine';
       return finishModel(model, item, hero);
     }
+    function choiceLabel(item) {
+      if (!grouped || item.source || item.best.native) return '';
+      if (!item.best.release) return 'Выбрать источник';
+      return item.rows.length > 1 || item.best.described.voices.length ? 'Выбрать раздачу' : '';
+    }
     function finishModel(model, item, hero) {
+      model.choice = choiceLabel(item);
       if (hero) {
         model.cls += ' is-hero';
         var point = resumePoint(item), at = point && point.position, duration = point && point.duration;
-        model.action = item.best.release ? 'Открыть раздачу' : at > 0 ? 'Продолжить' : 'Смотреть';
+        model.action = model.choice || (item.best.release ? 'Открыть раздачу' : at > 0 ? 'Продолжить' : 'Смотреть');
         if (at > 0) {
           model.time = L.Utils.secondsToTime(at).replace(/^00:/, '');
           if (duration > at) {
@@ -490,6 +503,8 @@
       // Swap only the modifier classes so Lampa's own focus class survives.
       tile.removeClass(tile.data('cls') || '').addClass(model.cls).data('cls', model.cls);
       tile.find('.homelab-common-action').text(model.action || '');
+      tile.find('.homelab-common-action-icon').html(model.choice ? '<svg viewBox="0 0 24 24"><path stroke="currentColor" stroke-width="2" d="M2 5h3m3 0h14M2 12h3m3 0h14M2 19h3m3 0h14"/></svg>' : PLAY);
+      tile.attr('aria-label', [model.voice, model.action || model.choice].filter(Boolean).join(' · '));
       tile.find('.homelab-common-time').text(model.time || '').toggleClass('hide', !model.time);
       tile.find('.homelab-common-progress').toggleClass('hide', !model.progress).find('.homelab-common-progress-fill').css('width', (model.progress || 0) + '%');
       tile.find('.homelab-common-voice').text(model.voice);
@@ -506,7 +521,7 @@
     }
     function card(key) {
       var tile = $('<div class="selector homelab-common-result"></div>'), text = $('<div class="homelab-common-text"></div>'), side = $('<div class="homelab-common-quality"></div>');
-      var play = $('<div class="homelab-common-play"></div>').html(PLAY).append($('<span class="homelab-common-action"></span>'));
+      var play = $('<div class="homelab-common-play"></div>').append($('<span class="homelab-common-action-icon"></span>')).append($('<span class="homelab-common-action"></span>'));
       text.append($('<div class="homelab-common-name"></div>').append($('<span class="homelab-common-voice"></span>')).append($('<span class="homelab-common-tag">ваша</span>')))
         .append($('<div class="homelab-common-line"></div>').append($('<span class="homelab-common-details"></span>')).append($('<span class="homelab-common-badges hide"></span>')));
       side.append($('<div class="homelab-common-q"></div>')).append($('<div class="homelab-common-q-note hide"></div>'));
@@ -530,7 +545,13 @@
         showHints(models[key]);
       })
         .on('hover:hover hover:touch', function () { locked = true; touch(); })
-        .on('hover:enter', function () { touch(); if (!models[key]) return; if (key === 'native') sourceMenu(models[key]); else open(models[key].best, models[key]); })
+        .on('hover:enter', function () {
+          var item = models[key];
+          if (!item || picking || settingsOpen || !active()) return;
+          touch(); last = tile[0];
+          if (choiceLabel(item) || key === 'native') startPick();
+          else open(item.best, item);
+        })
         .on('hover:long', function () { touch(); if (models[key]) sourceMenu(models[key]); });
       return tile;
     }
@@ -574,17 +595,40 @@
     }
     function showHints(item, action) {
       var row = item && item.best;
-      var ok = action || (!row ? 'Выбрать' : row.native ? 'Открыть источник' : row.release ? 'Открыть раздачу' : resumePoint(item) ? 'Продолжить' : 'Смотреть');
-      var right = !row ? '' : row.native || row.release ? 'Подробнее' : 'Выбрать источник';
+      var choice = row && choiceLabel(item);
+      var ok = action || choice || (!row ? 'Выбрать' : row.native ? 'Открыть источник' : row.release ? 'Открыть раздачу' : resumePoint(item) ? 'Продолжить' : 'Смотреть');
+      var right = !row ? '' : choice || 'Подробнее';
       var key = ok + right;
       if (hint.data('keys') === key) return;
       hint.data('keys', key).empty();
       function addKey(label, text) {
         hint.append($('<kbd></kbd>').text(label)).append($('<span></span>').text(text));
       }
-      addKey('ОК', ok);
-      if (right) addKey('→', right);
+      if (right === ok) {
+        hint.append($('<kbd></kbd>').text('ОК'));
+        addKey('→', right);
+      } else {
+        addKey('ОК', ok);
+        if (right) addKey('→', right);
+      }
       addKey('↑↓', 'Выбор');
+    }
+    function sourceDetails(entry) {
+      var stats = entry.rating, parts = [], available = entry.available || entry.qualities;
+      if (available.length) parts.push('Доступно ' + available.map(qualityLabel).join(' / '));
+      if (stats) {
+        var score = reliability(entry), errors = stats.errors || {};
+        parts.push('Надёжность ' + (score > 0 ? '+' : '') + score + (stats.neutral ? ' (мало данных)' : ''));
+        if (stats.total) {
+          parts.push('Успешно ' + stats.successes + '/' + stats.total);
+          if (stats.startupMs != null) parts.push('Старт ' + (stats.startupMs / 1000).toFixed(1).replace('.', ',') + ' с');
+          if (stats.stalls) parts.push('Остановок ' + stats.stalls);
+          if (errors.source) parts.push('Ошибок источника ' + errors.source);
+          if (stats.at) parts.push('Последняя проверка ' + new Date(stats.at).toLocaleDateString('ru-RU'));
+        }
+        if (errors.decode) parts.push('Ошибок декодирования ' + errors.decode);
+      }
+      return parts.join(' · ');
     }
     function showDetail(item, state) {
       var row = item.best, model = view(item, false);
@@ -592,21 +636,32 @@
       var subs = langs !== null || item.rows.some(function (entry) { return entry.canon && entry.canon.subs; }) ? langs || 'есть' : '';
       var kindLabel = item.source ? (row.canon && row.canon.label || row.identityVoice) : 'Онлайн · ' + plural(item.rows.length, SOURCES);
       var stamp = JSON.stringify([model.qcls, model.quality, model.voice, kindLabel, said, subs, row.key,
-        item.rows.map(function (entry) { return [entry.key, sourceName(entry), sourceValue(entry)]; })]);
+        item.rows.map(function (entry) { return [entry.key, entry.match && entry.match.url, sourceName(entry), sourceValue(entry), sourceDetails(entry)]; })]);
       if (state.stamp === stamp) return null;
       state.stamp = stamp;
       detail.empty().removeClass('hide');
       var top = $('<div class="homelab-common-detail-top"></div>'), named = $('<div class="homelab-common-detail-name"></div>');
-      top.append($('<div class="homelab-common-ring ' + model.qcls + '"></div>').text(model.quality || '—'));
+      state.ring = $('<div class="homelab-common-ring"></div>');
+      top.append(state.ring);
       named.append($('<div class="homelab-common-detail-voice"></div>').text(model.voice));
       named.append($('<div class="homelab-common-detail-kind"></div>').text(kindLabel));
       detail.append(top.append(named));
-      detail.append($('<div class="homelab-common-verdict ' + said[0] + '"></div>').text(said[1]));
+      state.verdict = $('<div class="homelab-common-verdict"></div>');
+      detail.append(state.verdict);
       if (subs) detail.append($('<div class="homelab-common-detail-subs"></div>').text('Субтитры: ' + subs));
+      state.info = $('<div class="homelab-common-reliability"></div>');
+      detail.append(state.info);
       detail.append($('<div class="homelab-common-detail-label"></div>').text('Источники'));
       var list = $('<div class="homelab-common-sources"></div>');
       detail.append(list).append($('<div class="homelab-common-keys"></div>').text('ОК — смотреть этот источник · ← назад'));
       return list;
+    }
+    function describeSource(state, entry) {
+      var said = verdict({best: entry}), height = entry.qualities[0] || 0;
+      state.ring.removeClass('is-uhd is-hd is-sd is-none is-off').addClass(entry.unavailable ? 'is-off' : qualityClass(height))
+        .text(entry.unavailable ? 'нет видео' : qualityLabel(height) || '—');
+      state.verdict.removeClass('is-ok is-warn is-bad').addClass(said[0]).text(said[1]);
+      state.info.text(sourceDetails(entry));
     }
     function sourceLine(entry, best) {
       var value = sourceValue(entry), line = $('<div class="homelab-common-source' + (best ? ' is-best' : '') + '"></div>');
@@ -627,25 +682,56 @@
       L.Controller.toggle(PICK);
       return true;
     }
+    // Changing the advertised resolution or movie index changes a row key.
+    // Only fall back to a provider/voice match if it identifies one file.
+    function sameSource(rows, previous) {
+      if (!previous) return null;
+      if (rows.indexOf(previous) >= 0) return previous;
+      if (!previous.match) {
+        var exact = rows.find(function (entry) { return entry.key === previous.key; });
+        if (exact || !previous.provider) return exact;
+      }
+      var matches = rows.filter(function (entry) { return entry.provider === previous.provider; });
+      if (previous.match && previous.match.url) {
+        var files = matches.filter(function (entry) { return entry.match && entry.match.url === previous.match.url; });
+        if (files.length === 1) return files[0];
+      }
+      matches = matches.filter(function (entry) { return entry.identityVoice === previous.identityVoice && entry.tag === previous.tag; });
+      return matches.length === 1 ? matches[0] : null;
+    }
     function renderPick(state, item) {
       var previous = state.item && state.item.rows[state.index];
+      var selected = previous ? sameSource(item.rows, previous) : item.best;
+      if (!selected) {
+        stopPick();
+        L.Noty.show('Список изменился. Выберите источник заново');
+        return false;
+      }
+      var scrollTop = state.list ? state.list[0].scrollTop : 0;
       state.item = item;
+      if (search) search.probe(item.rows, true);
       var list = showDetail(item, state);
       if (!list) return false;
-      if (search) search.probe(item.rows, true);
       state.nodes = [];
-      state.index = item.rows.indexOf(item.best);
+      state.index = item.rows.indexOf(selected);
       item.rows.forEach(function (entry, index) {
         var line = sourceLine(entry, entry === item.best).addClass('selector');
-        line.on('hover:focus', function () {
-          state.index = index;
+        line.on('hover:focus hover:hover', function () {
+          state.index = index; describeSource(state, state.item.rows[index]);
           // The list clips its overflow: keep the focused source in view.
           var box = list[0], top = this.offsetTop - box.offsetTop, bottom = top + this.offsetHeight;
           if (top < box.scrollTop) box.scrollTop = top; else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
-        }).on('hover:enter', function () { touch(); stopPick(); open(state.item.rows[index], state.item); });
-        if (previous && entry.key === previous.key) state.index = index;
+        }).on('hover:enter', function () {
+          if (state !== picking || state.nodes[index] !== line[0]) return;
+          var selected = state.item.rows[index];
+          touch(); stopPick();
+          if (search.rows.indexOf(selected) >= 0) open(selected, state.item);
+          else L.Noty.show('Список изменился. Выберите источник заново');
+        });
         state.nodes.push(line[0]); list.append(line);
       });
+      state.list = list; list[0].scrollTop = scrollTop;
+      describeSource(state, item.rows[state.index]);
       return true;
     }
     function focusPick() {
@@ -667,13 +753,13 @@
       var row = item.best, items = [];
       if (search) search.probe(item.rows, true);
       if (item.key === 'native' || row.native) item.rows.forEach(function (entry) { items.push({title: entry.providerName, subtitle: entry.voice, open: entry}); });
-      else if (row.release && item.rows.length > 1) item.rows.forEach(function (entry) { items.push({title: String(entry.release.Title).slice(0, 160), subtitle: releaseLine(entry) + (entry === row ? (entry === item.rows[0] ? ' · лучшая' : ' · выбрана') : ''), open: entry, selected: entry === row}); });
+      else if (row.release && (item.rows.length > 1 || choiceLabel(item))) item.rows.forEach(function (entry) { items.push({title: String(entry.release.Title).slice(0, 160), subtitle: releaseLine(entry) + (entry === row ? (entry === item.rows[0] ? ' · лучшая' : ' · выбрана') : ''), open: entry, selected: entry === row}); });
       else if (row.release) {
         items.push({title: row.release.Title, subtitle: releaseLine(row), noenter: true}, {title: 'Смотреть', open: row});
         if (canReadVoices(row)) items.push({title: 'Определить озвучки', subtitle: 'TorrServer подключится к раздаче и прочитает сведения о дорожках', voices: true});
       }
       else item.rows.forEach(function (entry) {
-        items.push({title: sourceName(entry) + (entry === row && item.rows.length > 1 ? ' · лучший' : ''), subtitle: rowLine(entry), open: entry, selected: entry === row});
+        items.push({title: sourceName(entry) + (entry === row && item.rows.length > 1 ? ' · лучший' : ''), subtitle: [rowLine(entry), sourceDetails(entry)].filter(Boolean).join(' · '), open: entry, selected: entry === row});
       });
       var heading = item.key === 'native' || row.native ? row.providerName || 'Открыть в источнике' : row.release ? (item.rows.length > 1 ? plural(item.rows.length, ['раздача', 'раздачи', 'раздач']) : 'Раздача') : (item.rows.length > 1 ? plural(item.rows.length, SOURCES) + ' · ' : '') + (row.canon && row.canon.label || row.identityVoice);
       var owner = search, intent = uiIntent;
@@ -681,9 +767,14 @@
         if (!active() || owner !== search || intent !== uiIntent || sync.scope() !== currentScope) return;
         if (value.voices) {
           locked = true;
-          if (!owner.voices(row)) L.Noty.show('Уже идёт проверка озвучек');
+          if (!owner.voices(row)) L.Noty.show('Проверка уже идёт или раздача изменилась');
+          else draw();
         }
-        if (value.open) open(value.open, item);
+        if (value.open) {
+          var current = models[item.key], selected = current && sameSource(current.rows, value.open);
+          if (selected && search.rows.indexOf(selected) >= 0) open(selected, current);
+          else L.Noty.show('Список изменился. Выберите источник заново');
+        }
       });
     }
     function showPlaceholder(state, loading) {
@@ -709,7 +800,7 @@
       var focusedKey = '', focusedIndex = -1;
       Object.keys(tiles).forEach(function (key) { if (tiles[key][0] === last) focusedKey = key; });
       if (focusedKey) focusedIndex = sequenceKeys.indexOf(focusedKey);
-      var candidates = search.rows.filter(function (row) { return (kind === 'all' || row.kind === kind) && (!q || row.kind === 'online' && !row.qualities.length || row.qualities.indexOf(q) >= 0) && (!subsOnly || hasSubtitles(row)) && (!recovery || !row.native && row.kind === 'online' && row.provider !== recovery.excludeProvider); });
+      var candidates = search.rows.filter(function (row) { return (kind === 'all' || row.kind === kind) && (!q || row.kind === 'online' && !row.qualities.length || (row.available || row.qualities).indexOf(q) >= 0) && (!subsOnly || hasSubtitles(row)) && (!recovery || !row.native && row.kind === 'online' && row.provider !== recovery.excludeProvider && (!recovery.excludeVoice || !voiceMatch(recovery.excludeVoice, row.identityVoice))); });
       var exact = recovery && recovery.voice ? candidates.filter(function (row) { return voiceMatch(recovery.voice, row.identityVoice) === 2; }).length : 0;
       function rank(a, b, tie) {
         var match = recovery && recovery.voice ? voiceMatch(recovery.voice, b.identityVoice) - voiceMatch(recovery.voice, a.identityVoice) : 0;
@@ -743,6 +834,10 @@
       // A lookup can rename a focused torrent card or merge it into an existing voice.
       // Keep OK on the actual release under the cursor, even if another has more seeds.
       var focusedRow = models[focusedKey] && models[focusedKey].best;
+      if (locked && focusedRow && byKey[focusedKey]) {
+        var same = sameSource(byKey[focusedKey].rows, focusedRow);
+        if (same && !same.unavailable) byKey[focusedKey].best = same;
+      }
       if (grouped && focusedRow && focusedRow.release) {
         var target = byKey[groupKey(focusedRow)];
         if (target && target.rows.indexOf(focusedRow) >= 0) {
@@ -933,7 +1028,7 @@
       if (sync.scope() !== currentScope) { cancel(); return L.Activity.backward(); }
       if (settingsOpen) { settingsOpen = false; pending = null; panel.addClass('hide'); root.removeClass('is-settings'); }
       stopPick(true);
-      L.Controller.add('content', {link: self, invisible: true, toggle: function () { focus(false); }, up: function () { move(0, -1); }, down: function () { move(0, 1); }, left: function () { move(-1, 0); },
+      L.Controller.add('content', {link: self, invisible: true, toggle: function () { focus(locked && last && inList(last)); }, up: function () { move(0, -1); }, down: function () { move(0, 1); }, left: function () { move(-1, 0); },
         right: function () {
           if (last && last !== summary[0] && (strip[0].contains(last) || filters[0].contains(last)) && move(1, 0)) return;
           if (!startPick()) openSettings();

@@ -32,7 +32,7 @@ MOUNTS = {
 }
 PLANS = {
     "stage": "Verify Compose config-hash matches the deployed service, startup contract and mounts; pin current image; pull upstream latest; build uniquely tagged candidate; record immutable IDs. No restart or live-tag change.",
-    "check": "Match candidate Entrypoint/Cmd/User/WorkingDir to baseline image and runtime; launch with empty temporary app state and synthetic config, without network, ports or GPU; probe version; remove canary; record input fingerprint. No private config copies or production writes.",
+    "check": "Match candidate Entrypoint/Cmd/User/WorkingDir to baseline image and runtime; launch with empty temporary app state and synthetic config, without network, ports or GPU; probe version and required HomelabSync router; remove canary; record input fingerprint. No private config copies or production writes.",
     "apply": "Require maintenance-window acknowledgement and successful current check; stop only lampa; snapshot all binds and resolved Compose; tag candidate as latest; recreate only lampa; verify HTTP. Failure leaves recovery journal for explicit rollback.",
     "rollback": "Require maintenance-window acknowledgement; stop only lampa; preserve displaced bind data; restore pre-apply bind snapshots and previous image using saved service configuration; recreate only lampa; verify HTTP.",
 }
@@ -156,7 +156,7 @@ def fingerprint(model, container, mounts, root):
     digest.update(container["Id"].encode())
     digest.update(container["Image"].encode())
     runtime = root / "lampa/runtime"
-    for name in ("Dockerfile", ".dockerignore", "verify-sqlite-build.py"):
+    for name in ("Dockerfile", ".dockerignore", "verify-sqlite-build.py", "patch-timecode.py", "timecode-owner.js"):
         digest.update(name.encode())
         digest.update((runtime / name).read_bytes())
     for mount in mounts:
@@ -196,6 +196,9 @@ def http_ready(name, endpoints=("/version?type=hash",)):
                 body = docker("exec", name, "curl", "--fail", "--silent", "--show-error",
                               "--max-time", "3", "http://127.0.0.1:9118" + endpoint)
                 require(bool(body.strip()), "Empty HTTP probe response.")
+                if endpoint == "/homelab-sync.js":
+                    require("profileId: function" in body and "homelabNativeOwner" in body,
+                            "HomelabSync profile routing or native owner guard missing.")
             return True
         except RuntimeError:
             if time.monotonic() >= deadline:
@@ -239,7 +242,7 @@ def stage(root, state):
     print("Staged " + generation + ". Run check next.")
 
 
-def probe_candidate(root, state, record, extension):
+def probe_candidate(root, state, record):
     directory = state / record["generation"]
     probe = directory / ("probe-" + uuid.uuid4().hex[:8])
     probe.mkdir(mode=0o700)
@@ -265,7 +268,7 @@ def probe_candidate(root, state, record, extension):
     module = probe / "HomelabSync"
     shutil.copytree(root / "lampa/mods/HomelabSync", module)
     manifest = load(module / "manifest.json")
-    manifest["enable"] = extension
+    manifest["enable"] = True
     (module / "manifest.json").write_text(json.dumps(manifest))
     # Bind root is resolved by Docker; its own contents must be readable by UID 1000.
     for path in [module, *module.rglob("*")]:
@@ -283,7 +286,7 @@ def probe_candidate(root, state, record, extension):
         docker(*args, record["candidate"], "Core.dll")
         created = True
         docker("start", name)
-        endpoints = ("/version?type=hash", "/homelab-sync.js", "/homelab-sync/resume?uid=homelab-check") if extension else ("/version?type=hash",)
+        endpoints = ("/version?type=hash", "/homelab-sync.js", "/homelab-sync/resume?uid=homelab-check")
         return http_ready(name, endpoints)
     finally:
         if created:
@@ -303,17 +306,14 @@ def check(root, state, record):
     image = inspect("image", record["candidate"])
     require(startup_contract(image["Config"]) == startup_contract(container["Config"]),
             "Candidate startup contract differs from the validated baseline image/runtime.")
-    extension = probe_candidate(root, state, record, extension=True)
-    if not extension:
-        require(probe_candidate(root, state, record, extension=False),
-                "Candidate core startup failed even without HomelabSync; inspect private check logs.")
-    record["homelab_sync_enabled"] = extension
+    require(probe_candidate(root, state, record),
+            "Candidate startup with required HomelabSync failed; inspect private check logs.")
+    record["homelab_sync_enabled"] = True
     require(fingerprint(*current(root), root) == record["fingerprint"],
             "Deployment changed during check. Stage again.")
     record["phase"] = "checked"
     save(state / "pending.json", record)
-    print("Candidate startup passed in network isolation; HomelabSync " +
-          ("compatible." if extension else "incompatible and will be disabled for this candidate."))
+    print("Candidate startup passed in network isolation with required HomelabSync.")
     print("GPU and playback remain unverified.")
 
 
@@ -345,8 +345,8 @@ def recreate(root, model_file, directory):
 
 def apply(root, state, record):
     require(record["phase"] == "checked", "Apply requires a successful check.")
-    require(isinstance(record.get("homelab_sync_enabled"), bool),
-            "Recheck the candidate to determine optional extension compatibility.")
+    require(record.get("homelab_sync_enabled") is True,
+            "Recheck the candidate with required HomelabSync enabled.")
     model, container, mounts = current(root)
     require(fingerprint(model, container, mounts, root) == record["fingerprint"],
             "Deployment changed after check. Stage and check again.")
@@ -381,7 +381,8 @@ def apply(root, state, record):
     # Use the real root files so normal root Compose remains the deployment owner.
     run(compose(root) + ["up", "-d", "--no-deps", "--no-build", "--pull", "never", "--force-recreate", "lampa"],
         log=directory / "deploy.log")
-    require(inspect("container", "lampa")["Image"] == record["candidate"] and http_ready("lampa"),
+    require(inspect("container", "lampa")["Image"] == record["candidate"] and
+            http_ready("lampa", ("/version?type=hash", "/homelab-sync.js")),
             "Apply failed health verification. Run explicit rollback in the maintenance window.")
     record["phase"] = "applied"
     save(state / "pending.json", record)

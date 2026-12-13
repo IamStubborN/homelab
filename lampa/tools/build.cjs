@@ -11,6 +11,7 @@ const fs = require('fs'), path = require('path');
 const ROOT = path.join(__dirname, '..');
 // Built file → its sources: a directory of parts, or a single file.
 const TARGETS = {
+  'mods/Tracks/plugin.js': 'src/tracks.js',
   'plugins/torrserver-audio.js': 'src/torrserver-audio',
   'plugins/playlist-thumbnails.js': 'src/playlist-thumbnails.js',
   'mods/HomelabSync/continue.js': 'src/homelab-sync/continue',

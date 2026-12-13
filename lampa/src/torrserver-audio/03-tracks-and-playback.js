@@ -46,16 +46,26 @@
       return matches.length === 1 ? matches[0] : null;
     }
 
+    // A preroll can separate start from ready and a retry can reinstall the
+    // GST controls. Both still belong to the profile which began the play.
+    var playbackStore = null;
+    function profileStore() {
+      var store = window.HomelabSync && window.HomelabSync.preferences;
+      if (!store) return Lampa.Storage;
+      return typeof store.bind === 'function' ? store.bind() : store;
+    }
+
     function remember(state, type, preference) {
-      state.preferences[type] = preference;
-      var stored = Lampa.Storage.get(preferenceKey, {});
+      if (preference) state.preferences[type] = preference;
+      else delete state.preferences[type];
+      var stored = state.store.get(preferenceKey, {});
       if (!stored || typeof stored !== 'object' || Array.isArray(stored)) stored = {};
       var hash = state.online ? state.preferenceKey : String(state.work.homelab_torrent_hash || state.work.torrent_hash);
       if (!hash) return phase('preferences', state.work);
       delete stored[hash];
       stored[hash] = state.preferences;
       Object.keys(stored).slice(0, -50).forEach(function (key) { delete stored[key]; });
-      Lampa.Storage.set(preferenceKey, stored);
+      state.store.set(preferenceKey, stored);
       if (type === 'audio' && state.tracks) { arrangeMenu(state); repaintTracks(state); }
       phase('preferences', state.work);
     }
@@ -64,11 +74,49 @@
     // external audio, or after replacing the video but before metadata.
     function stopAudioSwitch(state) {
       state.autoUntil = 0;
+      clearTimeout(state.rollbackTimer);
+      state.rollbackTimer = null;
+      state.change = null;
       if (state.preparing) {
         markSelected(state);
         cancelPreparation(state);
       }
       if (state.cancelRestore) state.cancelRestore();
+    }
+
+    function switching(work) {
+      return Boolean(active && active.work === work && active.change);
+    }
+
+    // Leave the native error dispatch before replacing the element. A newer
+    // selection, reserve video or player exit cancels this one queued attempt.
+    function failSwitch(state, notice) {
+      if (!switching(state.work) || state.work !== Lampa.Player.playdata()) return false;
+      if (state.rollbackTimer) return true;
+      state.autoUntil = 0;
+      var change = state.change;
+      var video = Lampa.PlayerVideo.video();
+      if (state.cancelRestore) state.cancelRestore(true);
+      if (change.returning || !change.previous) {
+        stopAudioSwitch(state);
+        cancelLookups(state);
+        if (state.releaseStream) state.releaseStream();
+        state.switchFailed = true;
+        notify('Озвучка недоступна. Повторите запуск или выберите другую озвучку');
+        phase('failed', state.work);
+        return false;
+      }
+      change.returning = true;
+      state.rollbackTimer = setTimeout(function () {
+        state.rollbackTimer = null;
+        if (active !== state || state.change !== change || state.work !== Lampa.Player.playdata() || Lampa.PlayerVideo.video() !== video) return;
+        notify(notice || 'Не удалось сменить озвучку. Возвращаю прежнюю');
+        remember(state, 'audio', change.previous.unknown ? null : identity(change.previous));
+        phase('recovering', state.work);
+        try { selectTrack(state, change.previous, true, true); }
+        catch (error) { failSwitch(state); }
+      }, 0);
+      return true;
     }
 
     function watchAudioVideo(state, video) {
@@ -77,13 +125,12 @@
       state.audioVideo = video;
       if (!video) return;
       state.audioError = function () {
-        if (state === active && state.audioVideo === video) stopAudioSwitch(state);
+        if (state === active && state.audioVideo === video && !failSwitch(state)) stopAudioSwitch(state);
       };
       video.addEventListener('error', state.audioError);
     }
 
     function clear() {
-      generation++;
       if (!active) return;
       watchAudioVideo(active, null);
       hideAss(active, 'clear');
@@ -97,12 +144,9 @@
       (active.tracks || []).forEach(releaseItem);
       clearTimeout(active.prepareTick);
       if (active.releaseStream) active.releaseStream();
-      active.abort.abort();
-      active.externalAbort.abort();
+      cancelLookups(active);
       cancelPreparation(active);
-      clearTimeout(active.probeTimeout);
-      clearTimeout(active.externalTimeout);
-      clearTimeout(active.externalRetry);
+      clearTimeout(active.rollbackTimer);
       if (active.cancelRestore) active.cancelRestore();
       if (active.menu && active.work.voiceovers === active.menu) {
         if (active.previousTracks === undefined) delete active.work.voiceovers;
@@ -272,23 +316,43 @@
     function selectTrack(state, track, automatic, retry) {
       if (active !== state || Lampa.Player.playdata() !== state.work) return;
       var url = masterUrl(state.work);
-      if (!automatic && !retry) remember(state, 'audio', identity(track));
+      if (!automatic && !retry) {
+        state.autoUntil = 0;
+        remember(state, 'audio', identity(track));
+      }
+      if (state.switchFailed) retry = true;
       if (!url || (!retry && track === selectedTrack(state, url))) return cancelPreparation(state);
       // Only an explicit choice tries a track that already failed again.
       if (track.external && (track.unsupported || track.failed) && automatic) return;
       if (!automatic) track.failed = track.prepareFailed = false;
-      if (track.external && !track.ready) return prepareExternal(state, track, automatic);
+      if (track.external && !track.ready) return prepareExternal(state, track, automatic, retry);
       cancelPreparation(state);
       if (automatic && !retry && state.autoNotice === track) {
         state.autoNotice = null;
         notify('Озвучка: ' + audioName(track) + (seriesPlayback(state.work) ? ' — как в прошлой серии' : ' — как в прошлый раз'));
       }
       report('audio-switch', {auto: Boolean(automatic), track: track.label, external: Boolean(track.external)}, state.work);
+      if (state.rollbackTimer) {
+        clearTimeout(state.rollbackTimer);
+        state.rollbackTimer = null;
+        state.change = null;
+      }
+      if (!retry) {
+        // The sidecar may answer first. The GST URL still identifies the
+        // original audio even if its probe has not supplied a name yet.
+        var previous = state.change ? state.change.previous : selectedTrack(state, url);
+        if (!previous && !state.work.homelab_external_audio) {
+          previous = {index: Number(url.searchParams.get('audio') || 0), unknown: true};
+        }
+        state.change = {previous: previous};
+        phase('preparing', state.work);
+      }
+      state.switchFailed = false;
       if (state.cancelRestore) state.cancelRestore(true);
       var oldVideo = Lampa.PlayerVideo.video();
       // A second selection can arrive before the replacement video is ready.
       // Its temporary paused/zero-time state is not the user's playback state.
-      var saved = state.pendingPlayback || {
+      var saved = state.pendingPlayback || state.work.homelab_retry_playback || {
         time: Number(oldVideo.currentTime) || 0,
         paused: automatic && oldVideo.readyState < 1 ? false : oldVideo.paused,
         volume: oldVideo.volume,
@@ -312,8 +376,13 @@
         if (state.work.homelab_torrent_hash) url.searchParams.set('uid', newSessionId());
       }
       state.work.url = url.href;
-      state.tracks.forEach(function (item) { item.selected = item === track; });
-      replaceVideo(state, url, saved);
+      markSelected(state);
+      updateTrackMenu(state);
+      try { replaceVideo(state, url, saved); }
+      catch (error) {
+        failSwitch(state);
+        throw error;
+      }
     }
 
     function replaceVideo(state, url, saved) {
@@ -334,14 +403,22 @@
         // Lampa may reuse this element for another work before teardown.
         if (valid() || !Lampa.Player.playdata()) video.muted = saved.muted;
         if (keepSnapshot !== true && state.pendingPlayback === saved) state.pendingPlayback = null;
-        if (restored && keepSnapshot !== true) delete state.work.homelab_retry_playback;
+        if (restored && keepSnapshot !== true && valid()) {
+          delete state.work.homelab_retry_playback;
+          if (state.change) {
+            state.change = null;
+            updateTrackMenu(state);
+            phase('switched', state.work);
+          }
+        }
         video.removeEventListener('loadedmetadata', restoreTime);
         video.removeEventListener('canplay', finish);
         video.removeEventListener('playing', keepPaused);
         if (state.cancelRestore === cleanup) state.cancelRestore = null;
       }
       function keepPaused() {
-        if (!valid() || !saved.paused) return;
+        if (!valid()) return;
+        if (!saved.paused) return cleanup();
         video.removeEventListener('playing', keepPaused);
         // Native PlayerVideo clears its loading flag only on actual playing.
         // Restore pause after its play Promise updates the controls; the
@@ -364,8 +441,8 @@
       function finish() {
         if (!valid()) return cleanup();
         restoreTime();
+        video.removeEventListener('canplay', finish);
         Lampa.PlayerVideo.play();
-        if (!saved.paused) cleanup();
       }
       state.cancelRestore = cleanup;
       video.addEventListener('loadedmetadata', restoreTime);
@@ -374,7 +451,7 @@
       // The HLS loading deadline owns failure via clear(). A shorter timer
       // here would discard the saved position while the manifest can still load.
       restoreTime();
-      if (state.tracks) Lampa.PlayerPanel.setTracks(state.menu || state.tracks);
+      if (state.menu) Lampa.PlayerPanel.setTracks(state.menu);
       // Lampa reports subtitles again only when the stream has embedded ones;
       // drawn subtitles must follow the new video element either way.
       if (state.assActive && state.assVideo !== video) showAss(state, state.assActive, 'new-video');

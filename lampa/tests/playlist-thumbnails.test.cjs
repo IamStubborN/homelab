@@ -27,6 +27,7 @@ function lampa(t, options = {}) {
   // Native Next renderer: redraws on every set.
   playlistEvents.follow('set', e => { const next = e.playlist[e.position + 1]; if (next) renders.push(next.thumbnail); });
   h.L.Api.seasons = (card, seasons, done) => lookups.push({card, seasons, done});
+  if (options.preferences) h.sync.preferences = options.preferences;
   h.run('plugins/playlist-thumbnails.js');
   const card = options.card || {id: 42, name: 'Fictional Series', backdrop_path: '/backdrop.jpg', source: 'tmdb'};
   const playlist = [1, 2, 3, 4].map(episode => ({season: 1, episode, url: 'media-' + episode, title: 'Episode ' + episode, card}));
@@ -240,7 +241,7 @@ test('the native playlist list shows progress, a watched mark and «Сейчас
   const active = {title: 'Плейлист', items: list};
   h.L.Select.listener.send('preshow', {active});
   assert.equal(typeof active.onDraw, 'function');
-  const rows = list.map(entry => { const row = h.window.$('<div class="selectbox-item selector"></div>'); active.onDraw(row, entry); return row; });
+  const rows = active.items.map(entry => { const row = h.window.$('<div class="selectbox-item selector"></div>'); active.onDraw(row, entry); return row; });
   const parts = row => ({state: row.find('.selectbox-item__title').children[0], icon: row.find('.selectbox-item__icon')});
   const current = parts(rows[0]);
   assert.ok(rows[0].hasClass('homelab-playlist-item--current'));
@@ -250,7 +251,7 @@ test('the native playlist list shows progress, a watched mark and «Сейчас
   assert.equal(parts(rows[1]).state.children[0].text(), 'Просмотрено');
   assert.ok(parts(rows[1]).icon.children.some(child => child.classes.has('homelab-playlist-done')));
   assert.equal(parts(rows[2]).state.children[0].text(), 'осталось 10 мин');
-  assert.equal(parts(rows[3]).state, undefined, 'an unstarted episode stays clean');
+  assert.ok(!rows[3].find('.selectbox-item__title').children.some(child => child.hasClass('homelab-playlist-state')));
 });
 
 test('other selects and a closed player are never decorated', t => {
@@ -325,4 +326,239 @@ test('a single-item playlist hides the native playlist button; a series keeps it
   h.close(); box.removeClass('hide'); h.lampacStart();
   assert.ok(!box.hasClass('hide'), 'episodes keep the button');
   h.L.PlayerPanel.listener.send('playlist', {}); assert.equal(menus, 1, 'episodes still open the playlist');
+});
+
+function openCinema(h, onSelect = () => {}) {
+  const active = {items: h.playlist, onSelect}, html = h.window.$('<div class="selectbox"></div>');
+  h.L.Select.listener.send('preshow', {active});
+  html.append(html.find('.selectbox__head'));
+  const rows = active.items.map(item => {
+    const row = h.window.$('<div class="selectbox-item selector"></div>');
+    row.append(row.find('.selectbox-item__icon')).append(row.find('.selectbox-item__title'));
+    active.onDraw(row, item);
+    return row;
+  });
+  h.L.Select.listener.send('fullshow', {active, html});
+  return {active, html, rows, toggle: html.find('.homelab-playlist-spoilers')};
+}
+
+test('a provider still arriving during lookup wins over both the timer and the TMDB result', t => {
+  const h = lampa(t);
+  h.lampacStart();
+  h.playlist[1].thumbnail = '/provider.jpg';
+  h.tick(2000); h.stills(0, all);
+  assert.equal(h.playlist[1].thumbnail, '/provider.jpg');
+});
+
+test('cinema keeps native selection, jumps seasons and only loads frames around remote focus', t => {
+  const h = lampa(t), chosen = [];
+  for (let i = 4; i < 300; i++) h.playlist.push({season: i < 150 ? 1 : 2, episode: i % 150 + 1, title: 'Film ' + i, url: 'call-' + i});
+  h.playlist.forEach((item, i) => { item.thumbnail = '/frame-' + i; });
+  h.lampacStart(75);
+  const {active, rows, html} = openCinema(h, item => chosen.push(item));
+  assert.ok(html.hasClass('homelab-playlist'));
+  assert.ok(active.items[75].selected);
+  assert.ok(active.items.every(item => !item.thumbnail), 'native Select would load every thumbnail eagerly');
+  assert.equal(rows[75].find('.homelab-playlist-image').attr('src'), '/frame-75');
+  assert.equal(rows[150].find('.homelab-playlist-image').attr('src'), undefined);
+  html.find('.homelab-playlist-season').trigger('hover:enter');
+  assert.equal(rows[150].find('.homelab-playlist-image').attr('src'), '/frame-150');
+  assert.match(rows[150].find('.homelab-playlist-meta').text(), /Сезон 2 · Серия 1/);
+  h.L.Select.listener.send('hide', {active});
+  assert.ok(!html.hasClass('homelab-playlist'));
+  active.onSelect(active.items[150]);
+  assert.deepEqual(chosen, [h.playlist[150]]);
+  assert.equal(h.position(), 75);
+});
+
+test('spoiler protection masks unwatched titles and stills while keeping progress and watched rows', t => {
+  const h = lampa(t), writes = [];
+  h.sync.preferences = {get: (key, fallback) => key === 'spoilers' && fallback === false,
+    set: (key, value) => writes.push([key, value])};
+  h.playlist[2].timeline = {percent: 98};
+  h.lampacStart(); h.stills(0, all);
+  const {rows, toggle} = openCinema(h);
+  assert.equal(rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  assert.equal(rows[1].find('.homelab-playlist-image').attr('src'), undefined);
+  assert.equal(rows[2].find('.homelab-playlist-image').attr('src'), '/image/three.jpg');
+  toggle.trigger('hover:enter');
+  assert.deepEqual(writes, [['spoilers', false]]);
+  assert.equal(rows[1].find('.homelab-playlist-image').attr('src'), '/image/two.jpg');
+  assert.equal(rows[1].find('.selectbox-item__title').text(), 'Episode 2');
+  assert.equal(h.playlist[1].title, 'Episode 2');
+});
+
+test('spoiler fallback is profile specific and removes already loaded frames', t => {
+  const h = lampa(t);
+  h.lampacStart(); h.stills(0, all);
+  const view = openCinema(h);
+  view.toggle.trigger('hover:enter');
+  assert.equal(view.rows[1].find('.homelab-playlist-image').attr('src'), undefined);
+  h.L.Select.listener.send('hide', {active: view.active});
+  assert.equal(openCinema(h).rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  h.profile('other');
+  assert.equal(openCinema(h).rows[1].find('.selectbox-item__title').text(), 'Episode 2');
+});
+
+test('late season metadata upgrades a fallback in place with duration and recovers from missing images', t => {
+  const h = lampa(t);
+  h.playlist[1].card.seasons = [{season_number: 1, poster_path: '/season.jpg'}];
+  h.playlist[1].title = 'Серия 2';
+  h.lampacStart(); h.tick(1800);
+  const {rows} = openCinema(h), row = rows[1], image = row.find('.homelab-playlist-image');
+  assert.equal(image.attr('src'), '/image/season.jpg');
+  h.lookups[0].done({1: {episodes: [{episode_number: 2, still_path: '/two.jpg', name: 'Пилот', runtime: 43}]}});
+  h.tick(0);
+  assert.equal(image.attr('src'), '/image/two.jpg');
+  assert.equal(row.find('.selectbox-item__title').text(), 'Пилот');
+  assert.match(row.find('.homelab-playlist-meta').text(), /43 мин/);
+  image.trigger('error'); assert.equal(image.attr('src'), '/image/season.jpg');
+  image.trigger('error'); assert.equal(image.attr('src'), '/image/backdrop.jpg');
+  image.trigger('error'); assert.equal(image.attr('src'), undefined);
+});
+
+test('saved TMDB paths survive a cold season lookup without persisting provider URLs', t => {
+  const h = lampa(t);
+  h.playlist[2].thumbnail = 'https://images.example/private?token=temporary';
+  h.lampacStart(); h.stills(0, all);
+  assert.ok(!JSON.stringify([...h.storage]).includes('temporary'));
+  h.close();
+  h.tick(6 * 60 * 60 * 1000 + 1);
+  h.playlist.forEach(item => { delete item.thumbnail; delete item.homelab_thumbnail; });
+  h.lampacStart();
+  h.stills(1, []);
+  assert.equal(h.playlist[1].thumbnail, '/image/two.jpg');
+  assert.equal(openCinema(h).rows[1].find('.homelab-playlist-image').attr('src'), '/image/two.jpg');
+});
+
+test('profile change closes the old panel and disconnects lazy image observers', t => {
+  const h = lampa(t);
+  let disconnected = false;
+  h.window.IntersectionObserver = class { observe() {} disconnect() { disconnected = true; } };
+  h.lampacStart();
+  const {html, rows} = openCinema(h);
+  h.profile('other');
+  assert.equal(html.hasClass('homelab-playlist'), false);
+  assert.equal(disconnected, true);
+  h.stills(0, all);
+  assert.notEqual(rows[1].find('.homelab-playlist-image').attr('src'), '/image/two.jpg');
+});
+
+test('native trailer playlists retain titles, images and selection with or without spoiler protection', t => {
+  const h = lampa(t);
+  const trailers = ['Teaser', 'Trailer'].map(title => ({title, thumbnail: '/' + title, url: 'clip-' + title}));
+  for (const hidden of [true, false]) {
+    h.sync.preferences = {get: () => hidden};
+    h.play(trailers[0]); h.L.Player.playlist(trailers); h.tick(0);
+    const onSelect = () => {}, active = {items: trailers, onSelect};
+    h.L.Select.listener.send('preshow', {active});
+    assert.equal(active.items, trailers);
+    assert.equal(active.onSelect, onSelect);
+    assert.equal(active.onDraw, undefined);
+    assert.ok(!h.L.PlayerPanel.render().find('.player-next').hasClass('homelab-playlist-mask'));
+    assert.equal(h.lookups.length, 0);
+    h.close();
+  }
+});
+
+test('timeline-only numbering resolves repeated titles, native Next, TMDB stills and season navigation', t => {
+  const h = lampa(t);
+  h.playlist.forEach((entry, i) => {
+    entry.timeline = {season: i === 3 ? '4' : '3', episode: i === 3 ? '1' : String(7 + i)};
+    entry.title = 'Same';
+    delete entry.episode; delete entry.season;
+  });
+  h.play({...h.playlist[1], url: 'quality-8', playlist: h.playlist}); h.tick(0);
+  assert.equal(h.position(), 1);
+  assert.equal(h.lookups[0].seasons[0], 3);
+  h.lookups[0].done({3: {episodes: [{episode_number: 9, still_path: '/nine.jpg'}]}}); h.tick(0);
+  assert.equal(h.renders.at(-1), '/image/nine.jpg');
+  const {rows, html, active} = openCinema(h);
+  assert.ok(active.items[1].selected);
+  assert.match(rows[0].find('.homelab-playlist-meta').text(), /Сезон 3 · Серия 7/);
+  assert.equal(rows[2].find('.homelab-playlist-image').attr('src'), '/image/nine.jpg');
+  assert.match(html.find('.homelab-playlist-season').text(), /4/);
+  assert.equal(h.lookups[1].seasons[0], 4);
+  assert.ok(h.playlist.every(item => item.episode === undefined && item.season === undefined));
+});
+
+test('reopening a playlist under another owner never reveals the old timeline or selection', t => {
+  const h = lampa(t, {preferences: {get: () => true}});
+  h.playlist[1].timeline = {percent: 95};
+  h.lampacStart(); h.stills(0, all);
+  const a = openCinema(h);
+  assert.ok(a.rows[1].hasClass('homelab-playlist-item--watched'));
+  h.profile('other');
+  h.L.Player.playlist(h.playlist);
+  const b = openCinema(h, () => assert.fail('must not launch the previous owner timeline'));
+  b.active.onSelect(b.active.items[1]);
+  assert.ok(!b.rows.some(row => row.hasClass('homelab-playlist-item--watched')));
+  assert.ok(!b.active.items.some(item => item.selected));
+  assert.equal(b.rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  assert.equal(b.rows[1].find('.homelab-playlist-image').attr('src'), undefined);
+  assert.ok(h.L.PlayerPanel.render().find('.player-next').hasClass('homelab-playlist-mask'));
+  h.profile('a');
+  assert.ok(openCinema(h).rows[1].hasClass('homelab-playlist-item--watched'));
+});
+
+test('late profile preferences mask and restore an open menu and Next without reopening', t => {
+  let hidden = false, notify;
+  const h = lampa(t, {preferences: {get: () => hidden, subscribe(fn) { notify = fn; }}});
+  h.lampacStart(); h.stills(0, all);
+  const {rows, toggle} = openCinema(h), next = h.L.PlayerPanel.render().find('.player-next');
+  const img = rows[1].find('.homelab-playlist-image');
+  assert.equal(img.attr('src'), '/image/two.jpg');
+  hidden = true; notify();
+  assert.equal(img.attr('src'), undefined);
+  assert.match(toggle.text(), /Вкл/);
+  assert.ok(next.hasClass('homelab-playlist-mask'));
+  hidden = false; notify();
+  assert.equal(img.attr('src'), '/image/two.jpg');
+  assert.ok(!next.hasClass('homelab-playlist-mask'));
+});
+
+test('manual watch marks survive runtime enrichment while live playback at zero stays at zero', t => {
+  const h = lampa(t, {preferences: {get: () => true}});
+  h.playlist.forEach(item => { item.timeline = {percent: 95, time: 0, duration: 2800}; });
+  h.lampacStart(); h.stills(0, all);
+  const {rows} = openCinema(h);
+  assert.ok(rows[1].hasClass('homelab-playlist-item--watched'));
+  assert.ok(!h.L.PlayerPanel.render().find('.player-next').hasClass('homelab-playlist-mask'));
+  assert.equal(rows[0].find('.selectbox-item__icon').children[0].find('div').attrs['style:width'], '0%');
+});
+
+for (const hidden of [true, false]) test('rapid focus bounds pending season requests and owner checks, spoilers=' + hidden, t => {
+  const h = lampa(t, {preferences: {get: () => hidden}});
+  const card = h.playlist[0].card;
+  h.playlist.length = 0;
+  for (let season = 1; season <= 300; season++) h.playlist.push({season, episode: 1, title: 'Episode', url: 'call-' + season, card});
+  h.lampacStart();
+  const {rows} = openCinema(h);
+  let checks = 0;
+  const scope = h.sync.scope;
+  h.sync.scope = () => { checks++; return scope(); };
+  rows.forEach(row => row.trigger('hover:focus'));
+  h.tick(200);
+  assert.ok(checks <= 5, 'focus should reuse the subscribed profile, got ' + checks);
+  assert.ok(h.lookups.length <= (hidden ? 2 : 4), 'season lookups: ' + h.lookups.length);
+  if (!hidden) {
+    h.lookups[0].done({});
+    h.tick(200);
+    assert.ok(h.lookups.some(job => job.seasons[0] === 300), 'retry the current focus when capacity returns');
+  }
+});
+
+test('a bonus keeps its own title and frame without disabling episode spoiler protection', t => {
+  const h = lampa(t, {preferences: {get: () => true}});
+  const bonus = {season: 0, episode: 0, title: 'EXTRA', thumbnail: '/extra.jpg', url: 'bonus'};
+  h.playlist.push(bonus);
+  h.lampacStart(); h.stills(0, all);
+  const {active, rows, html} = openCinema(h);
+  assert.equal(rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  assert.equal(rows[1].find('.homelab-playlist-image').attr('src'), undefined);
+  assert.equal(rows[4].find('.selectbox-item__title').text(), 'EXTRA');
+  assert.equal(rows[4].find('.homelab-playlist-meta').text(), '');
+  assert.equal(rows[4].find('.homelab-playlist-image').attr('src'), '/extra.jpg');
+  assert.equal(html.querySelectorAll('.homelab-playlist-season').length, 0);
+  assert.ok(active.items.every(item => !item.thumbnail && !item.title));
 });

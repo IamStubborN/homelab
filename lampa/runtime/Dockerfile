@@ -55,9 +55,17 @@ RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.s
     && strip --strip-unneeded -o /out/libgstmatroska.so build/gst/matroska/libgstmatroska.so \
     && echo "${version}" > /out/version
 
+FROM python@sha256:504679006065cdab9a85e983e269140d3c5a279492395a6863b25b1ffb377f86 AS timecode
+WORKDIR /build
+COPY --from=runtime-base /lampac/module/Sync/TimeCode/plugin.js original.js
+COPY patch-timecode.py timecode-owner.js ./
+RUN python patch-timecode.py original.js > plugin.js
+
 FROM runtime-base
 
 USER root
+
+COPY --from=timecode --chown=lampac:lampac /build/plugin.js /lampac/module/Sync/TimeCode/plugin.js
 
 COPY --from=matroska /out /tmp/matroska
 

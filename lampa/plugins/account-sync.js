@@ -1,19 +1,25 @@
 (function install() {
   'use strict';
+  if (window.homelabAccountSync || window.homelabAccountPending) return;
   // Public methods exist before native storage, favorites and menu are initialized.
   if (!window.appready) {
     var listener = window.Lampa && window.Lampa.Listener;
-    if (listener && typeof listener.follow === 'function') listener.follow('app', function (event) {
-      if (event.type === 'ready') install();
-    });
+    if (listener && typeof listener.follow === 'function') {
+      window.homelabAccountPending = true;
+      listener.follow('app', function (event) {
+        if (event.type !== 'ready') return;
+        window.homelabAccountPending = false;
+        install();
+      });
+    }
     return;
   }
 
-  if (window.homelabAccountSync) return;
   window.homelabAccountSync = true;
 
   var SPACING = 15000, DEBOUNCE = 300, WATCHDOG = 30000, QUIET = 10000;
   var account = Lampa.Account;
+  var nativeAt = -Infinity, socketOpen = false, STALE = 180000;
   var generation = 0, running = 0, watchdog, timer;
   var lastAttempt = -Infinity, quietUntil = -Infinity, announcing = false, rerun = false;
   var knownProfile = profileId();
@@ -21,7 +27,7 @@
 
   function profileId() {
     var current = account.Permit.account, profile = current && current.profile;
-    return profile && profile.id !== undefined && profile.id !== null ? String(profile.id) : '';
+    return profile && profile.id !== undefined && profile.id !== null ? JSON.stringify([current.id || current.email || current.token, String(profile.id)]) : '';
   }
 
   function active() {
@@ -60,6 +66,16 @@
     return true;
   }
 
+  function timelineEnabled() {
+    // Native hasPremium returns a day count, including zero before user data arrives.
+    try {
+      var user = account.Permit.user, premium = account.hasPremium && account.hasPremium();
+      if (!user || !user.id) return true;
+      if (account.Permit.account.id && String(user.id) !== String(account.Permit.account.id)) return true;
+      return premium !== false && premium !== 0;
+    } catch (_) { return true; }
+  }
+
   function sync() {
     if (running) { rerun = true; return; }
     if (!active()) return;
@@ -77,7 +93,7 @@
     }, WATCHDOG);
     try {
       var profile = profileId();
-      account.Timeline.update();
+      if (timelineEnabled()) account.Timeline.update();
       account.Bookmarks.update(function () {
         if (!release(id)) return;
         if (profileId() !== profile) return profileSwitched();
@@ -103,12 +119,27 @@
 
   function trigger() { schedule(DEBOUNCE); }
 
+  function checkStale() {
+    if (knownProfile !== profileId()) return profileSwitched();
+    var now = Date.now(), age = now - Math.max(nativeAt, socketOpen ? lastAttempt : -Infinity);
+    if (age < 0 || age >= STALE) trigger();
+  }
+
+  if (Lampa.Socket && Lampa.Socket.listener) {
+    Lampa.Socket.listener.follow('open', function () { socketOpen = true; trigger(); });
+    Lampa.Socket.listener.follow('close', function () { socketOpen = false; nativeAt = -Infinity; trigger(); });
+    Lampa.Socket.listener.follow('message', function () { socketOpen = true; });
+  }
+
   // Native code resets and reloads bookmarks per profile; stay out of its way and take a fresh snapshot.
   function profileSwitched() {
     knownProfile = profileId();
+    rerun = false;
     release(running);
+    nativeAt = -Infinity;
     snapshot = null;
     quietUntil = Date.now() + QUIET;
+    schedule(QUIET);
   }
 
   if (account.listener && typeof account.listener.follow === 'function') {
@@ -124,7 +155,12 @@
     if (announcing || !event || event.target !== 'favorite') return;
     if (event.reason === 'profile') quietUntil = -Infinity;
     if (profileId() !== knownProfile || !account.Permit.sync) return;
-    if (event.reason === 'profile' || event.reason === 'read' || event.reason === 'clear') { snapshot = signature(); return; }
+    if (event.reason === 'profile' || event.reason === 'read' || event.reason === 'clear') {
+      snapshot = signature();
+      nativeAt = Date.now();
+      if (event.reason === 'read') clearTimeout(timer);
+      return;
+    }
     if (event.reason !== 'update' || snapshot === null || !event.type || event.type === 'history' || !event.card) return;
     var keys = snapshot[event.type] = snapshot[event.type] || {}, key = cardKey(event.card);
     if (event.method === 'remove') delete keys[key];
@@ -134,10 +170,10 @@
   document.addEventListener('visibilitychange', trigger);
   window.addEventListener('focus', trigger);
   Lampa.Listener.follow('activity', function (event) {
-    if (event.type === 'start') trigger();
+    if (event.type === 'start') checkStale();
   });
-  Lampa.Activity.listener.follow('popstate', trigger);
+  Lampa.Activity.listener.follow('popstate', checkStale);
   Lampa.Player.listener.follow('destroy', trigger);
-  setInterval(trigger, 60000);
+  setInterval(checkStale, 60000);
   trigger();
 })();

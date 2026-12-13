@@ -1,11 +1,12 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {harness} = require('./ux-harness.cjs');
+const {harness, flush} = require('./ux-harness.cjs');
 
 function setup(t) {
   const h = harness(t), registry = {}, choices = {}, requests = [], requested = [], marks = [], subtitleCalls = [], recoveries = [], rendered = [];
   let active, component, playlist = [], waiting = false, closes = 0, render;
-  const callbacks = [], viewedIcons = new Map();
+  h.L.Select.opened = () => !!h.select();
+  const callbacks = {set: [], select: []}, viewedIcons = new Map();
   const storageSet = h.L.Storage.set;
   h.L.Storage.set = function (name, value, silent, error) {
     if (silent) { h.storage.set(name, value); return; }
@@ -14,8 +15,8 @@ function setup(t) {
   h.L.Storage.cache = (name, _max, empty) => h.L.Storage.get(name, empty).slice();
   h.L.Storage.remove = (name, value) => h.L.Storage.set(name, h.L.Storage.get(name, []).filter(entry => entry !== value));
   h.L.Template = {get: name => { assert.equal(name, 'icon_viewed'); return '<svg></svg>'; }};
-  h.L.PlayerPlaylist = {get: () => playlist, listener: {follow(name, callback) { assert.equal(name, 'set'); callbacks.push(callback); }}};
-  h.L.Player.playlist = value => { playlist = value; callbacks.forEach(callback => callback({playlist, position: Math.max(0, playlist.indexOf(h.work()))})); };
+  h.L.PlayerPlaylist = {get: () => playlist, listener: {follow(name, callback) { callbacks[name].push(callback); }, send(name, event) { callbacks[name].forEach(fn => fn(event)); }}};
+  h.L.Player.playlist = value => { playlist = value; callbacks.set.forEach(callback => callback({playlist, position: Math.max(0, playlist.indexOf(h.work()))})); };
   h.L.Player.close = () => { closes++; waiting = false; h.destroy(); playlist = []; };
   h.L.Utils.hash = value => 'hash-' + value;
   const roads = new Map();
@@ -63,15 +64,16 @@ function setup(t) {
   const files = [3, 1, 2].map(episode => ({season: 0, episode, method: 'call', title: 'Special ' + episode, voice_name: 'Preferred', url: 'resolver-' + episode,
     qualitys: {'2160p': 'catalog-4k', '1080p': 'catalog-fhd'}, subtitles: [{url: 'catalog-sub'}], segments: {skip: []}, thumbnail: '/still-' + episode + '.jpg'}));
   function result(episode) { return {url: 'fresh-' + episode, subtitles: [{url: 'sub-' + episode}], subtitles_call: 'subtitles-' + episode}; }
-  function select(index) {
-    const cell = playlist[index];
+  // The native handler takes a private wait lock for a function, released only by destroy.
+  h.L.PlayerPlaylist.listener.follow('select', ({item: cell}) => {
     function play() {
       const saved = playlist; waiting = false; h.destroy(); playlist = [];
       h.L.Player.play(cell); h.L.Player.playlist(saved); cell.callback?.();
     }
-    if (typeof cell.url === 'function') { if (!waiting) { waiting = true; cell.url(play); } } else play();
-  }
-  return {...h, files, requested, requests, marks, subtitleCalls, recoveries, rendered, select,
+    if (typeof cell.url === 'function') { if (!waiting) { waiting = true; cell.url(play); } } else if (typeof cell.url === 'string') play();
+  });
+  function select(index) { h.L.PlayerPlaylist.listener.send('select', {playlist, item: playlist[index], position: index}); }
+  return {...h, files, requested, requests, marks, subtitleCalls, recoveries, rendered, select, menu: h.select,
     movie, viewedIcons, redraw() { component.display(files); render(); }, active: () => active, component: () => component, playlist: () => playlist, waiting: () => waiting, closes: () => closes,
     leave() { active = {component: 'main'}; },
     resolve(stream, metadata) { const request = requests.shift(); request.done(stream === undefined ? result(request.file.episode) : stream, metadata); },
@@ -115,19 +117,36 @@ for (const changed of ['profile', 'activity', 'playback', 'component']) test(`a 
 });
 
 test('only the latest lazy Specials request may complete', async t => {
-  const h = setup(t); await h.open(); h.resolve(); h.tick(0); let old = 0, latest = 0;
-  h.playlist()[0].url(() => old++); h.playlist()[2].url(() => latest++);
-  h.resolve(); h.resolve(); assert.equal(old, 0); assert.equal(latest, 1);
+  const h = setup(t); await h.open(); h.resolve(); h.tick(0); h.select(0); h.select(2);
+  h.resolve(); assert.equal(h.work().episode, 2);
+  h.resolve(); assert.equal(h.work().episode, 3);
 });
 
-test('a failed Next clears the native wait through public close and offers the exact target at zero', async t => {
-  const h = setup(t); h.run('mods/HomelabSync/continue.js'); await h.open(); h.resolve(); h.tick(0);
-  h.video().currentTime = 42; h.videoEvent('timeupdate'); h.select(2); assert.equal(h.waiting(), true);
+for (const action of ['source', 'voice', 'retry', 'exit']) test('a failed Next preserves the working Special until explicit ' + action, async t => {
+  const h = setup(t), calls = [];
+  h.window.HomelabSources.recover = (...args) => { calls.push(args); return true; };
+  h.run('mods/HomelabSync/continue.js'); await h.open(); h.resolve(); h.tick(0);
+  const previous = h.work();
+  h.video().currentTime = 42; h.videoEvent('timeupdate'); h.select(2);
   h.resolve(false); h.tick(0);
-  assert.equal(h.closes(), 1); assert.equal(h.waiting(), false); assert.equal(h.recoveries.length, 1);
-  assert.equal(h.recoveries[0].item.season, 0); assert.equal(h.recoveries[0].item.episode, 3); assert.equal(h.recoveries[0].item.position, 0);
-  const observations = h.calls.filter(call => call.options.method === 'POST').map(call => JSON.parse(call.options.body));
-  assert.ok(observations.some(item => item.episode === 2 && item.position === 42)); assert.ok(observations.every(item => item.episode === 2));
+  assert.equal(h.closes(), 0); assert.equal(h.waiting(), false); assert.equal(h.work(), previous);
+  assert.equal(h.video().currentTime, 42); assert.equal(calls.length, 0);
+  assert.match(h.menu().title, /3/);
+  h.choose(h.menu().items.find(item => item.action === action));
+  if (action === 'exit') {
+    assert.equal(h.closes(), 1);
+    const observations = h.calls.filter(call => call.options.method === 'POST').map(call => JSON.parse(call.options.body));
+    assert.ok(observations.some(item => item.episode === 2 && item.position === 42));
+    assert.ok(observations.every(item => item.episode === 2));
+    return;
+  }
+  if (action === 'retry') {
+    assert.deepEqual(h.requested, [2,3,3]); h.resolve(); assert.equal(h.work().episode, 3); return;
+  }
+  assert.equal(calls.length, 1); const [work, snapshot, same] = calls[0];
+  assert.equal(work, previous); assert.equal(same, false);
+  assert.equal(snapshot.target, h.playlist()[2]); assert.equal(snapshot.position, 0); assert.equal(snapshot.duration, 0);
+  assert.equal(snapshot.otherVoice, action === 'voice');
 });
 
 test('manual Specials get the same adapter while positive seasons keep the native playlist', async t => {
@@ -137,12 +156,11 @@ test('manual Specials get the same adapter while positive seasons keep the nativ
 });
 
 
-test('failed Next without the recovery picker opens native source selection without autoplay', async t => {
+test('failed Next without the picker allows another selection and never locks native Next', async t => {
   const h = setup(t); await h.open(); h.resolve(); h.tick(0); h.window.HomelabSources = undefined;
   h.select(2); h.resolve(false); h.tick(0);
-  assert.equal(h.closes(), 1); assert.equal(h.waiting(), false); assert.equal(h.work(), null);
-  assert.equal(h.active().component, 'lampac'); assert.equal(h.active().lampac_custom_select, 'kinobase');
-  assert.equal(h.active().homelab_online_intent, undefined); assert.deepEqual(h.requested, [2, 3]);
+  assert.equal(h.closes(), 0); assert.equal(h.waiting(), false); assert.equal(h.work().episode, 2);
+  h.menu().onBack(); h.select(0); h.resolve(); assert.equal(h.work().episode, 1);
 });
 
 test('deferred Specials repair does not replace a different playlist', async t => {
@@ -239,4 +257,68 @@ for (const existing of [true, false]) test(`a full native viewed cache publishes
   const values = h.L.Storage.get('online_view');
   assert.equal(values.length, 5000); assert.ok(values.includes(canonical)); assert.ok(!values.includes(legacy));
   assert.ok(changes.every(value => !value.includes(legacy)), 'closed native cache trims must not publish the ambiguous value');
+});
+
+test('a resolver that never reports failure times out and cannot replace a retried Special', async t => {
+  const h = setup(t); await h.open(); h.resolve(); h.tick(0);
+  h.select(2); h.tick(30000);
+  assert.equal(h.work().episode, 2); assert.equal(h.waiting(), false);
+  h.choose(h.menu().items.find(item => item.action === 'retry'));
+  h.resolve(); assert.equal(h.work().episode, 2);
+  h.resolve(); assert.equal(h.work().episode, 3);
+});
+
+test('a profile round trip cancels a pending Special, even with the original playlist still present', async t => {
+  const h = setup(t); await h.open(); h.resolve(); h.tick(0); h.select(2);
+  h.profile('other'); h.profile('a'); h.resolve(); h.tick(30000);
+  assert.equal(h.work().episode, 2); assert.equal(h.menu(), null);
+});
+
+for (const abandon of [false, true]) test('defer failed Next behind subtitles, abandoned=' + abandon, async t => {
+  const h = setup(t); await h.open(); h.resolve(); h.tick(0); h.select(2);
+  const subs = {title: 'Subs'}; h.L.Select.show(subs); h.resolve(false); h.tick(0);
+  assert.equal(h.menu(), subs);
+  if (abandon) { h.profile('other'); h.profile('a'); }
+  h.L.Select.closeAll(); h.L.Controller.toggle('player'); h.tick(31000);
+  if (abandon) return assert.equal(h.menu(), null);
+  assert.match(h.menu().title, /Спецвыпуск 3/);
+});
+
+test('Back after profile switch releases the stale Select controller without launching anything', async t => {
+  const h = setup(t); await h.open(); h.resolve(); h.tick(0); h.select(2); h.resolve(false);
+  const menu = h.menu(); h.profile('other'); h.L.Select.closeAll();
+  assert.equal(h.L.Controller.enabled().name, 'select');
+  menu.onBack(); h.tick(0);
+  assert.equal(h.L.Controller.enabled().name, 'player'); assert.equal(h.menu(), null);
+  assert.equal(h.work().episode, 2); assert.equal(h.closes(), 0);
+});
+
+for (const mode of ['other', 'roundtrip', 'before', 'cached']) test('Special prefetch belongs to the original profile generation: ' + mode, async t => {
+  const h = setup(t); h.L.PlayerPlaylist.position = () => 1;
+  h.files[0].url = '/lite/special-3'; await h.open(); h.resolve(); h.tick(0);
+  Object.assign(h.video(), {duration: 300, currentTime: 222});
+  if (mode !== 'before') h.videoEvent('timeupdate');
+  const request = h.calls.find(e => e.url.includes('/lite/special-3'));
+  if (mode !== 'before') assert.ok(request);
+  if (mode === 'cached') { request.finish({url: 'for-A'}); await flush(); }
+  h.profile('other'); if (mode === 'roundtrip' || mode === 'before') h.profile('a');
+  if (request && mode !== 'cached') {
+    request.finish({url: 'for-A', quality: {'1080p': 'old-quality'}}); await flush();
+    assert.equal(request.options.signal.aborted, true);
+  }
+  h.videoEvent('timeupdate');
+  assert.equal(h.calls.filter(e => e.url.includes('/lite/special-3')).length, mode === 'before' ? 0 : 1);
+  assert.equal(h.playlist()[2].url, null);
+  h.select(2); assert.equal(h.work().episode, 2); assert.deepEqual(h.requested, [2]);
+});
+
+test('fresh Special prefetch is consumed only by the owning playlist selection', async t => {
+  const h = setup(t); h.L.PlayerPlaylist.position = () => 1;
+  h.files[0].url = '/lite/special-3'; await h.open(); h.resolve(); h.tick(0);
+  Object.assign(h.video(), {duration: 300, currentTime: 222}); h.videoEvent('timeupdate');
+  h.calls.find(e => e.url.includes('/lite/special-3')).finish({url: 'for-A', quality: {'1080p': 'selected'}});
+  await flush();
+  assert.equal(h.playlist()[2].url, null);
+  h.select(2); assert.equal(h.work().episode, 3); assert.equal(h.work().url, 'selected');
+  assert.deepEqual(h.requested, [2]);
 });

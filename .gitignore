@@ -225,10 +225,7 @@ hermes/.superpowers/
 # Wiki Syncthing runtime state (not source)
 wiki/syncthing/home/
 
-# Live family wiki vault is on the Docker host, not in this clone.
-# Canonical path (T3): /mnt/internal/wiki. The old plan default
-# /opt/data/wiki is wrong on this host; ignore both as a safety net if
-# those trees ever appear under the clone.
+# Guard against accidental copies of the example wiki storage trees.
 # Do NOT ignore the tracked wiki/ module (compose.yml, rclone/, README,
 # Dockerfile, bootstrap script). health/secrets/obsidian/ is already
 # covered by **/secrets/.

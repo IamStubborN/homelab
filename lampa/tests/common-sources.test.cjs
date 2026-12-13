@@ -25,7 +25,7 @@ function setup(t, options = {}) {
         const type = body && body.__type !== undefined ? body.__type : typeof body === 'string' ? /^#EXTM3U/.test(body) ? 'application/vnd.apple.mpegurl' : 'text/html' : 'application/json; charset=utf-8';
         const length = body && body.__length !== undefined ? body.__length : String(text.length);
         job.read = false;
-        resolve({ok: status < 400, status, headers: {get: name => name.toLowerCase() === 'content-type' ? type : name.toLowerCase() === 'content-length' ? length : null}, text: async () => { job.read = true; return text; }}); }};
+        resolve({ok: status < 400, status, redirected: !!body?.__redirect, url: body?.__redirect || url, headers: {get: name => name.toLowerCase() === 'content-type' ? type : name.toLowerCase() === 'content-length' ? length : null}, text: async () => { job.read = true; return text; }}); }};
       if (!noAbort) options.signal.addEventListener('abort', () => { if (!settled) { settled = true; active--; reject(new Error('aborted')); }});
       requests.push(job);
     });
@@ -452,7 +452,7 @@ test('rch/ws handshakes, auth and quota answers keep a row available; only "not 
   h.search.cancel();
 });
 
-test('only measured qualities and own 404/410 are cached, for 30 minutes', async t => {
+test('own 404/410 retry after a minute while auth errors are never cached', async t => {
   const h = setup(t), row = await probeFixture(h, [['Studio A', '/lite/one/video?f=a'], ['Studio B', '/lite/one/video?f=b'], ['Studio C', '/lite/one/video?f=c']]);
   await h.finish('/lite/one/video', {__status: 410});
   await h.finish('/lite/one/video', {__status: 401});
@@ -468,9 +468,9 @@ test('only measured qualities and own 404/410 are cached, for 30 minutes', async
   let again = await reopen();
   assert.equal(again.search.rows.find(r => r.voice === 'Studio A').unavailable, true, 'own 410 comes from the cache');
   assert.deepEqual(again.probed, ['b', 'c'], 'auth failures and error texts are asked again');
-  h.tick(31 * 60000);
+  h.tick(60000);
   again = await reopen();
-  assert.ok(again.probed.includes('a'), 'the cache expires after 30 minutes');
+  assert.ok(again.probed.includes('a'), 'the negative cache expires after one minute');
 });
 
 test('a search probes at most 12 leaders; alternates are probed only on request, within 24 in total', async t => {
@@ -551,6 +551,7 @@ test('measured results are cached for the session, so a reopened picker does not
     assert.equal(h.requests.filter(r => r.url.pathname === '/lite/one/video').length, 1, 'no second probe');
     const cached = again.rows.find(r => r.voice === 'Studio A');
     assert.deepEqual(Array.from(cached.qualities), [height || 2160, 1080]); assert.equal(cached.measured, true);
+    assert.ok(cached.available.includes(1080));
     again.cancel();
   }
 });
@@ -613,7 +614,7 @@ test('abbreviated studio labels join their studio', t => {
   assert.equal(key('Неизвестно'), ''); assert.equal(canon('delete').label, 'Озвучка не указана');
 });
 
-test('a finished search is reused for ten minutes unless refreshed', async t => {
+test('a finished search is reused while fresh unless refreshed', async t => {
   const h = setup(t); await h.start();
   h.parser[0].done({Results: []});
   h.pages.set('one', {'.videos__item': [{method: 'play', text: '3 серия', season: 2, episode: 3, voice_name: 'Studio A', url: '/media', quality: {'1080p': '/media'}}]});
@@ -714,7 +715,8 @@ test('the household quality log replaces claims it has measured and doubts provi
   await h.finish('/lite/x/video', {method: 'play', url: '/proxy/a.m3u8', quality: {'2160p': '/proxy/a.m3u8'}});
   await h.finish('/proxy/a.m3u8', '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\na.m3u8\n');
   assert.deepEqual(Array.from(row('Studio A').qualities), [720]); assert.equal(row('Studio A').doubtful, false);
-  assert.deepEqual(reports.map(args => Array.from(args).slice(1)), [['one', 2, 'Studio A', 2160, 720, 'probe']]);
+  assert.deepEqual(reports.map(args => Array.from(args).slice(1,7)), [['one', 2, 'Studio A', 2160, 720, 'probe']]);
+  assert.deepEqual(Array.from(reports[0][7].available), [720]);
   search.cancel();
 });
 
@@ -769,4 +771,128 @@ test('cancellation and timeout release manual track checks even when the TV igno
   assert.ok(next.voices(next.rows[0]));
   assert.equal(next.rows[0].voiceProbe, 'pending', 'neither obsolete result entered the cache');
   next.cancel();
+});
+
+test('reopened search can still resolve lazy alternatives and rechecks missing sources after a minute', async t => {
+  const h = setup(t); await h.start(); h.parser[0].done({Results: []});
+  h.pages.set('a', {'.videos__item': ['a','b'].map(id => ({method:'call', voice_name:id, season:2, episode:3, url:'/lite/video/' + id}))});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'a');
+  h.search.probe([h.search.rows[0]]); await h.finish('/lite/video/a', {__status:404}); h.search.cancel();
+  function reopen() {
+    const next = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
+    next.start(); next.probe(next.rows, true); return next;
+  }
+  const again = reopen(); await h.finish('/lite/video/b', {__status:403});
+  assert.equal(h.requests.filter(job => job.url.pathname === '/lite/video/a').length, 1);
+  again.cancel(); h.tick(60000);
+  const later = reopen(); await h.finish('/lite/video/a', '#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=1920x1080\na');
+  assert.ok(!later.rows[0].unavailable); assert.equal(later.rows[0].qualities[0], 1080);
+  assert.equal(h.parser.length, 1);
+});
+
+test('one shared background refresh from minute two retains complete results until replacement', async t => {
+  const h = setup(t); await h.start();
+  h.parser[0].done({Results:[{Link:'magnet:first', Title:'First'}]}); await h.finish('/lite/events', []); h.search.cancel();
+  h.tick(120000);
+  function open() {
+    const next = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
+    next.start(); return next;
+  }
+  const a = open(), b = open(); await flush();
+  assert.equal(a.rows[0].release.Title, 'First'); assert.equal(h.parser.length, 2);
+  assert.equal(h.requests.length, 2);
+  a.cancel(); assert.equal(h.requests.at(-1).options.signal.aborted, false);
+  h.parser[1].done({Results:[{Link:'magnet:new', Title:'New'}]});
+  assert.equal(b.rows[0].release.Title, 'First');
+  await h.finish('/lite/events', []); assert.equal(b.rows[0].release.Title, 'New');
+  b.cancel(); h.tick(600000);
+  const expired = open(); assert.equal(expired.rows.length, 0); assert.equal(h.parser.length, 3);
+});
+
+test('recovery targets a failed next episode and can request different voices', t => {
+  const h = setup(t), pushes = [], work = {card:h.movie, season:0, episode:2}, activity = {};
+  let opened = true;
+  h.L.Player = {opened: () => opened, playdata: () => work, close() { opened = false; }};
+  h.L.Activity = {active: () => activity, push: value => pushes.push(value)};
+  const target = {...work, episode:3, homelab_online:{provider:'one',voice:'Studio A'}};
+  assert.ok(h.window.HomelabSources.recover(work, {target, otherVoice:true}, false)); h.tick(0);
+  const recovery = pushes[0].homelab_recovery;
+  assert.equal(recovery.season, 0); assert.equal(recovery.episode, 3);
+  assert.equal(recovery.voice, ''); assert.equal(recovery.excludeVoice, 'Studio A');
+  assert.equal(recovery.excludeProvider, 'one');
+});
+
+test('last parser response is cached as a complete batch, including more than one release', async t => {
+  const h = setup(t); await h.start();
+  await h.finish('/lite/events', []);
+  h.parser[0].done({Results:['a','b'].map(id => ({Title:'Series S02', Link:'magnet:' + id}))});
+  h.search.cancel();
+  const again = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
+  again.start(); assert.equal(again.rows.length, 2);
+});
+
+test('one-minute failure cache applies to a negative probe and never suppresses a positive measurement for longer', async t => {
+  const h = setup(t), reports = [];
+  const search = qualityLog(h, {rows:{}, providers:{}}, reports);
+  search.start(); await flush(); h.parser[0].done({Results:[]});
+  h.pages.set('a', {'.videos__item': [{method:'call', voice_name:'A', season:2, episode:3, url:'/lite/video'}]});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one','a');
+  search.probe(search.rows); await h.finish('/lite/video', {__status:404});
+  assert.equal(reports.length, 1); assert.equal(reports[0][7].error, 'source');
+  search.cancel();
+  const next = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
+  next.start(); next.probe(next.rows); h.tick(2000); await flush();
+  assert.equal(reports.length, 1); assert.equal(h.requests.length,3);
+  assert.equal(next.rows[0].unavailable,true);
+});
+
+test('profile settings API owns source preferences when present', t => {
+  const h = setup(t), writes = [];
+  h.window.HomelabSync.preferences = {get: key => key === 'sources' && {quality:720, subs:true}, set: (key, value) => writes.push([key, value.quality, value.subs])};
+  assert.equal(h.window.HomelabSources.preferences().quality, 720);
+  h.window.HomelabSources.preferences({quality:1080});
+  assert.deepEqual(writes, [['sources', 1080, true]]);
+});
+
+test('a direct play row defaulting to 1080p only measures its 4K option', async t => {
+  const h = setup(t), reports = [], search = qualityLog(h, {rows:{}, providers:{}}, reports);
+  search.start(); await flush();
+  h.pages.set('a', {'.videos__item': [{method:'play', voice_name:'A', season:2, episode:3, url:'/proxy/low.m3u8',
+    quality:{'1080p':'/proxy/low.m3u8', '2160p':'/proxy/top.m3u8'}}]});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one','a');
+  search.probe(search.rows);
+  await h.finish('/proxy/top.m3u8', '#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=3840x2160\na');
+  assert.equal(h.requests.some(job => job.url.pathname === '/proxy/low.m3u8'), false);
+  assert.deepEqual(reports.map(args => args.slice(4,7)), [[2160,2160,'probe']]);
+  assert.deepEqual(Array.from(search.rows[0].available), [2160,1080]);
+});
+
+for (const redirected of [false,true]) test('one probe per provider URL, external redirects never count as a refusal, redirected=' + redirected, async t => {
+  const h = setup(t), reports = [], search = qualityLog(h, {rows:{}, providers:{}}, reports);
+  search.start(); await flush();
+  h.pages.set('a', {'.videos__item': ['a','b','c'].map(voice_name => ({method:'play', voice_name, season:2, episode:3, url:'/proxy/a.m3u8'}))});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one','a');
+  search.probe(search.rows);
+  await h.finish('/proxy/a.m3u8', {__status:404, __redirect:redirected && 'https://cdn.test/foreign'});
+  assert.equal(h.requests.filter(job => job.url.pathname === '/proxy/a.m3u8').length, 1);
+  assert.equal(reports.length, redirected ? 0 : 1);
+  assert.ok(search.rows.every(row => !!row.unavailable === !redirected));
+});
+
+for (const ids of [false, true]) test('unresolved profile ends search before parser or online requests, external IDs=' + ids, async t => {
+  const h = setup(t), sync = h.window.HomelabSync, original = sync.url;
+  if (!ids) delete h.movie.imdb_id;
+  if (!ids) h.profile('');
+  sync.url = () => null;
+  let notified = 0;
+  const search = new h.window.HomelabSources.Search(h.movie, h.selection, () => notified++);
+  search.start(); await flush();
+  assert.equal(search.onlinePending, false); assert.equal(search.torrentPending, false);
+  assert.equal(search.rows.length, 0); assert.match(search.errors[0], /профил/i); assert.equal(notified, 1);
+  assert.equal(h.parser.length, 0); assert.equal(h.requests.length, 0);
+  search.cancel(); search.resumeVoices(); assert.equal(search.checking(), 0);
+  sync.url = original; h.profile('profile-a');
+  const retry = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
+  retry.start(); await flush(); assert.equal(h.parser.length, 1); assert.equal(h.requests.length, 1);
+  retry.cancel();
 });

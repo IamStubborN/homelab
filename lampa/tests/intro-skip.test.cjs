@@ -16,21 +16,36 @@ function lampa(t, answers = {}, sync) {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const events = bus(), requests = [], plays = [], loading = [];
   let playlist = [], current, audioPhase;
+  const video = {currentTime: 0, duration: 1500}, seeks = [], buttons = [], settings = [], stored = {};
+  let controller = 'player';
+  function jQuery(markup) {
+    const node = {0: {}, length: 1, appendTo() { if (markup.includes('<button')) buttons.push(this); return this; },
+      remove() { this.removed = true; }, text(label) { this.label = label; return this; },
+      on(name, fn) { this[name] = fn; return this; }};
+    return node;
+  }
   const L = {
-    PlayerVideo: {listener: bus()},
+    Utils: {hash: value => value === 'alpha' ? '1' : '2'},
+    Controller: {listener: bus(), enabled: () => ({name: controller, controller: L.Controller[controller]}),
+      trigger(command) { this[controller]?.[command]?.(); }, add(name, api) { this[name] = api; },
+      toggle(name) { this[controller]?.gone?.(name); controller = name; this[name]?.toggle?.(); this.listener.send('toggle', {name}); }, collectionSet() {}, collectionFocus() {}},
+    SettingsApi: {addParam: param => settings.push(param)},
+    Storage: {get: key => stored[key], set(key, value) { stored[key] = value; }},
+    PlayerVideo: {listener: bus(), video: () => video, to: n => seeks.push(n)},
     HomelabGstAudio: {subscribe(fn) { audioPhase = fn; }},
-    Player: {listener: events, playdata: () => current, play(data) {
+    Player: {render: () => ({}), listener: events, playdata: () => current, play(data) {
       let run = true;
       events.send('create', {data, abort: () => { run = false; }});
       if (!run) return;
-      plays.push(JSON.parse(JSON.stringify(data.segments || null)));
+      L.native = structuredClone(data.segments || null);
       current = data; events.send('start', data);
+      plays.push(JSON.parse(JSON.stringify(data.segments || null)));
     }},
-    PlayerPlaylist: {get: () => playlist},
+    PlayerPlaylist: {get: () => playlist, canNext: () => playlist.length > 1, next: () => seeks.push('next')},
     Loading: {start(cancel) { loading.push('start'); L.cancel = cancel; }, stop() { loading.push('stop'); }},
   };
   const signals = [];
-  const window = {Lampa: L, HomelabSync: sync, AbortController, fetch(url, options) {
+  const window = {jQuery, Lampa: L, HomelabSync: sync, AbortController, fetch(url, options) {
     signals.push(options.signal);
     requests.push(url);
     const host = Object.keys(answers).find(prefix => url.startsWith(prefix));
@@ -38,24 +53,35 @@ function lampa(t, answers = {}, sync) {
     return Promise.resolve({ok: !!body, json: () => Promise.resolve(typeof body === 'function' ? body(url) : body)});
   }};
   vm.runInNewContext(source, {window, Lampa: L, AbortController, setTimeout, clearTimeout, Date, Promise, Object, Array, Math, isFinite, JSON});
-  return {L, window, requests, signals, plays, loading, phase: type => audioPhase?.({type, work: current}), setPlaylist: list => { playlist = list; }};
+  return {L, window, video, seeks, settings, stored, jQuery, button: () => buttons.find(b => !b.removed),
+    time(current, duration = 1500) {
+      Object.assign(video, {currentTime: current, duration});
+      L.PlayerVideo.listener.send('timeupdate', {current, duration});
+    }, requests, signals, plays, loading, phase: type => audioPhase?.({type, work: current}), setPlaylist: list => { playlist = list; }};
 }
 
 const show = {id: 1429, name: 'Fictional Show', original_name: 'Fictional Show', genre_ids: [16], original_language: 'ja'};
 const INTRODB = 'https://api.theintrodb.org/', ANIZIP = 'https://api.ani.zip/', ANISKIP = 'https://api.aniskip.com/';
 
-test('an episode start waits for TheIntroDB and plays with its intro, recap and credits', async t => {
+test('a cold start is immediate and late recap, intro and credits are actionable', async t => {
   const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 123435, end_ms: 215464}], recap: [{start_ms: null, end_ms: 23000}],
     credits: [{start_ms: 1435007, end_ms: null}], preview: [{start_ms: 1432000, end_ms: null}]}});
   h.L.Player.play({url: 'video-1', card: show, season: 1, episode: 1});
-  assert.equal(h.plays.length, 0, 'the start is held for the lookup');
+  assert.deepEqual(h.plays, [null]);
+  h.setPlaylist([{}, {}]); h.time(10);
   assert.match(h.requests[0], /tmdb_id=1429&season=1&episode=1$/);
   await flush(); await flush();
-  assert.deepEqual(h.plays[0], {ad: [], skip: [{start: 0, end: 23}, {start: 123.4, end: 215.5}, {start: 1432, end: 86400}]});
-  assert.deepEqual(h.loading, ['start', 'stop']);
+  assert.deepEqual(h.loading, []);
+  for (const [at, text, to] of [[10, /повтор/, 23], [130, /заставку/, 215.5], [1440, /Следующая серия/, 'next']]) {
+    h.time(at);
+    assert.match(h.button().label, text);
+    h.button()['hover:enter']();
+    assert.equal(h.seeks.at(-1), to);
+  }
+  assert.equal(h.plays.length, 1);
 });
 
-test('a slow database never holds the start for more than 1.5 seconds, and the answer is kept', async t => {
+test('a slow database response is cached without replaying or mutating segments', async t => {
   let release;
   const h = lampa(t, {[INTRODB]: () => new Promise(resolve => { release = resolve; })});
   h.L.Player.play({url: 'video-2', card: show, season: 1, episode: 2});
@@ -63,7 +89,7 @@ test('a slow database never holds the start for more than 1.5 seconds, and the a
   assert.deepEqual(h.plays, [null]);
   await flush(); release({intro: [{start_ms: 60000, end_ms: 150000}]}); await flush(); await flush();
   h.L.Player.play({url: 'video-2', card: show, season: 1, episode: 2});
-  assert.deepEqual(h.plays[1], {ad: [], skip: [{start: 60, end: 150}]}, 'a later start uses the cached answer at once');
+  h.time(65); h.button()['hover:enter'](); assert.deepEqual(h.seeks, [150]);
   assert.equal(h.requests.length, 1);
 });
 
@@ -73,18 +99,11 @@ test('anime without TheIntroDB data falls back to AniSkip only for an episode an
   h.L.Player.play({url: 'v7', card: show, season: 1, episode: 7});
   for (let i = 0; i < 6; i++) await flush();
   assert.match(h.requests[2], /skip-times\/21\/7\?/);
-  assert.deepEqual(h.plays[0], {ad: [], skip: [{start: 13.9, end: 123.8}]});
+  h.time(15); h.button()['hover:enter'](); assert.deepEqual(h.seeks, [123.8]);
   h.L.Player.play({url: 'v8', card: show, season: 1, episode: 8});
   for (let i = 0; i < 6; i++) await flush();
-  assert.deepEqual(h.plays[1], null, 'an unmapped episode is not guessed');
+  h.time(15); assert.equal(h.button(), undefined, 'an unmapped episode is not guessed');
   assert.equal(h.requests.filter(url => url.startsWith(ANIZIP)).length, 1, 'the mapping is fetched once per show');
-});
-
-test('Back on the loading layer cancels the held start', async t => {
-  const h = lampa(t, {[INTRODB]: () => new Promise(() => {})});
-  h.L.Player.play({url: 'v', card: show, season: 1, episode: 3});
-  h.L.cancel(); t.mock.timers.tick(2000);
-  assert.equal(h.plays.length, 0);
 });
 
 test('movies, torrents and provider segments start at once', async t => {
@@ -106,7 +125,7 @@ test('the next episode is looked up while the current one plays', async t => {
   assert.match(h.requests[1], /season=1&episode=2$/);
   await flush(); await flush();
   h.L.Player.play({url: 'b', card: show, season: 1, episode: 2});
-  assert.deepEqual(h.plays[1], {ad: [], skip: [{start: 30, end: 120}]}, 'no wait for the next episode');
+  h.time(35); h.button()['hover:enter'](); assert.deepEqual(h.seeks, [120]);
 });
 
 test('SkipDB answers by IMDb id from Lampac when TheIntroDB has nothing', async t => {
@@ -118,7 +137,7 @@ test('SkipDB answers by IMDb id from Lampac when TheIntroDB has nothing', async 
   for (let i = 0; i < 8; i++) await flush();
   assert.ok(h.requests.includes('https://lampac.test/externalids?uid=u1&id=1429&serial=1'));
   assert.ok(h.requests.includes('https://api.skipdb.tv/api/segments?imdb_id=tt0000001&season=2&episode=3'));
-  assert.deepEqual(h.plays[0], {ad: [], skip: [{start: 193, end: 283}, {start: 1276, end: 86400}]});
+  h.time(200); h.button()['hover:enter'](); assert.deepEqual(h.seeks, [283]);
   h.L.Player.play({url: 's4', card: film, season: 2, episode: 4});
   assert.equal(h.requests.filter(url => url.includes('externalids')).length, 1, 'the IMDb id is looked up once per show');
 });
@@ -127,7 +146,7 @@ test('TheIntroDB wins over SkipDB when both have timestamps', async t => {
   const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 10000, end_ms: 20000}]}, 'https://api.skipdb.tv/': {segments: {intro: {start_ms: 50000, end_ms: 90000}}}});
   h.L.Player.play({url: 'w', card: Object.assign({imdb_id: 'tt0000002'}, show), season: 1, episode: 9});
   for (let i = 0; i < 6; i++) await flush();
-  assert.deepEqual(h.plays[0], {ad: [], skip: [{start: 10, end: 20}]});
+  h.time(15); h.button()['hover:enter'](); assert.deepEqual(h.seeks, [20]);
 });
 
 test('an episode switch inside the player and an external player are never held', async t => {
@@ -138,7 +157,7 @@ test('an episode switch inside the player and an external player are never held'
   assert.deepEqual(h.loading, []);
 });
 
-for (const action of ['replace', 'destroy']) test(action + ' invalidates a delayed start and its late response', async t => {
+for (const action of ['replace', 'destroy']) test(action + ' invalidates a late response', async t => {
   let release;
   const h = lampa(t, {[INTRODB]: () => new Promise(resolve => { release = resolve; })});
   h.L.Player.play({card: show, season: 1, episode: 1});
@@ -166,11 +185,13 @@ test('rejects empty, partial and malformed AniSkip intervals and keeps provider 
     {startTime: false, endTime: 8}, {startTime: '', endTime: 8}, {startTime: -1, endTime: 8},
     {startTime: 23, endTime: 10}, {startTime: 9, endTime: 999999}, {startTime: 30, endTime: 90}];
   const h = lampa(t, {[INTRODB]: {}, [ANIZIP]: {mappings: {mal_id: 21}, episodes: {7: {seasonNumber: 1, episodeNumber: 7}}},
-    [ANISKIP]: {found: true, results: intervals.map(interval => ({interval}))}});
+    [ANISKIP]: {found: true, results: intervals.map(interval => ({interval, skipType: 'op'}))}});
   const segments = {ad: [{start: 2, end: 3}], label: 'provider'};
   h.L.Player.play({card: show, season: 1, episode: 7, segments});
   await flush();
-  assert.deepEqual(h.plays[0], {...segments, skip: [{start: 30, end: 90}]});
+  assert.deepEqual(h.plays[0], {ad: [{start: 2, end: 3}], label: 'provider'});
+  h.time(5); assert.equal(h.button(), undefined);
+  h.time(35); h.button()['hover:enter'](); assert.deepEqual(h.seeks, [90]);
 });
 
 test('closing during prefetch aborts the request and prevents the fallback chain', async t => {
@@ -186,7 +207,7 @@ test('closing during prefetch aborts the request and prevents the fallback chain
   assert.equal(h.requests.length, 1);
 });
 
-for (const late of [false, true]) test('a profile round trip cannot resurrect a held start with ' + (late ? 'late' : 'early') + ' sync', t => {
+for (const late of [false, true]) test('a profile round trip cancels the lookup with ' + (late ? 'late' : 'early') + ' sync', t => {
   let profile = 'a', changed, subscriptions = 0;
   const sync = {scope: () => profile, subscribe(fn) { changed = fn; subscriptions++; }};
   const h = lampa(t, {[INTRODB]: () => new Promise(() => {})}, late ? undefined : sync);
@@ -194,7 +215,7 @@ for (const late of [false, true]) test('a profile round trip cannot resurrect a 
   h.L.Player.play({card: show, season: 1, episode: 1});
   profile = 'b'; changed?.(); profile = 'a'; changed?.();
   t.mock.timers.tick(1500);
-  assert.equal(h.plays.length, 0);
+  assert.equal(h.plays.length, 1);
   assert.equal(h.signals[0].aborted, true);
   h.L.Player.play({url: 'movie'});
   assert.equal(subscriptions, 1);
@@ -205,6 +226,7 @@ test('malformed provider timestamps cannot create a whole-episode skip', async t
     recap: [{start_ms: null, end_ms: null}], credits: [{start_ms: 0, end_ms: null}]}});
   h.L.Player.play({card: show, season: 1, episode: 3});
   await flush();
+  h.time(15); assert.equal(h.button(), undefined);
   assert.deepEqual(h.plays, [null]);
 });
 
@@ -251,4 +273,331 @@ for (const fails of [false, true]) test('HLS failure precedes native fallback to
   if (fails) { h.phase('recovering'); h.phase('failed'); }
   t.mock.timers.tick(15000);
   assert.equal(h.requests.length, fails ? 0 : 1);
+});
+
+const endpoint = 'https://lampac.test/homelab-sync/timings';
+const intro = {type: 'intro', start: 5, end: 80, trusted: true};
+function aggregate(t, overrides = {}, auto = true, duration = 1500) {
+  const values = {intro_auto: auto};
+  const h = lampa(t, {[endpoint]: {version: 1, id: show.id, season: 1, episode: 1,
+    duration: 1500, segments: [intro], ...overrides}}, {
+    url: path => 'https://lampac.test' + path + '?uid=u1',
+    preferences: {get: key => values[key], set(key, value) { values[key] = value; }}
+  });
+  h.window.homelabSyncConfig = {timings: 1};
+  h.L.Player.play({card: {...show, imdb_id: 'tt0000001'}, season: 1, episode: 1});
+  h.time(10, duration);
+  return {...h, values};
+}
+
+test('the aggregate request uses the actual cut and waits three seconds before seeking', async t => {
+  const h = aggregate(t);
+  await flush();
+  assert.equal(h.requests.length, 1);
+  assert.match(h.requests[0], /timings\?uid=u1&id=1429&season=1&episode=1&anime=1&imdb=tt0000001&duration=1500/);
+  assert.match(h.button().label, /Отменить.*3/);
+  t.mock.timers.tick(2999); assert.deepEqual(h.seeks, []);
+  t.mock.timers.tick(1); assert.deepEqual(h.seeks, [80]);
+  assert.equal(h.button(), undefined);
+});
+
+for (const action of ['cancel', 'pause', 'seek', 'destroy', 'changed episode', 'different cut', 'other menu']) {
+  test(action + ' prevents a pending automatic seek', async t => {
+    const h = aggregate(t);
+    await flush();
+    if (action === 'cancel') h.button()['hover:enter']();
+    if (action === 'pause') h.video.paused = true;
+    if (action === 'seek') h.video.currentTime = 100;
+    if (action === 'destroy') h.L.Player.listener.send('destroy');
+    if (action === 'changed episode') h.L.Player.playdata().episode++;
+    if (action === 'different cut') h.video.duration += 60;
+    if (action === 'other menu') h.L.Controller.toggle('select');
+    t.mock.timers.tick(4000);
+    assert.deepEqual(h.seeks, []);
+    if (action === 'cancel') {
+      h.time(15); assert.match(h.button().label, /Пропустить/);
+      h.button()['hover:enter'](); assert.deepEqual(h.seeks, [80]);
+    }
+  });
+}
+
+for (const invalid of [{id: 20}, {season: 2}, {episode: 2}, {version: 2}, {segments: [
+  {...intro, start: -1}, {...intro, end: 1501}, {...intro, start: '1'}, {...intro, end: 4},
+  {...intro, start: 0, end: 1500}, {...intro, type: 'unknown'}]}]) {
+  test('ignores malformed or mismatched aggregate ' + Object.keys(invalid)[0], async t => {
+    const h = aggregate(t, invalid);
+    await flush(); assert.equal(h.button(), undefined);
+    assert.equal(h.requests.length, 1);
+  });
+}
+
+test('trusted post-credits scenes are offered manually during credits', async t => {
+  const h = aggregate(t, {segments: [{type: 'credits', start: 1400, end: 1460, trusted: false}, {type: 'postcredits', start: 1460, end: 1490, trusted: true}]});
+  await flush(); h.time(1410);
+  assert.match(h.button().label, /после титров/);
+  h.button()['hover:enter'](); assert.deepEqual(h.seeks, [1460]);
+  h.setPlaylist([{}, {}]);
+  h.time(1460); assert.equal(h.button(), undefined);
+  h.time(1495); assert.match(h.button().label, /Следующая серия/);
+});
+
+test('untrusted intervals stay manual and the setting writes to the profile', async t => {
+  const h = aggregate(t, {segments: [{...intro, trusted: false}]});
+  await flush(); t.mock.timers.tick(4000);
+  assert.deepEqual(h.seeks, []); assert.match(h.button().label, /Пропустить/);
+  const item = h.jQuery('settings');
+  h.settings[0].onRender(item); item['hover:enter']();
+  assert.equal(h.values.intro_auto, false);
+});
+
+test('the scene button cannot rewind the video once the scene has begun', async t => {
+  const h = aggregate(t, {segments: [{type: 'credits', start: 1400, end: 1460, trusted: false}, {type: 'postcredits', start: 1460, end: 1490, trusted: true}]});
+  h.setPlaylist([{}, {}]);
+  await flush(); h.time(1410);
+  const scene = h.button();
+  h.time(1465); assert.equal(h.button(), undefined);
+  scene['hover:enter'](); assert.deepEqual(h.seeks, []);
+  h.time(1495); assert.match(h.button().label, /Следующая серия/);
+});
+
+test('legacy settings stay scoped and device-only results never auto-skip', async t => {
+  let profile = 'alpha';
+  const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 5000, end_ms: 30000}]}}, {scope: () => profile});
+  const item = h.jQuery('settings');
+  h.settings[0].onRender(item); item['hover:enter']();
+  assert.equal(h.stored.homelab_intro_auto_1, true);
+  h.L.Player.play({card: show, season: 1, episode: 1});
+  await flush(); h.time(10); t.mock.timers.tick(3000); assert.deepEqual(h.seeks, []);
+  profile = 'beta';
+  h.settings[0].onRender(item); item['hover:enter']();
+  assert.equal(h.stored.homelab_intro_auto_2, true);
+});
+
+test('server requests wait for the real duration even on the next episode', async t => {
+  const h = aggregate(t, {}, false);
+  await flush(); assert.match(h.button().label, /Пропустить/);
+  h.setPlaylist([{episode: 1, season: 1}, {episode: 2, season: 1}]);
+  t.mock.timers.tick(20000); await flush();
+  assert.equal(h.requests.length, 1);
+  h.L.Player.play({card: {...show, imdb_id: 'tt0000001'}, season: 1, episode: 2});
+  h.time(10, 1612.5);
+  assert.match(h.requests[1], /episode=2&anime=1&imdb=tt0000001&duration=1612.5/);
+});
+
+test('the aggregate resolves IMDb first and an empty response falls back to device-only TheIntroDB', async t => {
+  const h = lampa(t, {
+    'https://lampac.test/externalids': {imdb_id: 'tt1234567'},
+    [endpoint]: {version: 1, id: show.id, season: 1, episode: 1, duration: 1500, segments: []},
+    [INTRODB]: {intro: [{start_ms: 5000, end_ms: 30000}]}
+  }, {url: path => 'https://lampac.test' + path + '?uid=u1'});
+  h.window.homelabSyncConfig = {timings: 1};
+  h.L.Player.play({card: show, season: 1, episode: 1});
+  h.time(10); await flush();
+  assert.match(h.requests[1], /timings.*imdb=tt1234567/);
+  assert.equal(h.requests.length, 3);
+  assert.match(h.button().label, /Пропустить/);
+});
+
+test('legacy timestamps for the wrong episode are ignored', async t => {
+  const h = lampa(t, {[INTRODB]: {episode: 3, intro: [{start_ms: 5000, end_ms: 30000}]}});
+  h.L.Player.play({card: show, season: 1, episode: 1});
+  h.time(10); await flush();
+  assert.equal(h.button(), undefined);
+});
+
+for (const command of ['pause', 'playpause', 'play', 'stop', 'rewindBack', 'rewindForward']) {
+  for (const auto of [true, false]) test('overlay delegates ' + command + ' to player with auto=' + auto, async t => {
+    const h = aggregate(t, {}, auto);
+    let count = 0;
+    h.L.Controller.player = {[command]() { count++; }};
+    await flush();
+    assert.ok(h.button());
+    h.L.Controller.trigger(command);
+    assert.equal(count, 1);
+    t.mock.timers.tick(3100);
+    assert.deepEqual(h.seeks, []);
+  });
+}
+
+function provider(t, setting, auto, duration = 1500) {
+  const h = lampa(t, {}, {preferences: {get: (key, fallback) => key === 'intro_auto' ? auto : setting ?? fallback, set() {}}});
+  if (setting) h.stored.player_segments_skip = setting;
+  const segments = {duration_ms: duration * 1000, skip: [{start: 5, end: 70}, {start: 1450, end: 1500}],
+    ad: [{start: 100, end: 110}], label: 'provider'};
+  const data = {card: show, season: 1, episode: 1, segments};
+  const copy = structuredClone(segments);
+  h.L.Player.play(data);
+  assert.equal(data.segments, segments);
+  assert.deepEqual(data.segments, copy);
+  assert.deepEqual(h.L.native.ad, copy.ad);
+  assert.equal(h.L.native.label, 'provider');
+  assert.equal(h.stored.player_segments_skip, setting);
+  h.time(10);
+  // Lampa 3.4's native scan seeks immediately for skip when storage has no explicit value.
+  if ((setting || 'auto') === 'auto' && h.L.native.skip.some(s => s.start <= 10 && s.end > 10 && !s.skiped)) h.seeks.push(70);
+  assert.deepEqual(h.seeks, []);
+  return h;
+}
+
+for (const mode of [undefined, 'user', 'none']) test('respects provider mode ' + mode, t => {
+  const h = provider(t, mode, !!mode);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(h.seeks, []);
+  if (mode === 'none') return assert.equal(h.button(), undefined);
+  assert.match(h.button().label, /Пропустить/);
+  h.button()['hover:enter']();
+  assert.deepEqual(h.seeks, [70]);
+  h.setPlaylist([{}, {}]); h.time(1455);
+  assert.match(h.button().label, /Следующая серия/);
+});
+
+for (const mode of ['auto', undefined]) test('provider auto is cancellable for three seconds with mode ' + mode, t => {
+  const h = provider(t, mode, !mode);
+  assert.match(h.button().label, /Отменить.*3/);
+  t.mock.timers.tick(2999);
+  assert.deepEqual(h.seeks, []);
+  if (mode) h.button()['hover:enter']();
+  t.mock.timers.tick(1);
+  assert.deepEqual(h.seeks, mode ? [] : [70]);
+});
+
+test('a different provider cut never seeks automatically', t => {
+  const h = provider(t, undefined, true, 1460);
+  t.mock.timers.tick(4000); assert.deepEqual(h.seeks, []);
+});
+
+test('changing IMDb invalidates both the countdown and cached timestamps', async t => {
+  const h = aggregate(t);
+  await flush();
+  const work = h.L.Player.playdata();
+  work.card.imdb_id = 'tt0000002';
+  t.mock.timers.tick(3100);
+  assert.deepEqual(h.seeks, []);
+  h.L.Player.play(work); h.time(10);
+  assert.match(h.requests[1], /imdb=tt0000002/);
+});
+
+test('a new cut with the same work gets fresh timings', async t => {
+  const h = aggregate(t);
+  await flush(); h.time(12, 1670); await flush();
+  assert.match(h.requests[1], /duration=1670/);
+  t.mock.timers.tick(3100);
+  assert.deepEqual(h.seeks, []);
+});
+
+test('a brief menu visit stops auto and restores remote access to the manual button', async t => {
+  const h = aggregate(t);
+  await flush();
+  h.L.Controller.toggle('select'); h.L.Controller.toggle('player');
+  t.mock.timers.tick(3100);
+  assert.deepEqual(h.seeks, []);
+  assert.equal(h.L.Controller.enabled().name, 'homelab_intro');
+  assert.match(h.button().label, /Пропустить/);
+});
+
+for (const failed of ['externalids', 'timings']) test(failed + ' errors allow a direct fallback and immediate retry', async t => {
+  const answers = {[INTRODB]: {intro: [{start_ms: 5000, end_ms: 30000}]}};
+  const ids = 'https://lampac.test/externalids';
+  if (failed === 'timings') answers[ids] = {imdb_id: 'tt0000001'};
+  const h = lampa(t, answers, {url: path => 'https://lampac.test' + path + '?uid=u1'});
+  h.window.homelabSyncConfig = {timings: 1};
+  const work = {card: show, season: 1, episode: 1};
+  h.L.Player.play(work); h.time(10); await flush();
+  assert.match(h.button().label, /Пропустить/);
+  answers[ids] = {imdb_id: 'tt0000001'};
+  answers[endpoint] = {version: 1, id: show.id, season: 1, episode: 1, duration: 1500, segments: [intro]};
+  h.L.Player.play(work); h.time(10); await flush();
+  assert.match(h.requests.at(-1), /timings.*imdb=tt0000001/);
+  h.button()['hover:enter'](); assert.deepEqual(h.seeks, [80]);
+});
+
+test('Android and URL players serialize original segments before external fires', t => {
+  const h = lampa(t);
+  const segments = {skip: [{start: 1, end: 55}], ad: [{start: 100, end: 112}], duration_ms: 1500000};
+  const data = {card: show, season: 1, episode: 1, segments};
+  h.L.Player.listener.send('create', {data});
+  assert.deepEqual(JSON.parse(JSON.stringify(data)).segments, segments);
+  assert.deepEqual(JSON.parse(JSON.stringify(data.segments)), segments);
+  assert.equal(Object.keys(data.segments).includes('toJSON'), false);
+  assert.deepEqual(structuredClone(data.segments).homelab, segments.skip);
+  h.L.Player.listener.send('external', data);
+  assert.equal(data.segments, segments);
+});
+
+test('an empty server answer gets one retry after 30 seconds, then expires on replay', async t => {
+  const answers = {[endpoint]: {version: 1, id: show.id, season: 1, episode: 1, duration: 1500, segments: []}, [INTRODB]: {}};
+  const h = lampa(t, answers, {url: path => 'https://lampac.test' + path + '?uid=u1'});
+  h.window.homelabSyncConfig = {timings: 1};
+  const data = {card: {...show, imdb_id: 'tt0000001'}, season: 1, episode: 1};
+  h.L.Player.play(data); h.time(10); await flush();
+  t.mock.timers.tick(29999); assert.equal(h.requests.length, 2);
+  t.mock.timers.tick(1); await flush(); assert.equal(h.requests.length, 4);
+  t.mock.timers.tick(30000); await flush(); assert.equal(h.requests.length, 4);
+  answers[endpoint].segments = [intro];
+  h.L.Player.play(data); h.time(10); await flush();
+  assert.match(h.button().label, /Пропустить/);
+});
+
+for (const end of [1500, 1500.1]) test('credits ending at ' + end + ' respect tenth-second duration rounding', async t => {
+  const h = aggregate(t, {segments: [{type: 'credits', start: 1400, end}]}, false, 1499.98);
+  h.setPlaylist([{}, {}]);
+  await flush();
+  assert.match(h.requests[0], /duration=1500$/);
+  h.time(1450, 1499.98);
+  if (end === 1500) assert.match(h.button().label, /Следующая серия/);
+  else assert.equal(h.button(), undefined);
+});
+
+for (const inherited of ['auto','none']) test('provider ignores another profile’s cached ' + inherited + ' mode without an explicit choice', t => {
+  const values = {intro_auto:false};
+  const h = lampa(t,{}, {preferences:{get:(key,fallback) => values[key] ?? fallback, set:(key,value) => { values[key] = value; }}});
+  h.stored.player_segments_skip = inherited;
+  h.L.Player.play({card:show,season:1,episode:1,segments:{duration_ms:1500000,skip:[{start:5,end:70}]}});
+  h.time(10); t.mock.timers.tick(3100);
+  assert.deepEqual(h.seeks,[]);
+  assert.match(h.button().label,/Пропустить/);
+});
+
+test('native auto, no choice and none follow their profiles through the real sync plugin', t => {
+  const h = lampa(t), L = h.L;
+  h.window.appready = true;
+  h.window.addEventListener = () => {};
+  h.window.homelabSyncConfig = {version:1,uid:'shared',url:'https://lampac.test'};
+  L.Account = {Permit:{access:true,sync:true,account:{id:3,profile:{id:1,main:true}}}};
+  L.Listener = bus();
+  L.Reguest = function () {};
+  L.Storage.listener = bus();
+  L.Storage.cache = () => ({});
+  L.Timeline = {listener:bus(),read(){},filename:() => 'file_view_' + L.Account.Permit.account.profile.id};
+  L.Player.opened = () => true;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../mods/HomelabSync/plugin.js'),'utf8'),
+    {window:h.window,document:{addEventListener(){}},setTimeout,clearTimeout,setInterval(){},Date});
+  function select(id) {
+    L.Account.Permit.account.profile = {id,main:id === 1};
+    L.Storage.listener.send('change',{name:'account'});
+  }
+  function nativeMode(value) {
+    L.Storage.set('player_segments_skip',value);
+    L.Storage.listener.send('change',{name:'player_segments_skip',value});
+  }
+  function play() {
+    L.Player.play({card:show,season:1,episode:1,segments:{duration_ms:1500000,skip:[{start:5,end:70}]}});
+    h.time(10);
+  }
+  nativeMode('auto'); play();
+  assert.match(h.button().label,/Отменить/);
+  select(2); play(); t.mock.timers.tick(3100);
+  assert.deepEqual(h.seeks,[]);
+  assert.match(h.button().label,/Пропустить/);
+  nativeMode('none'); play();
+  assert.equal(h.button(),undefined);
+  select(1); play();
+  assert.match(h.button().label,/Отменить/);
+  const item = h.jQuery('settings');
+  h.settings[0].onRender(item); item['hover:enter']();
+  assert.equal(h.stored.player_segments_skip,'user');
+  t.mock.timers.tick(3100);
+  assert.deepEqual(h.seeks,[]);
+  select(2); play();
+  assert.equal(h.button(),undefined);
 });

@@ -24,11 +24,13 @@ and keeps the recommended voice above a scrolling list. **Продолжить**
 the saved position for this movie or episode and passes it to the player.
 The episode shortcut opens a season strip. **Параметры** controls source type,
 quality, subtitles and grouping. The default groups online results by voice.
-OK plays the best source for that voice (playable first, highest quality,
-a measured height over a declared one). Right or the chevron opens details
-even for a single source. Left or Back returns to the row. Long press opens
-the native list. With online voices present, torrents fold into one expandable
-row. Torrent groups use the native menu for full release names.
+Click, tap, OK or Right on a voice opens its sources, including the
+recommendation and voices with just one provider. On wide screens the
+side panel lists online sources with quality and availability. Narrow
+screens and grouped releases use the native menu. The best match is
+highlighted. Confirming a specific source starts it. Left or Back restores
+the row. If a selected source disappears, select again. In the ungrouped
+view a concrete item can start directly. The native title search is unchanged.
 
 The recommendation keeps focus until the first key press. A check beside
 the quality badge marks a measured stream. Rows
@@ -36,8 +38,7 @@ whose source hands out no video are dimmed and sorted last. Torrent cards carry
 seeds, size and codec badges; Right/long press shows the full release title. A
 status line with a spinner and bar reports how many online providers have answered
 and whether torrents are still searched; an empty result explains what to change.
-The quality tab is stored per HomelabSync profile on this device and reused
-across providers. Results rank concrete online variants first, followed by seeded torrents and native provider fallbacks. Once a result receives
+Quality and subtitle filters follow the HomelabSync profile. Results rank concrete online variants first, followed by seeded torrents and native provider fallbacks. Once a result receives
 focus, late results append without moving it or recentering the scroll. Online
 voices whose quality is only known at playback stay visible under every quality
 tab, marked as to be clarified. Leaving mid-search marks the list as interrupted;
@@ -56,6 +57,15 @@ dead. Torrent releases with explicitly incompatible season/episode coverage are
 excluded; unknown-coverage packs keep the native file chooser. Discovery never
 adds torrents or resolves video URLs, and neither results nor stream URLs are
 persisted.
+
+Opening a title alone does not start catalog discovery. Hover, touch or
+manual navigation to Watch starts a 250 ms intent timer. An in-memory
+snapshot is fresh for two minutes and expires after ten minutes. Identical
+requests for the same profile, title, episode and search mode share a run.
+
+The quality store keeps playback evidence for 60 days and probe evidence
+for seven. Provider ratings use a separate 30-day window, remain neutral
+below three samples and distinguish source errors from decoding failures.
 
 Selection uses native Lampac fresh resolution, headers, subtitles and complete
 playlists through the online bridge. An explicit quality is passed as the only
@@ -90,17 +100,15 @@ after 5 min). Valid existing thumbnails are preserved. A guarded re-set of the
 same native playlist updates the Next renderer without changing media URLs,
 order, or the current index. Closing the player, replacing the playlist, or
 changing profile invalidates late callbacks. On the last episode the season
-stills are still loaded for the list. The native playlist (a Select of the
-playlist items) is decorated through `Select` `preshow`/`onDraw` only when it
-shows the active player playlist: each row gets its saved timeline progress bar
-on the still, «Просмотрено» with a check mark from 90%, «осталось N мин», and the
-current row a «Сейчас» marker with live progress instead of the native check.
+stills are still loaded for the list. The native playlist opens a Кинозал side panel for episodes. It
+keeps the original items and order for playback, loads nearby frames on
+demand and offers season jumps when the source provides seasons. Rows show
+episode, duration, current playback and watched progress. Spoiler protection
+masks unseen titles and frames, including the Next preview.
 
-`playback-status.js` shows a small state card below the native loader in the
-embedded player. Preparation, buffering and GST recovery show one line with an
-elapsed timer ("Подготовка видео… 8 с"): a start after 2.5 s, which Lampa's own
-loader covers until then, and mid-play buffering after 700 ms, so short blips
-never flash; the card hides while a Lampa menu is open; GST recovery shows only while the picture is actually stuck. For
+`playback-status.js` shows preparation and buffering after five seconds.
+Recovery and track switches use a shorter 700 ms delay. After 15 seconds
+of preparation it can suggest switching source. For
 torrents the card adds peers, download speed and read-ahead from Lampa's own
 TorrServer `/cache` request ("Торрент: 12 пиров · 3,4 МБ/с · буфер 40%"),
 polled at most every 2 seconds while the card is visible. Terminal failure
@@ -111,8 +119,7 @@ Retry and Other source appear on the card and in the player panel only after a
 fatal error or 30 seconds of stalled loading, including a start that never
 receives data and a seek that never completes; a user pause is not a stall.
 A stalled seek leaves the player open until the user chooses an action.
-After 20 seconds of preparation the card also suggests Other source. Retry is
-shown only when the current source can be retried and GST is not already
+Retry is shown only when the current source can be retried and GST is not already
 recovering on its own, and Lampa's own switch to a reserve URL is not a failure.
 The card takes the remote only from the bare player, never from the panel (the
 user may be seeking away from a broken spot) or a menu, and once per state:
@@ -246,9 +253,11 @@ reuse the original snapshot if the replacement failed before metadata arrived.
 
 ### Track menus
 
-The plugin draws Lampa's audio and subtitle menu items itself (Select's
-`onDraw`); each track's `label` stays its source name, which preferences, logs
-and other plugins match by.
+Audio and subtitle lists use native Select. Late tracks and status updates
+preserve focus. Failed switches can return to the last working track.
+The [direct track pilot](mods/Tracks/README.md) keeps the existing handler
+as the default pending TV validation. Source labels remain available to
+preferences and other plugins.
 
 - Audio: a title from the voice-over's tag or folder, cleaned of extensions,
   release tags, language words and dots/underscores (`Rus_MVO_LostFilm.mka`
@@ -268,22 +277,17 @@ and other plugins match by.
 
 ## Intro skip
 
-`intro-skip.js` gives series and anime episodes Lampa's own «Пропустить» /
-«Следующая серия» button. Timestamps come from community databases:
-TheIntroDB by TMDB id and SkipDB by IMDb id (Lampac `/externalids`, once per
-show) are asked together, the first in that order with timestamps wins; anime
-with neither falls back to AniSkip through ani.zip's MAL mapping, only where the
-MAL episode number, season and episode agree. IntroDB is not used: its API
-allows only its own site (CORS). Lampa reads segments only when an episode
-starts, so a fresh start in the built-in player with nothing cached is held for
-at most 1.5 s (Back cancels it); torrents, an episode switch inside the player
-and external players are never held and only fill the cache, and the next
-episode is looked up 20 s into the current one. A new play supersedes any
-pending start. Closing the player or reaching a terminal error cancels the
-next-episode timer and any pending prefetch. Only the TMDB/IMDb/MAL id,
-season and episode leave the device. Answers are kept 12 h, misses 6 h.
-Lampa's player setting «Интро и другое» decides between skipping
-automatically and showing the button.
+`intro-skip.js` starts playback immediately. Provider segments and ads
+are preserved. Background lookups are scoped to the current episode and
+cancelled on close. The default is a manual prompt for intros and recaps,
+with a next-episode action at credits and support for post-credit scenes.
+Automatic skipping requires trusted timing and matching duration. The
+viewer has three seconds to cancel.
+
+The authenticated `/homelab-sync/timings` endpoint caches up to 512
+lookups across devices using SkipDB, IntroDB.app and AniSkip with ani.zip
+mapping. TheIntroDB stays client-side. External lookups can disclose title
+identifiers and episode numbers. Anime Skip is not configured.
 
 ## Torrent voices from audio tracks
 
@@ -451,15 +455,19 @@ On first load the client is configured to use same-origin paths:
 
 The server-side bootstrap also enables Lampac's built-in Dorama section.
 
-The bootstrap sets the parser mode and local service URLs on every Lampa start.
+The bootstrap applies versioned defaults and respects disabled and pinned
+entries. Inspect `window.homelabBootstrap.diagnostics()` for plugin versions,
+outcomes, durations and repeat counts. See [profile setup](mods/HomelabSync/README.md)
+before upgrading the runtime.
 
 ## Account synchronization
 
 The bootstrap installs `plugins/account-sync.js` alongside the playback plugin.
 It asks Lampa's native CUB account code to pull bookmark and history changes
 (`Account.Bookmarks.update`) and its timeline changelog (`Account.Timeline.update`)
-on focus, return to the foreground, section navigation and player close, plus
-once a minute while visible and outside the player. CUB only receives local
+on focus, return to the foreground, section navigation and player close, with
+a once-per-minute freshness check while visible outside playback. Recent
+native updates suppress redundant polling. CUB only receives local
 playback progress from Premium accounts, so without Premium the timeline pull
 brings nothing new; cross-device progress then comes from `HomelabSync`.
 
@@ -481,8 +489,9 @@ Around a profile switch (profile selection, a different profile in the stored
 account, or one noticed when a request completes) the plugin ignores its own
 pending result, starts no new sync for up to 10 seconds while native code
 reloads the profile, and takes the first list afterwards as the new baseline.
-It cannot cancel native CUB requests already in flight; if one completes after
-the switch, native code may still apply it to the newly selected profile.
+The HomelabSync owner guard rejects stale callbacks and defers queued
+bookmark operations until the original account and profile are active again.
+Keep Lampa open while such a change is waiting.
 
 Synchronization still requires the user's account sync setting and a selected
 profile. Android may suspend the client in the background; returning to the app
@@ -504,9 +513,8 @@ if upstream changes either; review the pinned amalgamation before updating it.
 The isolated native regression is in `runtime/tests/sqlite_interposition.py`.
 
 The Compose service exposes `/dev/dri/renderD128` and selects the `iHD` driver.
-The device must be readable and writable by Lampac's UID 1000 or one of its
-supplementary groups. The current deployment's render device is owned by UID
-1000; recheck permissions if the host changes.
+Before deployment, verify that the Lampac user or a supplementary group
+can read and write the render device. Recheck permissions after a host change.
 
 The derived image is also tagged `latest`, but upstream updates require an
 explicit rebuild. Use the [controlled update workflow](UPDATE.md) to stage a

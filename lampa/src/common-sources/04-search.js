@@ -1,8 +1,61 @@
   // ── Search: the catalog walk across providers (one closure, continued in 05 and 06) ──
-  var UNNAMED = 'Без названия', SEARCH_TTL = 10 * 60000, searchCache = {keys: [], values: {}};
+  var UNNAMED = 'Без названия', SEARCH_FRESH = 120000, SEARCH_TTL = 600000, RETRY = 60000, runningSearches = {}, searchCache = {keys: [], values: {}};
   // One search per profile, title, episode and torrent lane: the cache and a prefetched search share it.
   function searchKey(movie, selection, torrents) { return [sync.scope(), movie.name ? 'tv' : 'movie', movie.id, selection.season, selection.episode, torrents === false ? 0 : 1].join('|'); }
+  function cachedSearch(key) {
+    var entry = searchCache.values[key];
+    return entry && Date.now() - entry.at < SEARCH_TTL ? entry : null;
+  }
+  // Each screen owns a subscription. Closing one cannot cancel another screen's identical search.
   function Search(movie, selection, changed, options) {
+    options = options || {};
+    var self = this, scope = sync.scope(), key, run, closed = false;
+    var initial = {rows: [], errors: [], onlinePending: false, torrentPending: false, interrupted: false, providers: {total: 0, done: 0}};
+    function update() { if (!closed) changed(self); }
+    ['rows', 'errors', 'providers', 'cachedAt', 'onlinePending', 'torrentPending', 'interrupted'].forEach(function (name) {
+      Object.defineProperty(self, name, {get: function () { return (run || initial)[name]; }});
+    });
+    this.follow = function (fn) { changed = fn; };
+    this.alive = function () { return !closed && run && run.alive(); };
+    this.checking = function () { return self.alive() ? run.checking() : 0; };
+    this.probe = function (rows, lazy) { if (self.alive()) run.probe(rows, lazy); };
+    this.voices = function (row) { return !closed && run.voices(row); };
+    this.resumeVoices = function () {
+      if (!closed || !run) return;
+      closed = false; run.listeners.push(update); run.resumeVoices();
+    };
+    this.activate = function () { if (self.alive()) run.activate(); };
+    this.start = function () {
+      if (run || closed) return;
+      if (!scope || scope !== sync.scope() || !sync.url('/lite/events')) {
+        closed = true;
+        initial.errors.push('Профиль ещё не загружен. Повторите поиск позже');
+        changed(self); return;
+      }
+      key = self.key = searchKey(movie, selection, options.torrents);
+      run = runningSearches[key];
+      if (run) {
+        run.listeners.push(update);
+        if (!options.warm) run.activate();
+        update(); return;
+      }
+      run = runningSearches[key] = new SearchRun(movie, selection, function (session) {
+        if (session.complete() && runningSearches[key] === session) delete runningSearches[key];
+        session.listeners.slice().forEach(function (fn) { fn(); });
+      }, options);
+      run.listeners = [update];
+      run.start();
+    };
+    this.cancel = function () {
+      if (closed) return;
+      closed = true; if (!run) return;
+      run.listeners.splice(run.listeners.indexOf(update), 1);
+      if (run.listeners.length) return;
+      if (runningSearches[key] === run) delete runningSearches[key];
+      run.cancel();
+    };
+  }
+  function SearchRun(movie, selection, changed, options) {
     movie = movieCard(movie); options = options || {};
     function titleLike(text) {
       var value = normalized(text);
@@ -19,22 +72,27 @@
     // Two lanes: first pages of every provider go before alternate-voice pages, so all providers show up early.
     var self = this, scope = sync.scope(), alive = true, queue = [], voiceQueue = [], requests = [], timers = [], running = 0, discovered = {}, seenRows = {}, visited = {}, voicesSeen = {};
     var sourceCount = {}, deadline = Date.now() + 60000, pollUntil = 0, parserTimer, parserPending = false, started = false;
-    var pendingBy = {}, runningBy = {}, finishedAt = 0;
+    var pendingBy = {}, runningBy = {}, finishedAt = null;
     this.rows = []; this.onlinePending = true; this.torrentPending = false; this.errors = []; this.interrupted = false; this.providers = {total: 0, done: 0};
     this.checking = function () { return alive ? probeQueue.length + probing : 0; };
     function live() { return alive && sync.scope() === scope; }
     var cacheKey = searchKey(movie, selection, options.torrents);
-    this.key = cacheKey;
-    this.alive = function () { return live(); };
-    // A search prefetched from the title card reports to the screen that adopts it.
-    this.follow = function (fn) { changed = fn; };
-    // A finished, uninterrupted search is kept for ten minutes; reopening the picker shows it at once.
+    var preparing = !!options.warm, preparedPages = 0, pendingPoll, staging = null, previousUrls, retrySoon = false;
+    this.alive = live;
+    this.complete = function () { return !preparing && !self.onlinePending && !self.torrentPending; };
+    // Persist only in this page's memory. The resolver URLs never enter preferences or history.
     function remember() {
-      if (self.cachedAt || !started || self.onlinePending || self.torrentPending || self.interrupted || self.errors.length || !alive) return;
+      if (!started || !self.complete() || self.interrupted || !alive) return;
+      if (staging) {
+        if (!self.errors.length) { self.rows = staging; self.cachedAt = null; }
+        else probeUrls = previousUrls;
+        previousUrls = null;
+        staging = null;
+      }
+      if (self.cachedAt != null || self.errors.length || finishedAt != null) return;
       if (searchCache.keys.indexOf(cacheKey) < 0) { searchCache.keys.push(cacheKey); if (searchCache.keys.length > 20) delete searchCache.values[searchCache.keys.shift()]; }
-      // The age counts from the end of the search; later quality checks only refresh the rows.
-      var at = finishedAt || (finishedAt = Date.now());
-      searchCache.values[cacheKey] = {at: at, rows: self.rows.slice(), errors: []};
+      finishedAt = Date.now();
+      searchCache.values[cacheKey] = {at: finishedAt, rows: self.rows.slice(), urls: probeUrls, retrySoon: retrySoon};
     }
     function notify() { if (live()) { remember(); changed(self); } }
     function later(fn, delay) { var timer = setTimeout(function () { if (live()) fn(); }, delay); timers.push(timer); }
@@ -42,13 +100,27 @@
     var facts = null, Q = window.HomelabQuality && typeof window.HomelabQuality.load === 'function' ? window.HomelabQuality : null;
     function factSeason() { return movie.name ? selection.season : 0; }
     function known(row) {
-      if (!facts || row.native || row.kind !== 'online' || row.measured) return;
+      if (!facts || row.native || row.kind !== 'online') return;
+      if (Q.rating) row.rating = Q.rating(facts, row.provider);
       var fact = Q.fact(facts, row.provider, factSeason(), row.factVoice || '', row.claimed || 0);
-      if (fact) measuredQualities(row, [fact.height], fact.source);
+      if (fact && Array.isArray(fact.available)) row.available = heights(row.available.concat(fact.available));
+      if (row.measured) {
+        row.available = withLowerQualities(row.qualities, row.available);
+        return;
+      }
+      if (fact && fact.height) measuredQualities(row, [fact.height], fact.source);
       else row.doubtful = !!row.claimed && Q.doubtful(facts, row.provider);
     }
-    if (Q) Q.load(movie).then(function (data) { if (!live() || !data) return; facts = data; self.rows.forEach(known); notify(); }).catch(function () {});
-    function add(row) { if (!live() || seenRows[row.key]) return; seenRows[row.key] = true; known(row); self.rows.push(row); notify(); }
+    function loadFacts() {
+      if (!Q) return;
+      Q.load(movie).then(function (data) {
+        if (!live() || !data) return;
+        facts = data; self.rows.forEach(known);
+        if (staging) staging.forEach(known);
+        notify();
+      }).catch(function () {});
+    }
+    function add(row) { if (!live() || seenRows[row.key]) return; seenRows[row.key] = true; known(row); (staging || self.rows).push(row); if (!staging) notify(); return true; }
     function server(path) {
       var address = sync.url(path); if (!address) throw new Error('identity'); return new URL(address);
     }
@@ -94,5 +166,6 @@
       });
     }
     function fallback(source, label) {
+      if (!label) retrySoon = true;
       add({key: 'source:' + source.key, kind: 'online', provider: source.key, providerName: source.name, voice: label || 'Выбрать в источнике', native: true, qualities: []});
     }

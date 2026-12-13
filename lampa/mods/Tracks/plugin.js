@@ -1,306 +1,157 @@
+// Built by tools/build.cjs from src/tracks.js: edit the sources there and rebuild.
 (function () {
-    'use strict';
+  'use strict';
 
-    var connect_host = '{localhost}';
-    var list_opened = false;
+  // Tracks and the bundled client share one probe, one file list and one player subscription.
+  // Pick the renderer on start so a late plugin load cannot replace a live menu.
+  function registerDirectTracks(name, render, endpoint) {
+    if (!Lampa.Listener || !Lampa.Template || !Lampa.Reguest || !Lampa.PlayerVideo) return;
+    if (Lampa.HomelabDirectTracks) return Lampa.HomelabDirectTracks.register(name, render, endpoint);
 
-    var unic_id = Lampa.Storage.get('lampac_unic_id', '');
-    if (!unic_id) {
-      unic_id = Lampa.Utils.uid(8).toLowerCase();
-      Lampa.Storage.set('lampac_unic_id', unic_id);
+    var clients = {}, server, cache = [], pending = Object.create(null), list, session;
+    function register(key, renderer, config) {
+      if (clients[key]) return;
+      clients[key] = renderer;
+      if (config) server = config;
+    }
+    function owner() {
+      return clients.legacy && (!clients.unified || Lampa.Storage.get('homelab_direct_tracks', 'legacy') !== 'unified') ? 'legacy' : 'unified';
     }
 
-    function reguest(params, callback) {
-      if (params.ffprobe) {
-        setTimeout(function () {
-          callback({
-            streams: params.ffprobe
-          });
-        }, 200);
-      } else {
-        var net = new Lampa.Reguest();
-        net.timeout(1000 * 15);
-        var url = connect_host + '/ffprobe?media=' + encodeURIComponent(params.url);
-
-        if (url.indexOf('account_email=') == -1) {
-          var email = Lampa.Storage.get('account_email');
-          if (email) url = Lampa.Utils.addUrlComponent(url, 'account_email=' + encodeURIComponent(email));
-        }
-
-        if (url.indexOf('uid=') == -1) {
-          var uid = Lampa.Storage.get('lampac_unic_id', '');
-          if (uid) url = Lampa.Utils.addUrlComponent(url, 'uid=' + encodeURIComponent(uid));
-        }
-
-        if (url.indexOf('token=') == -1) {
-          var token = '{token}';
-          if (token != '') url = Lampa.Utils.addUrlComponent(url, 'token={token}');
-        }
-
-        net["native"](url, function (str) {
-          var json = {};
-
-          try {
-            json = JSON.parse(str);
-          } catch (e) {}
-
-          if (json.streams) callback(json);
-        }, false, false, {
-          dataType: 'text'
-        });
+    function probe(data, callback) {
+      if (Array.isArray(data.ffprobe) && data.ffprobe.length) return callback({streams: data.ffprobe});
+      if (!data.url) return callback(null);
+      // Torserver.stream returns a selected-voice playlist when GST is enabled.
+      // Keep its server prefix but ask FFprobe for the original file, never the playlist.
+      var key = data.url;
+      var gst = key.match(/^(.*?)\/gst\/[^/?]+\/master\.m3u8(?:[?#]|$)/i);
+      if (gst) {
+        var filename = String(data.path || '').split(/[\\/]/).pop();
+        if (!filename || !data.torrent_hash || !/^\d+$/.test(data.id)) return callback(null);
+        key = gst[1] + '/stream/' + encodeURIComponent(filename) + '?link=' +
+          encodeURIComponent(data.torrent_hash) + '&index=' + data.id + '&play';
+      } else if (/\/gst\/|\.(m3u8|mpd)(?:[?#]|$)/i.test(key)) return callback(null);
+      // A preload URL serves TorrServer status JSON instead of video.
+      if (Lampa.Torserver && Lampa.Torserver.toPlayUrl) key = Lampa.Torserver.toPlayUrl(key);
+      for (var i = 0; i < cache.length; i++) {
+        if (cache[i].key === key) return callback(cache[i].result);
       }
+      if (pending[key]) return pending[key].push(callback);
+      var callbacks = pending[key] = [callback];
+      function finish(raw) {
+        if (pending[key] !== callbacks) return;
+        var result = raw;
+        delete pending[key];
+        try { if (typeof raw === 'string') result = JSON.parse(raw); } catch (_) { result = null; }
+        if (!result || !Array.isArray(result.streams) || !result.streams.length) result = null;
+        if (result) {
+          cache.unshift({key: key, result: result});
+          if (cache.length > 8) cache.pop();
+        }
+        callbacks.forEach(function (done) { done(result); });
+      }
+      var url = (server ? server.host : '') + '/ffprobe?media=' + encodeURIComponent(key);
+      var email = Lampa.Storage.get('account_email');
+      var uid = Lampa.Storage.get('lampac_unic_id', '');
+      if (!uid) {
+        uid = Lampa.Utils.uid(8).toLowerCase();
+        Lampa.Storage.set('lampac_unic_id', uid);
+      }
+      if (email) url += '&account_email=' + encodeURIComponent(email);
+      url += '&uid=' + encodeURIComponent(uid);
+      if (server && server.token) url += '&token=' + server.token;
+      var net = new Lampa.Reguest();
+      net.timeout(15000);
+      net['native'](url, finish, function () { finish(null); }, false, {dataType: 'text'});
     }
 
-    function subscribeTracks(data) {
-      // HLS owns its subtitle setters. Native textTracks/audioTracks are empty
-      // in Chromium and must not replace the playable HLS tracks with ghosts.
-      if (data.homelab_torrent_hash || /\/gst\/[^/]+\/master\.m3u8(?:\?|$)/.test(data.url || '')) return;
-
-      var inited = false;
-      var inited_parse = false;
-      var webos_replace = {};
-
-      function log() {
-        console.log.apply(console.log, arguments);
+    function match(streams, type, count, webos) {
+      var rows = streams.filter(function (s) { return s.codec_type === type; });
+      if (rows.length === count) return rows;
+      var skip = type === 'subtitle' ? ['hdmv_pgs_subtitle'] : webos ? ['truehd', 'dts'] : ['dts', 'truehd'];
+      for (var i = 0; i < skip.length; i++) {
+        var playable = rows.filter(function (s) { return s.codec_name !== skip[i]; });
+        if (playable.length === count) return playable;
       }
-
-      function getTracks() {
-        var video = Lampa.PlayerVideo.video();
-        return video.audioTracks || [];
-      }
-
-      function getSubs() {
-        var video = Lampa.PlayerVideo.video();
-        return video.textTracks || [];
-      }
-
-      log('Tracks', 'start');
-
-      function setTracks() {
-        if (inited_parse) {
-          var new_tracks = [];
-          var video_tracks = getTracks();
-          var parse_tracks = inited_parse.streams.filter(function (a) {
-            return a.codec_type == 'audio';
-          });
-          var minus = 1;
-          log('Tracks', 'set tracks:', video_tracks.length);
-          if (parse_tracks.length !== video_tracks.length) parse_tracks = parse_tracks.filter(function (a) {
-            return a.codec_name !== 'dts';
-          });
-          parse_tracks = parse_tracks.filter(function (a) {
-            return a.tags;
-          });
-          log('Tracks', 'filtred tracks:', parse_tracks.length);
-          parse_tracks.forEach(function (track) {
-            var orig = video_tracks[track.index - minus];
-            var elem = {
-              index: track.index - minus,
-              language: track.tags.language,
-              label: track.tags.title || track.tags.handler_name,
-              ghost: orig ? false : true,
-              selected: orig ? orig.selected == true || orig.enabled == true : false
-            };
-            console.log('Tracks', 'tracks original', orig);
-            Object.defineProperty(elem, "enabled", {
-              set: function set(v) {
-                if (v) {
-                  var aud = getTracks();
-                  var trk = aud[elem.index];
-
-                  for (var i = 0; i < aud.length; i++) {
-                    aud[i].enabled = false;
-                    aud[i].selected = false;
-                  }
-
-                  if (trk) {
-                    trk.enabled = true;
-                    trk.selected = true;
-                  }
-                }
-              },
-              get: function get() {}
-            });
-            new_tracks.push(elem);
-          });
-          if (parse_tracks.length) Lampa.PlayerPanel.setTracks(new_tracks);
-        }
-      }
-
-      function setSubs() {
-        if (inited_parse) {
-          var new_subs = [];
-          var video_subs = getSubs();
-          var parse_subs = inited_parse.streams.filter(function (a) {
-            return a.codec_type == 'subtitle';
-          });
-          var minus = inited_parse.streams.filter(function (a) {
-            return a.codec_type == 'audio';
-          }).length + 1;
-          log('Tracks', 'set subs:', video_subs.length);
-          parse_subs = parse_subs.filter(function (a) {
-            return a.tags;
-          });
-          log('Tracks', 'filtred subs:', parse_subs.length);
-          parse_subs.forEach(function (track) {
-            var orig = video_subs[track.index - minus];
-            var elem = {
-              index: track.index - minus,
-              language: track.tags.language,
-              label: track.tags.title || track.tags.handler_name,
-              ghost: video_subs[track.index - minus] ? false : true,
-              selected: orig ? orig.selected == true || orig.mode == 'showing' : false
-            };
-            console.log('Tracks', 'subs original', orig);
-            Object.defineProperty(elem, "mode", {
-              set: function set(v) {
-                if (v) {
-                  var txt = getSubs();
-                  var sub = txt[elem.index];
-
-                  for (var i = 0; i < txt.length; i++) {
-                    txt[i].mode = 'disabled';
-                    txt[i].selected = false;
-                  }
-
-                  if (sub) {
-                    sub.mode = 'showing';
-                    sub.selected = true;
-                  }
-                }
-              },
-              get: function get() {}
-            });
-            new_subs.push(elem);
-          });
-          if (parse_subs.length) Lampa.PlayerPanel.setSubs(new_subs);
-        }
-      }
-
-      function listenTracks() {
-        log('Tracks', 'tracks video event');
-        setTracks();
-        Lampa.PlayerVideo.listener.remove('tracks', listenTracks);
-      }
-
-      function listenSubs() {
-        log('Tracks', 'subs video event');
-        setSubs();
-        Lampa.PlayerVideo.listener.remove('subs', listenSubs);
-      }
-
-      function canPlay() {
-        log('Tracks', 'canplay video event');
-        if (webos_replace.tracks) setWebosTracks(webos_replace.tracks);else setTracks();
-        if (webos_replace.subs) setWebosSubs(webos_replace.subs);else setSubs();
-        Lampa.PlayerVideo.listener.remove('canplay', canPlay);
-      }
-
-      function setWebosTracks(video_tracks) {
-        if (inited_parse) {
-          var parse_tracks = inited_parse.streams.filter(function (a) {
-            return a.codec_type == 'audio';
-          });
-          log('Tracks', 'webos set tracks:', video_tracks.length);
-
-          if (parse_tracks.length !== video_tracks.length) {
-            parse_tracks = parse_tracks.filter(function (a) {
-              return a.codec_name !== 'truehd';
-            });
-
-            if (parse_tracks.length !== video_tracks.length) {
-              parse_tracks = parse_tracks.filter(function (a) {
-                return a.codec_name !== 'dts';
-              });
-            }
-          }
-
-          parse_tracks = parse_tracks.filter(function (a) {
-            return a.tags;
-          });
-          log('Tracks', 'webos tracks', video_tracks);
-          parse_tracks.forEach(function (track, i) {
-            if (video_tracks[i]) {
-              video_tracks[i].language = track.tags.language;
-              video_tracks[i].label = track.tags.title || track.tags.handler_name;
-            }
-          });
-        }
-      }
-
-      function setWebosSubs(video_subs) {
-        if (inited_parse) {
-          var parse_subs = inited_parse.streams.filter(function (a) {
-            return a.codec_type == 'subtitle';
-          });
-          log('Tracks', 'webos set subs:', video_subs.length);
-          if (parse_subs.length !== video_subs.length - 1) parse_subs = parse_subs.filter(function (a) {
-            return a.codec_name !== 'hdmv_pgs_subtitle';
-          });
-          parse_subs = parse_subs.filter(function (a) {
-            return a.tags;
-          });
-          parse_subs.forEach(function (track, a) {
-            var i = a + 1;
-
-            if (video_subs[i]) {
-              video_subs[i].language = track.tags.language;
-              video_subs[i].label = track.tags.title || track.tags.handler_name;
-            }
-          });
-        }
-      }
-
-      function listenWebosSubs(_data) {
-        log('Tracks', 'webos subs event');
-        webos_replace.subs = _data.subs;
-        if (inited_parse) setWebosSubs(_data.subs);
-      }
-
-      function listenWebosTracks(_data) {
-        log('Tracks', 'webos tracks event');
-        webos_replace.tracks = _data.tracks;
-        if (inited_parse) setWebosTracks(_data.tracks);
-      }
-
-      function listenStart() {
-        inited = true;
-        reguest(data, function (result) {
-          log('Tracks', 'parsed', inited_parse);
-          inited_parse = result;
-
-          if (inited) {
-            if (webos_replace.subs) setWebosSubs(webos_replace.subs);else setSubs();
-            if (webos_replace.tracks) setWebosTracks(webos_replace.tracks);else setTracks();
-          }
-        });
-      }
-
-      function listenDestroy() {
-        inited = false;
-        Lampa.Player.listener.remove('destroy', listenDestroy);
-        Lampa.PlayerVideo.listener.remove('tracks', listenTracks);
-        Lampa.PlayerVideo.listener.remove('subs', listenSubs);
-        Lampa.PlayerVideo.listener.remove('webos_subs', listenWebosSubs);
-        Lampa.PlayerVideo.listener.remove('webos_tracks', listenWebosTracks);
-        Lampa.PlayerVideo.listener.remove('canplay', canPlay);
-        log('Tracks', 'end');
-      }
-
-      Lampa.Player.listener.follow('destroy', listenDestroy);
-      Lampa.PlayerVideo.listener.follow('tracks', listenTracks);
-      Lampa.PlayerVideo.listener.follow('subs', listenSubs);
-      Lampa.PlayerVideo.listener.follow('webos_subs', listenWebosSubs);
-      Lampa.PlayerVideo.listener.follow('webos_tracks', listenWebosTracks);
-      Lampa.PlayerVideo.listener.follow('canplay', canPlay);
-      listenStart();
+      rows = rows.filter(function (s) { return skip.indexOf(s.codec_name) < 0; });
+      return rows.length === count ? rows : [];
     }
+
+    function releaseSubtitleLabels(state) {
+      // The panel keeps the same translations object. A provider may have replaced subs.
+      if (state.subtitleLabels && state.work.translate && state.work.translate.subs === state.subtitleLabels) {
+        delete state.work.translate.subs;
+      }
+      state.subtitleLabels = null;
+    }
+
+    function refresh(type) {
+      var state = session;
+      if (!state || !state.streams || state.work !== Lampa.Player.playdata()) return;
+      var video = Lampa.PlayerVideo.video();
+      if (!video) return;
+      var audio = type === 'audio', webos = state.webos[type];
+      if (!webos && Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('webos')) return;
+      if (!webos && !audio && video.customSubs) return releaseSubtitleLabels(state);
+      var native = webos || (audio ? video.audioTracks : video.textTracks);
+      if (!native || !native.length) return;
+      var offset = webos && !audio && native[0].index === -1 ? 1 : 0;
+      var rows = match(state.streams, type, native.length - offset, !!webos);
+      if (!rows.length) return;
+      var labels = rows.map(function (row, i) {
+        var orig = native[i + offset], tags = row.tags || {};
+        var label = String(tags.title || tags.handler_name || orig.label || '').replace(/[<>]/g, '');
+        var language = String(tags.language || orig.language || '').replace(/[<>]/g, '');
+        if (webos) {
+          orig.label = label;
+          orig.language = language;
+          orig.ignore_translate = true;
+        }
+        return {label: label, language: language, index: i};
+      });
+      if (!webos) {
+        state.render(state.work, audio, native, labels);
+        if (!audio && state.work.translate && state.work.translate.subs === labels) state.subtitleLabels = labels;
+      }
+    }
+    function ready() { refresh('audio'); refresh('subtitle'); }
+    function stop() {
+      if (session) releaseSubtitleLabels(session);
+      session = null;
+    }
+
+    Lampa.Player.listener.follow('start', function (work) {
+      stop();
+      if (!work || !work.torrent_hash || work.homelab_torrent_hash || work.voiceovers ||
+          /\/gst\/|\.(m3u8|mpd)(?:[?#]|$)/i.test(work.url || '')) return;
+      var mine = session = {work: work, webos: {}, render: clients[owner()]};
+      probe(work, function (result) {
+        if (session !== mine || !result) return;
+        mine.streams = result.streams;
+        ready();
+      });
+    });
+    Lampa.Player.listener.follow('destroy', stop);
+    Lampa.PlayerVideo.listener.follow('tracks', function () { refresh('audio'); });
+    Lampa.PlayerVideo.listener.follow('subs', function () { refresh('subtitle'); });
+    Lampa.PlayerVideo.listener.follow('canplay', ready);
+    Lampa.PlayerVideo.listener.follow('webos_tracks', function (event) {
+      if (session) { session.webos.audio = event.tracks; refresh('audio'); }
+    });
+    Lampa.PlayerVideo.listener.follow('webos_subs', function (event) {
+      if (session) { session.webos.subtitle = event.subs; refresh('subtitle'); }
+    });
 
     function parseMetainfo(data) {
       var loading = Lampa.Template.get('tracks_loading');
       data.item.after(loading);
-      reguest(data.element, function (result) {
-        if (list_opened) {
+      var current = list;
+      current.loading = loading;
+      probe(data.element, function (result) {
+        if (current !== list || current.loading !== loading) return;
+        loading.remove();
+        current.loading = null;
+        if (result) {
           var append = function append(name, fields) {
             if (fields.length) {
               var block = Lampa.Template.get('tracks_metainfo_block', {});
@@ -374,7 +225,6 @@
           append('video', video);
           append('audio', audio);
           append('subs', subs);
-          loading.remove();
 
           if (video.length || audio.length || subs.length) {
             data.item.after(html);
@@ -385,14 +235,13 @@
       });
     }
 
-    Lampa.Player.listener.follow('start', function (data) {
-      if (data.torrent_hash) subscribeTracks(data);
-    });
     Lampa.Listener.follow('torrent_file', function (data) {
-      if (data.type == 'list_open') list_opened = true;
-      if (data.type == 'list_close') list_opened = false;
-
-      if (data.type == 'render' && data.items.length == 1 && list_opened) {
+      if (data.type === 'list_open' || data.type === 'list_close') {
+        if (list && list.loading) list.loading.remove();
+        list = data.type === 'list_open' ? {} : null;
+      }
+      if (data.type === 'render' && list && data.items.length === 1 && list.item !== data.item) {
+        list.item = data.item;
         parseMetainfo(data);
       }
     });
@@ -401,5 +250,55 @@
     Lampa.Template.add('tracks_metainfo_block', "\n    <div class=\"tracks-metainfo__line\">\n        <div class=\"tracks-metainfo__label\"></div>\n        <div class=\"tracks-metainfo__info\"></div>\n    </div>\n");
     Lampa.Template.add('tracks_css', "\n    <style>\n    .tracks-loading{margin-top:1em;display:-webkit-box;display:-webkit-flex;display:-moz-box;display:-ms-flexbox;display:flex;-webkit-box-align:start;-webkit-align-items:flex-start;-moz-box-align:start;-ms-flex-align:start;align-items:flex-start}.tracks-loading:before{content:'';display:inline-block;width:1.3em;height:1.3em;background:url('./img/loader.svg') no-repeat 50% 50%;-webkit-background-size:contain;-moz-background-size:contain;-o-background-size:contain;background-size:contain;margin-right:.4em}.tracks-loading>span{font-size:1.1em;line-height:1.1}.tracks-metainfo{margin-top:1em}.tracks-metainfo__line+.tracks-metainfo__line{margin-top:2em}.tracks-metainfo__label{opacity:.5;font-weight:600}.tracks-metainfo__info{padding-top:1em;line-height:1.2}.tracks-metainfo__info>div{background-color:rgba(0,0,0,0.22);display:-webkit-box;display:-webkit-flex;display:-moz-box;display:-ms-flexbox;display:flex;-webkit-border-radius:.3em;-moz-border-radius:.3em;border-radius:.3em;-webkit-flex-wrap:wrap;-ms-flex-wrap:wrap;flex-wrap:wrap}.tracks-metainfo__info>div.focus{background-color:rgba(255,255,255,0.06)}.tracks-metainfo__info>div>div{padding:1em;-webkit-flex-shrink:0;-ms-flex-negative:0;flex-shrink:0}.tracks-metainfo__info>div>div:not(:last-child){padding-right:1.5em}.tracks-metainfo__info>div+div{margin-top:1em}.tracks-metainfo__column--video,.tracks-metainfo__column--name{margin-right:auto}.tracks-metainfo__column--num{min-width:3em;padding-right:0}.tracks-metainfo__column--rate{min-width:7em;text-align:right}.tracks-metainfo__column--channels{min-width:5em;text-align:right}\n    </style>\n");
     $('body').append(Lampa.Template.get('tracks_css', {}, true));
+    Lampa.HomelabDirectTracks = {register: register, owner: owner};
+    register(name, render, endpoint);
+  }
 
+  function translateDirectTracks(work, audio, native, labels) {
+    if (!Lampa.PlayerPanel.setTranslate) return;
+    labels.forEach(function (item, i) {
+      var track = native[i];
+      // Browser TextTrack lacks the index Lampa uses to find its label and save state.
+      if (typeof track.index === 'undefined') track.index = i;
+      if (typeof track.selected === 'undefined') track.selected = audio ? !!track.enabled : track.mode === 'showing';
+    });
+    var translations = work.translate;
+    if (!translations || typeof translations !== 'object' || Array.isArray(translations)) translations = {};
+    translations[audio ? 'tracks' : 'subs'] = labels;
+    work.translate = translations;
+    Lampa.PlayerPanel.setTranslate(translations);
+  }
+
+  // Keep the original panel adapter for clients without the translation API.
+  registerDirectTracks('legacy', function (work, audio, native, labels) {
+    // AudioExternal may have appended a playing track before the probe finished.
+    if (audio && Lampa.PlayerPanel.setTranslate) return translateDirectTracks(work, audio, native, labels);
+    labels.forEach(function (item, index) {
+      var orig = native[index];
+      if (typeof orig.index === 'undefined') orig.index = index;
+      item.ignore_translate = true;
+      item.selected = !!orig.selected || (audio ? !!orig.enabled : orig.mode === 'showing');
+      Object.defineProperty(item, audio ? 'enabled' : 'mode', {
+        get: function () { return audio ? orig.enabled : orig.mode; },
+        set: function (value) {
+          if (work !== Lampa.Player.playdata()) return;
+          var video = Lampa.PlayerVideo.video();
+          var tracks = video && (audio ? video.audioTracks : video.textTracks);
+          if (!tracks || tracks[index] !== orig) return;
+          if (audio ? value : value === 'showing') {
+            for (var i = 0; i < tracks.length; i++) {
+              if (audio) tracks[i].enabled = i === index;
+              else tracks[i].mode = i === index ? 'showing' : 'disabled';
+              tracks[i].selected = i === index;
+            }
+          } else if (!audio) {
+            orig.mode = 'disabled';
+            orig.selected = false;
+          }
+        }
+      });
+    });
+    if (audio) Lampa.PlayerPanel.setTracks(labels);
+    else Lampa.PlayerPanel.setSubs(labels);
+  }, {host: '{localhost}', token: '{token}'});
 })();

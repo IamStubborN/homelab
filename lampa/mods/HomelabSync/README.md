@@ -1,8 +1,7 @@
 # Household progress and history extension
 
 `HomelabSync` is a local dynamic Lampac module. It serves its own JavaScript at
-`/homelab-sync.js` (or `/homelab-sync/js/{token}`), without modifying Lampac or
-Lampa source files. The response is `no-store`; its serialized configuration
+`/homelab-sync.js` (or `/homelab-sync/js/{token}`), with the native ownership guard loaded first. The response is `no-store`; its serialized configuration
 uses Lampac's existing assigned identity and optional route token. Progress reads
 go directly to the existing authenticated `/timecode/dump` endpoint once, then to
 its incremental `/timecode/changelog?since=` (including tombstones; truncated
@@ -19,6 +18,42 @@ The module is mounted read-only at `/lampac/mods/HomelabSync` and registered via
 configure its token route privately, as for native TimeCode; flat custom plugin
 URLs are not automatically converted to token routes. Never commit tokens.
 
+## Profile upgrade
+
+Build the matching runtime image before switching clients. Its TimeCode
+template uses this module for routing. The updater requires both pieces.
+Keep the previous image and checkout together for rollback.
+
+By default, the server scope includes both the CUB account and profile
+IDs, or a separate guest scope, in addition to the configured Lampac profile.
+Existing shared data stays at the old addresses. On the first upgraded
+launch, a device can reuse its prior route only when a signed-in main
+profile has the exact previous Continue cache for that account, profile,
+timeline slot and assigned UID. The cache must contain confirmed server
+revisions. This establishes prior use of the shared area, not authorship of
+individual records. The check runs once. It never grants access from a new
+login, a guest session, an empty cache or a different profile.
+
+An explicit mapping takes priority. For a replacement device or missing
+cache, verify the owner of the old area first. While signed in to that
+main account, set the local mapping in the Lampa console and reload.
+
+```js
+Lampa.Storage.set('homelab_legacy_cub_account', String(Lampa.Account.Permit.account.id))
+```
+
+For a verified guest-owned area use the literal string `'guest'` instead.
+Leave the setting empty if ownership is uncertain. This is a route selection.
+It does not merge or delete histories. Other accounts use isolated scopes.
+A mapped main profile uses the former shared route and secondary profiles use
+their legacy profile routes. Avoid simultaneous writers from old clients.
+
+`GET/POST /homelab-sync/preferences` reads and merges approved settings per
+owner. Client-specific credentials and service URLs stay on the device.
+Language changes may require restarting Lampa. Queued native CUB bookmarks
+wait in memory for the original profile and a refreshed bookmark map.
+Closing Lampa before that retry can lose a pending change.
+
 ## Behavior
 
 - Pull playback progress at startup, on focus/foreground/pageshow, on navigation
@@ -26,7 +61,7 @@ URLs are not automatically converted to token routes. Never commit tokens.
   scheduled attempts are at least 15 seconds apart, with a 10-second timeout.
   Every caller (screens, panels, the main row) reuses a result younger than
   10 seconds (3 seconds after a failure) instead of issuing another request.
-- Preserve the native main/shared and non-main profile namespaces. Discard old
+- Use the owner and legacy mapping rules above. Discard old
   responses and clear the extension's in-memory snapshot on profile changes.
 - Repair older imports into native timeline storage through public Timeline
   `read`/`update` notifications, coalesced into one pass per native batch.
@@ -36,6 +71,11 @@ URLs are not automatically converted to token routes. Never commit tokens.
   retained for our own history but are not imported into native hash storage.
 - Add **История дома** through `Menu.addButton` and `Component.add`, using the
   public Category maker for mobile layouts, TV navigation and pagination.
+  Pages contain up to 20 cards. Search, dates, status, type and sort order
+  are local to this screen. After confirmation **Скрыть из истории** hides
+  the card on this device for this profile. Use **Поиск и фильтры → Скрытые**
+  and **Вернуть в историю** to restore it. Progress, Continue Watching and
+  CUB history are unchanged.
   Combine Lampac progress with CUB's event history; refetch CUB events on refresh,
   including rewatches. The open owned panel updates without a PWA reload.
   A profile switch hides the entire old list immediately, closes its panel and
@@ -58,6 +98,10 @@ URLs are not automatically converted to token routes. Never commit tokens.
   1,000 events. CUB requires its normal account authorization.
 
 ## Continue Watching
+
+The read-only `POST /homelab-sync/home` combines server resume records with
+bounded native progress and schedule inputs. A per-owner client cache and
+local projection support offline use.
 
 The owned **Продолжить просмотр** main row uses native Maker Card modules from
 history, inside an owned Scroll/Controller row. Native poster proportions, focus,

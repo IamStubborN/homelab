@@ -6,9 +6,9 @@ LAN-only (the `DOCKER_DOMAIN` zone); primary file manager UI.
 ## Stack
 
 - `openlistteam/openlist:latest` — UI/API on `:5244` (Watchtower-enabled)
-- Runs as `user: 1000:1000` (deployment account) for data volume permissions
+- The configured container user needs read and write access to the data volume.
 
-State: `openlist/data/` on the LXC disk (gitignored). Do not put state on `/mnt/internal`.
+Keep state in the ignored `openlist/data/` directory on local storage.
 Admin password: ignored file `openlist/data/.admin-password` (chmod 600). Optional env
 `OPENLIST_ADMIN_PASSWORD` sets it on first start; unset after bootstrap.
 

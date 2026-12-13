@@ -7,25 +7,54 @@
       L.Activity.push({component: COMPONENT, title: 'Общий', movie: movie, season: context && context.season, page: 1});
     }); container.prepend(button);
   }
-  // ── Prefetch: a title card the user stays on starts its «Общий» search, so the screen opens with results ──
-  // Only while that card is the active screen: any other screen (Lampa's own torrents use the same parser)
-  // cancels it, and the «Общий» screen adopts it when the episode and lanes match.
-  var warm = null, warmOwner = null, warmTimer = 0, WARM_DELAY = 1500;
-  function cancelWarm() { clearTimeout(warmTimer); warmOwner = null; if (warm) { warm.search.cancel(); warm = null; } }
+  // The native Watch button is also auto-focused. Only a directional key on this
+  // card, mouse hover or touch authorises preparation. JacRed belongs to the picker.
+  var warm = null, warmOwner = null, warmTimer = 0, warmScope, navigationOwner;
+  function cancelWarm() {
+    clearTimeout(warmTimer); warmOwner = null; navigationOwner = null;
+    if (warm) { warm.cancel(); warm = null; }
+  }
+  if (L.Keypad && L.Keypad.listener) L.Keypad.listener.follow('keydown', function (event) {
+    if (!warmOwner) return;
+    navigationOwner = event && event.enabled !== false && [37, 38, 39, 40, 4, 29460, 5, 29461].indexOf(event.code) >= 0 ? L.Activity.active() : null;
+    // Lampa dispatches focus synchronously during Controller.move.
+    setTimeout(function () { navigationOwner = null; }, 0);
+  });
+  if (sync.subscribe) sync.subscribe(function () { if (warmOwner && sync.scope() !== warmScope) cancelWarm(); });
   function adoptWarm(key) {
-    var found = warm && warm.search.key === key && warm.search.alive() ? warm.search : null;
-    if (found) { warm = null; warmOwner = null; clearTimeout(warmTimer); } else cancelWarm();
+    var found = warm && warm.key === key && warm.alive() ? warm : null;
+    if (found) warm = null;
+    cancelWarm();
+    if (found) found.activate();
     return found;
   }
-  function prefetch(card, owner) {
+  function prefetch(card, owner, render) {
     cancelWarm();
     if (!card || !Number.isInteger(card.id) || card.id <= 0 || !owner) return;
-    warmOwner = owner;
-    warmTimer = setTimeout(function () {
-      if (L.Activity.active() !== owner || L.Player.opened()) return;
-      var movie = movieCard(card), selection = initialSelection({}, movie), search = new Search(Object.assign({}, movie), selection, function () {}, {torrents: true});
-      warm = {search: search, owner: owner}; search.start();
-    }, WARM_DELAY);
+    var movie = movieCard(card), selection = initialSelection({}, movie), key = searchKey(movie, selection, true);
+    var button = render.find('.button--play'), known = cachedSearch(key), Q = window.HomelabQuality;
+    if (Q && Q.peek) Q.peek(movie).then(function (facts) {
+      if (!facts || !known || !Q.rating || warmOwner !== owner || sync.scope() !== warmScope) return;
+      known.rows.forEach(function (row) { if (row.provider) row.rating = Q.rating(facts, row.provider); });
+    });
+    warmOwner = owner; warmScope = sync.scope();
+    function intent() {
+      if (warmOwner !== owner || warm || button.hasClass('button--kinopoisk')) return;
+      clearTimeout(warmTimer);
+      warmTimer = setTimeout(function () {
+        if (L.Activity.active() !== owner || warmOwner !== owner || sync.scope() !== warmScope || L.Player.opened()) return;
+        // A ready snapshot already covers the first paint. Its refresh waits for entry.
+        if (cachedSearch(key)) return;
+        warm = new Search(movie, selection, function () {}, {warm: true});
+        warm.start();
+      }, 250);
+    }
+    // Lampa unbinds jQuery handlers on .button--play when it groups the buttons.
+    // Its custom events do not bubble, so listen on the button itself.
+    if (!button.length || !button[0].addEventListener) return;
+    button[0].addEventListener('hover:hover', intent);
+    button[0].addEventListener('hover:touch', intent);
+    button[0].addEventListener('hover:focus', function () { if (navigationOwner === owner) intent(); });
   }
   // A trailer played from the card is not a screen change; it stops the prefetch as well.
   if (L.Player && L.Player.listener) L.Player.listener.follow('start', cancelWarm);
@@ -74,6 +103,10 @@
   }
   function recover(work, snapshot, sameProvider) {
     if (!snapshot || !work || !work.card || !Number.isInteger(work.card.id) || L.Player.playdata() !== work || !L.Player.opened() || typeof L.Player.close !== 'function') return false;
+    if (snapshot.target) {
+      if (!snapshot.target.card || snapshot.target.card.id !== work.card.id || !!snapshot.target.card.name !== !!work.card.name) return false;
+      work = snapshot.target;
+    }
     if (work.card.name && (!Number.isInteger(work.season) || work.season < 0 || !Number.isInteger(work.episode) || work.episode <= 0)) return false;
     var scope = sync.scope(), activity = L.Activity.active(), source = work.homelab_online, movie = Object.assign({}, work.card), pref = preferences();
     var tracks = L.HomelabGstAudio && L.HomelabGstAudio.preferences ? L.HomelabGstAudio.preferences(work) : work.homelab_track_preferences;
@@ -81,6 +114,7 @@
     var cursor = progressCursor((movie.name ? 'tv_' : 'movie_') + movie.id, null, work);
     var context = {scope: scope, cursor: cursor, season: work.card.name ? work.season : 0, episode: +work.episode || 1, voice: voice, excludeProvider: source && source.provider || '',
       position: Number.isFinite(snapshot.position) ? Math.max(0, snapshot.position) : 0, duration: Number.isFinite(snapshot.duration) ? snapshot.duration : 0, quality: qualityHeight(Object.keys(work.quality || {}).length === 1 ? Object.keys(work.quality)[0] : '') || pref.quality};
+    if (snapshot.otherVoice) { context.excludeVoice = voice; context.voice = ''; }
     var modal = L.Modal, torrentModal = modal && modal.opened && modal.opened() && modal.render && modal.render().find('.torrent-files').length ? modal.render()[0] : null;
     L.Player.close();
     if (torrentModal && sync.scope() === scope && !L.Player.opened() && L.Activity.active() === activity && modal.opened() && modal.render()[0] === torrentModal) modal.close();

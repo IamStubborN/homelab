@@ -2,13 +2,20 @@
 (function install() {
   'use strict';
   // Public methods exist before native storage, favorites and menu are initialized.
-  if (!window.appready) {
+  // Some clients inject both the saved and the configured plugin before app ready.
+  function whenReady(key, install) {
     var listener = window.Lampa && window.Lampa.Listener;
-    if (listener && typeof listener.follow === 'function') listener.follow('app', function (event) {
-      if (event.type === 'ready') install();
+    if (!listener || typeof listener.follow !== 'function') return;
+    var waiting = window.homelabWaiting || (window.homelabWaiting = {});
+    if (waiting[key] === listener) return;
+    waiting[key] = listener;
+    listener.follow('app', function (event) {
+      if (event.type !== 'ready' || waiting[key] !== listener) return;
+      delete waiting[key];
+      install();
     });
-    return;
   }
+  if (!window.appready) return whenReady('resume', install);
   var L = window.Lampa, sync = window.HomelabSync;
   if (!L || !sync || !sync.url || window.homelabContinue) return;
   if (!L.Player || !L.Player.listener || !L.PlayerVideo || !L.PlayerVideo.listener || !L.Timeline || !L.Controller || !L.Api || !L.Utils || !L.Router || !L.Noty) return;
@@ -48,26 +55,30 @@
         queue(playing); playing = null;
       }
       scope = key; generation++;
-      if (!confirmed[key]) confirmed[key] = cached(key);
+      var saved = profileCache().find(function (entry) { return entry.scope === cacheOwner(key); }) || {};
+      if (!confirmed[key]) confirmed[key] = Array.isArray(saved.items) ? saved.items.map(normal).filter(accepted) : [];
+      offlineNative = Array.isArray(saved.native) ? saved.native.filter(accepted).map(compact) : [];
+      offlineOverrides = cachedOverrides(saved.overrides);
+      projection = saved.projection || {};
+      Object.keys(metadataTimers).forEach(function (card) { clearTimeout(metadataTimers[card]); });
+      metadataTimers = {}; metadataDirty = false; cacheStamp = null;
       showProgress();
-      remembered = cachedMetadata(key); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
+      remembered = cachedMetadata(saved); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;
       cancelResume();
       publish();
     }
     return key;
   }
-  function publish() { listeners.slice().forEach(function (fn) { fn(); }); }
-  // The last server list is kept per scope so the main row renders at once.
-  function cached(key) {
-    var value = null;
-    try { value = L.Storage.get(CACHE, null); } catch (_) {}
-    return key && value && value.scope === key && Array.isArray(value.items) ? value.items.map(normal).filter(accepted) : [];
+  var publishedIndex;
+  function publish() {
+    publishedIndex = history();
+    listeners.slice().forEach(function (fn) { fn(); });
   }
-  function cachedMetadata(key) {
-    var value = null, result = {};
-    try { value = L.Storage.get(CACHE, null); } catch (_) {}
-    if (!key || !value || value.scope !== key || !value.metadata || typeof value.metadata !== 'object') return result;
+  // The last server list is kept per scope so the main row renders at once.
+  function cachedMetadata(value) {
+    var result = {};
+    if (!value.metadata || typeof value.metadata !== 'object') return result;
     Object.keys(value.metadata).forEach(function (card) {
       var entry = value.metadata[card], clean = {};
       if (!/^(tv|movie)_\d+$/.test(card) || !entry || typeof entry !== 'object') return;
@@ -83,12 +94,39 @@
     });
     return result;
   }
+  var cacheStamp;
   function persist() {
+    metadataDirty = false;
     var shown = (confirmed[scope] || []).slice(0, 50), kept = {};
     // Cards that only exist in Lampa's own history need their titles kept too.
-    var cards = merged().filter(function (item) { return !item.deleted; }).sort(function (a, b) { return b.observed - a.observed; }).slice(0, 50);
-    cards.forEach(function (item) { var value = Object.assign({}, remembered[item.card] || {}, metadata[item.card] || {}); if (Object.keys(value).length) kept[item.card] = value; });
-    try { L.Storage.set(CACHE, {scope: scope, items: shown, metadata: kept}, true); } catch (_) {}
+    var native = [], plans = {}, captured = {}, visible = {};
+    list().forEach(function (item) { visible[item.card] = true; });
+    shown.forEach(function (item) { captured[item.card] = true; });
+    var cards = merged().filter(candidate).sort(function (a, b) {
+      return (visible[b.card] ? 1 : 0) - (visible[a.card] ? 1 : 0) || b.observed - a.observed;
+    }).slice(0, 50);
+    cards.forEach(function (item) {
+      var value = metadata[item.card] || remembered[item.card];
+      if (value) kept[item.card] = value;
+      if (!captured[item.card] && !pending[writeKey(scope, item.card)]) native.push(compact(item));
+      if (projection[item.card]) plans[item.card] = projection[item.card];
+    });
+    // Cache the winning TimeCode observations independently of the ledger.
+    // Replaying them through the same merge rules also handles a newer save
+    // arriving before the next TimeCode pull. Never persist optimistic edits.
+    var snapshot = mergeCache;
+    if (Object.keys(pending).some(function (id) { return pending[id].scope === scope; }))
+      snapshot = combine(history(), shown);
+    var overrides = snapshot.overrides.map(function (row) {
+      var extra = snapshot.index.details.get(row);
+      return {card: extra.card, season: extra.season, episode: extra.episode, hash: row.hash,
+        watched_at: row.watched_at, position: row.position, duration: row.duration, deleted: !!row.deleted};
+    });
+    var saved = {scope: cacheOwner(scope), items: shown, metadata: kept, native: native, overrides: overrides, projection: plans};
+    var stamp = JSON.stringify(saved);
+    if (stamp === cacheStamp) return;
+    saved.others = profileCache().filter(function (entry) { return entry.scope !== saved.scope; }).slice(0, 4);
+    try { L.Storage.set(CACHE, saved, true); cacheStamp = stamp; } catch (_) {}
   }
   // Lampac omits default values such as a zero position.
   function normal(item) { return item && !item.deleted && item.position === undefined ? Object.assign({}, item, {position: 0}) : item; }
@@ -104,14 +142,14 @@
     if (Date.now() - readAt < 15000) return done();
     var job = reading = {changed: {}, abort: new AbortController(), callbacks: [done]}, timer = setTimeout(function () { job.abort.abort(); }, 10000);
     readAt = Date.now();
-    fetch(url, {signal: job.abort.signal, cache: 'no-store'}).then(function (r) { if (!r.ok) throw new Error('resume'); return r.json(); }).then(function (data) {
+    readRows(job, url).then(function (data) {
       if (context() !== key || reading !== job) return;
       if (data.version !== 1 || !Array.isArray(data.items)) throw new Error('contract');
       var result = data.items.map(normal).filter(accepted).map(function (item) {
         // Lampac omits default-valued season=0 from captured Specials records.
         return item.card.indexOf('tv_') === 0 && item.season === undefined && !item.deleted && (item.kind === 'online' || item.kind === 'torrent') ? Object.assign({}, item, {season: 0}) : item;
       });
-      // A GET may have reached the server either before or after a concurrent
+      // A read may have reached the server either before or after a concurrent
       // save. Compare only server-confirmed stamps, monotone per versioned card.
       result.forEach(function (item) {
         if (item.revision && item.observed > job.changed[item.card]) delete job.changed[item.card];
@@ -119,12 +157,16 @@
       confirmed[key] = confirmed[key].filter(function (item) { return job.changed[item.card]; })
         .concat(result.filter(function (item) { return !job.changed[item.card]; })).slice(0, 50);
       showProgress();
+      project(job, data, result);
       readError = false; loadedOnce = true;
-      persist(); publish();
+      job.received = true; publish();
     }).catch(function () { if (context() === key && reading === job) { readError = true; loadedOnce = true; publish(); } }).then(function () {
       clearTimeout(timer);
       if (reading !== job) return;
-      reading = null; enrich(); job.callbacks.splice(0).forEach(function (callback) { callback(); });
+      reading = null;
+      enrich(job.received);
+      if (job.received && context() === key) persist();
+      job.callbacks.splice(0).forEach(function (callback) { callback(); });
     });
   }
   function later(next, old) {
@@ -133,12 +175,41 @@
     if (next.season === 0 || !Number.isInteger(old.season) || old.season === 0) return true;
     return next.season > old.season || next.season === old.season && next.episode > old.episode;
   }
+  // TimeCode returns a shallow copy. Rows are replaced on changes, so reuse
+  // the index for the two lines, overlay and every metadata callback.
+  var historyIndex, mergeCache;
+  function history() {
+    var rows = sync.rows();
+    if (offlineNative.length || offlineOverrides.length) {
+      if (rows.length || sync.loaded && sync.loaded()) {
+        offlineNative = []; offlineOverrides = []; historyIndex = null;
+      } else rows = offlineOverrides;
+    }
+    if (historyIndex && historyIndex.owner === generation && rows.length === historyIndex.rows.length &&
+        rows.every(function (row, i) { return row === historyIndex.rows[i]; })) return historyIndex;
+    var episodes = {}, details = new WeakMap();
+    rows.forEach(function (row) {
+      var extra = sync.extra(row);
+      details.set(row, extra);
+      if (row.deleted || !/^tv_\d+$/.test(extra.card) || !Number.isInteger(extra.season) || !(extra.episode > 0)) return;
+      var name = extra.card + ':' + extra.season, states = episodes[name] || (episodes[name] = {}), old = states[extra.episode];
+      if (!old || old.at < row.watched_at) states[extra.episode] = {at: row.watched_at, percent: row.duration > 0 ? row.position / row.duration * 100 : +row.percent || 0};
+    });
+    return historyIndex = {rows: rows, owner: generation, details: details, episodes: episodes};
+  }
   function merged() {
     context();
-    var byCard = {}, captured = {}, natives = {};
-    items.forEach(function (item) { byCard[item.card] = Object.assign({}, item); captured[item.card] = true; });
-    sync.rows().forEach(function (row) {
-      var extra = sync.extra(row), key = extra.card;
+    var index = history();
+    if (mergeCache && mergeCache.index === index && mergeCache.items === items) return mergeCache.values;
+    mergeCache = combine(index, items);
+    return mergeCache.values;
+  }
+  function combine(index, records) {
+    var byCard = {}, captured = {}, natives = {}, overrides = [];
+    records.forEach(function (item) { byCard[item.card] = Object.assign({}, item); captured[item.card] = true; });
+    offlineNative.forEach(function (item) { if (!captured[item.card]) byCard[item.card] = item; });
+    index.rows.forEach(function (row) {
+      var extra = index.details.get(row), key = extra.card;
       if (!/^(tv|movie)_\d+$/.test(key || '')) return;
       var old = byCard[key];
       // Native TimeCode stamps even a stale paused player's close as new. For
@@ -155,7 +226,7 @@
           if (!row.deleted && row.watched_at > old.observed && row.position > 1 && (!natives[key] || natives[key].watched_at < row.watched_at)) natives[key] = row;
           return;
         }
-        if (row.deleted && String(row.hash) === old.timeline && row.watched_at > old.observed) { old.deleted = true; return; }
+        if (row.deleted && String(row.hash) === old.timeline && row.watched_at > old.observed) { old.deleted = true; overrides.push(row); return; }
         if (row.deleted || !(row.watched_at > old.observed) || !(row.position > 1) || natives[key] && natives[key].watched_at >= row.watched_at) return;
         var same = key.indexOf('movie_') === 0 || extra.season === old.season && extra.episode === old.episode;
         // Another cut of the same episode has its own positions.
@@ -170,16 +241,115 @@
         position: row.position, duration: row.duration, observed: row.watched_at, deleted: row.deleted});
     });
     Object.keys(natives).forEach(function (key) {
-      var row = natives[key], extra = sync.extra(row), old = byCard[key];
+      var row = natives[key], extra = index.details.get(row), old = byCard[key];
+      overrides.push(row);
       if (!old.deleted && (key.indexOf('movie_') === 0 || extra.season === old.season && extra.episode === old.episode)) {
         byCard[key] = Object.assign(old, {position: row.position, duration: row.duration, observed: row.watched_at});
         return;
       }
-      byCard[key] = {card: key, title: old.title, poster: old.poster, backdrop: old.backdrop, original: old.original, date: old.date,
+      byCard[key] = {card: key, revision: old.revision, title: old.title, poster: old.poster, backdrop: old.backdrop, original: old.original, date: old.date,
         season: Number.isInteger(extra.season) && extra.season >= 0 ? extra.season : undefined, episode: extra.episode || 0,
         timeline: row.hash != null ? String(row.hash) : undefined, position: row.position, duration: row.duration, observed: row.watched_at};
     });
-    return Object.keys(byCard).map(function (key) { return Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {}); });
+    var values = Object.keys(byCard).map(function (key) { return Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {}); });
+    return {index: index, items: records, values: values, overrides: overrides};
+  }
+  // Row hints are separate from save cursors. A versioned item, a newer
+  // TimeCode observation or a new schedule invalidates just its own tile.
+  var useHome = window.homelabSyncConfig && window.homelabSyncConfig.homeRows === 1;
+  var projection = {}, offlineNative = [], offlineOverrides = [];
+  function cachedOverrides(value) {
+    if (!Array.isArray(value)) return [];
+    return value.slice(0, 100).filter(function (row) {
+      return row && /^(tv|movie)_\d+$/.test(row.card) && Number.isFinite(row.watched_at) &&
+        (row.deleted || Number.isFinite(row.position) && Number.isFinite(row.duration));
+    }).map(function (row) {
+      return {hash: row.hash, watched_at: row.watched_at, position: row.position, duration: row.duration,
+        deleted: !!row.deleted, extra: JSON.stringify({card: row.card, season: row.season, episode: row.episode})};
+    });
+  }
+  function fingerprint(item) {
+    return JSON.stringify([item.revision, item.observed, item.position, item.duration,
+      item.season, item.episode, item.seasons, item.aired]);
+  }
+  function homeQuery() {
+    var native = [], schedules = {}, count = 0, captured = {};
+    items.forEach(function (item) { captured[item.card] = true; });
+    merged().filter(candidate).sort(function (a, b) { return b.observed - a.observed; }).forEach(function (item) {
+      if (!captured[item.card] && native.length < 300) native.push(compact(item));
+      if (hasEpisode(item) && watched(item) && (item.seasons || item.aired) && count < 300) {
+        schedules[item.card] = {seasons: item.seasons, aired: item.aired};
+        count++;
+      }
+    });
+    return {native: native, schedules: schedules};
+  }
+  function candidate(item) {
+    return !item.deleted && item.duration > 0 && (watched(item) ? hasEpisode(item) : item.position > 1);
+  }
+  function compact(item) {
+    return {card: item.card, position: item.position, duration: item.duration, observed: item.observed,
+      season: item.season, episode: item.episode};
+  }
+  function readRows(job, url) {
+    var options = {signal: job.abort.signal, cache: 'no-store'};
+    function legacy() {
+      return fetch(url, options).then(function (r) { if (!r.ok) throw new Error('resume'); return r.json(); });
+    }
+    if (!useHome) return legacy();
+    job.query = homeQuery();
+    return fetch(sync.url('/homelab-sync/home'), Object.assign({}, options, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(job.query)
+    })).then(function (r) {
+      job.responded = true;
+      if (r.status === 404 || r.status === 405) useHome = false;
+      if (!r.ok) throw new Error('home');
+      return r.json();
+    }).then(function (data) {
+      if (!data || data.version !== 1 || !Array.isArray(data.items) ||
+          !Array.isArray(data.watching) || !Array.isArray(data.fresh)) throw new Error('home contract');
+      return data;
+    }).catch(function (error) {
+      if (!job.responded || reading !== job || job.abort.signal.aborted) throw error;
+      job.query = null;
+      return legacy();
+    });
+  }
+  function project(job, data, result) {
+    projection = {};
+    if (!job.query) return;
+    var plan = {};
+    // The full ledger contains hidden and finished cards as well. Keep
+    // them available for local changes even when outside the top twenty.
+    ['watching', 'fresh'].forEach(function (line) {
+      data[line].forEach(function (tile) {
+        if (!tile || !/^(tv|movie)_\d+$/.test(tile.card)) return;
+        var next = tile.next;
+        if (next && (!Number.isInteger(next.episode) || next.episode < 1 ||
+            next.season !== undefined && !Number.isInteger(next.season))) return;
+        plan[tile.card] = {fresh: line === 'fresh', next: next && {season: next.season || 0, episode: next.episode}};
+      });
+    });
+    job.query.native.concat(result).forEach(function (item) {
+      if (job.changed[item.card]) return;
+      var tile = plan[item.card];
+      if (!tile && (!watched(item) || !job.query.schedules[item.card] || data.watching.length + data.fresh.length >= 20)) return;
+      projection[item.card] = {stamp: fingerprint(Object.assign({}, item, job.query.schedules[item.card])), tile: tile};
+    });
+  }
+  // A raw scope can contain the Lampac query. Older versions used it
+  // verbatim. Read that cache once and migrate it on the next write.
+  function cacheOwner(key) {
+    if (!key || !L.Utils.hash || key.indexOf('=') < 0) return key;
+    return 'p-' + L.Utils.hash(key) + '-' + L.Utils.hash(key.split('').reverse().join(''));
+  }
+  function profileCache() {
+    var value;
+    try { value = L.Storage.get(CACHE, null); } catch (_) {}
+    if (!value || !value.scope) return [];
+    var others = Array.isArray(value.others) ? value.others : [];
+    return [value].concat(others).filter(function (entry) { return entry && typeof entry.scope === 'string'; })
+      .map(function (entry) { return Object.assign({}, entry, {scope: cacheOwner(entry.scope), others: undefined}); });
   }
   // ── Labels and the row list: next episode, progress text, metadata ──
   // Lampa marks an episode watched at 90%; Continue then offers the next one.
@@ -214,43 +384,71 @@
     }
     return item.kind !== 'online' && item.torrent ? 'Торрент' : '';
   }
+  function advance(item, next, fresh) {
+    var value = Object.assign({}, item, {season: next.season, episode: next.episode, position: 0, advance: {season: item.season, episode: item.episode}});
+    if (fresh) value.fresh = true;
+    if (next.season !== item.season) delete value.online;
+    return value;
+  }
+  function displayItem(item) {
+    if (!item || !candidate(item)) return;
+    var plan = projection[item.card];
+    if (plan && plan.stamp === fingerprint(item)) {
+      if (!plan.tile) return;
+      return plan.tile.next ? advance(item, plan.tile.next, plan.tile.fresh) : item;
+    }
+    if (!watched(item)) return item;
+    var seasons = item.seasons, next = nextEpisode(item, seasons);
+    if (!next) return;
+    // Source numbering can split a season that TMDB lists as a single season.
+    var aired = (!seasons || seasons[item.season] !== undefined) && item.aired;
+    // TMDB lists announced episodes too: an episode that has not aired yet is nothing to continue.
+    if (aired && next.season !== 0 && (next.season > aired.season || next.season === aired.season && next.episode > aired.episode)) return;
+    var airedAt = aired ? Date.parse(aired.date + 'T00:00:00Z') : NaN;
+    return advance(item, next, Number.isFinite(airedAt) && airedAt > item.observed && next.season !== 0);
+  }
+  function findEntry(cardKey) {
+    return displayItem(merged().find(function (item) { return item.card === cardKey; }));
+  }
   function list() {
-    var result = [];
-    merged().forEach(function (item) {
-      if (item.deleted || !(item.duration > 0)) return;
-      if (watched(item)) {
-        if (item.card.indexOf('tv_') !== 0) return;
-        var known = metadata[item.card] || remembered[item.card], seasons = known && known.seasons, next = nextEpisode(item, seasons);
-        if (!next) return;
-        // Source numbering can split a season that TMDB lists as a single season.
-        var aired = known && (!seasons || seasons[item.season] !== undefined) && known.aired;
-        // TMDB lists announced episodes too: an episode that has not aired yet is nothing to continue.
-        if (aired && next.season !== 0 && (next.season > aired.season || next.season === aired.season && next.episode > aired.episode)) return;
-        var value = Object.assign({}, item, {season: next.season, episode: next.episode, position: 0, advance: {season: item.season, episode: item.episode}});
-        // Episodes released after the last viewing are new: they lead the row and say so.
-        var airedAt = aired ? Date.parse(aired.date + 'T00:00:00Z') : NaN;
-        if (Number.isFinite(airedAt) && airedAt > item.observed && next.season !== 0) value.fresh = true;
-        // A native season index cannot be derived for another season.
-        if (next.season !== item.season) delete value.online;
-        result.push(value);
-      } else if (item.position > 1) result.push(item);
-    });
+    var result = merged().map(displayItem).filter(Boolean);
     return result.sort(function (a, b) { return (b.fresh ? 1 : 0) - (a.fresh ? 1 : 0) || b.observed - a.observed; }).slice(0, 20);
   }
-  function enrich() {
+  var metadataTimers = {}, metadataDirty = false;
+  function enrich(withRead) {
     if (!L.Api.sources || !L.Api.sources.tmdb || !L.Api.sources.tmdb.get) return;
-    var key = context();
-    merged().forEach(function (item) {
-      if (resolving[item.card] || item.deleted) return;
-      if (!item.title || item.card.indexOf('tv_') === 0 && watched(item) && !(metadata[item.card] && metadata[item.card].seasons)) { resolving[item.card] = true; metadataQueue.push(item); }
+    var key = context(), owner = generation, now = Date.now(), busy = false, dirty = false;
+    // Hidden series need a new schedule too. Limit title lookups to visible cards.
+    function queueTitles() {
+      list().forEach(function (item) {
+        if (!item.title && !(resolving[item.card] > Date.now())) enqueueLookup(item);
+      });
+    }
+    queueTitles();
+    var schedules = merged().filter(function (item) {
+      return !item.deleted && watched(item) && hasEpisode(item) && !(resolving[item.card] > now);
     });
+    // Check schedules separately from visible titles. Rotate through large
+    // histories before retrying previously queried series.
+    schedules.sort(function (a, b) { return (resolving[a.card] || 0) - (resolving[b.card] || 0) || b.observed - a.observed; })
+      .slice(0, 20).forEach(enqueueLookup);
+    function enqueueLookup(item) {
+      resolving[item.card] = Infinity; metadataQueue.push(item);
+    }
     function work() {
-      if (context() !== key) return;
+      if (busy || context() !== key || owner !== generation) return;
+      busy = true;
       while (metadataRunning < 4 && metadataQueue.length) {
         (function (item) {
           metadataRunning++;
+          var settled = false;
+          metadataTimers[item.card] = setTimeout(function () { complete(); }, 10000);
           function complete(data) {
-            if (context() !== key) return;
+            if (context() !== key || owner !== generation) return;
+            if (settled) return;
+            settled = true;
+            clearTimeout(metadataTimers[item.card]); delete metadataTimers[item.card];
+            resolving[item.card] = Date.now() + 60000;
             if (data) {
               var value = {};
               if (data.name || data.title) value.title = plain(data.name || data.title);
@@ -263,15 +461,35 @@
               var aired = data.last_episode_to_air;
               if (aired && Number.isInteger(aired.season_number) && Number.isInteger(aired.episode_number) && /^\d{4}-\d{2}-\d{2}$/.test(aired.air_date || ''))
                 value.aired = {season: aired.season_number, episode: aired.episode_number, date: aired.air_date};
-              metadata[item.card] = value; persist();
+              if (value.title || value.seasons || value.aired) {
+                metadata[item.card] = Object.assign({}, remembered[item.card], metadata[item.card], value);
+                // Only a known schedule earns a long freshness window.
+                // A title-only lookup before completion did not check it.
+                if (value.seasons && value.aired && (item.title || value.title)) resolving[item.card] = Date.now() + 6 * 3600000;
+                else if (value.title && !item.advance && !watched(item)) resolving[item.card] = 0;
+                mergeCache = null;
+                dirty = metadataDirty = true;
+                // A changed schedule may expose an untitled card while other
+                // requests are still queued. Those requests can all fail.
+                if (value.seasons || value.aired) queueTitles();
+              }
             }
-            metadataRunning--; publish(); work();
+            metadataRunning--; work();
           }
-          L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, complete, function () { complete(); });
+          try { L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, complete, function () { complete(); }); }
+          catch (_) { complete(); }
         })(metadataQueue.shift());
       }
+      busy = false;
+      if (dirty) {
+        dirty = false;
+        publish();
+      }
+      if (!metadataRunning && metadataDirty && !initial && owner === generation) persist();
     }
+    var initial = withRead;
     work();
+    initial = false;
   }
   // ── Opening a card: the captured source, the picker or the torrent files ──
   function card(item) {
@@ -787,7 +1005,17 @@
     }
     playing = null; detachRestore(); publish();
   });
-  sync.subscribe(function () { context(); if (!L.Player.opened()) load(); });
+  sync.subscribe(function () {
+    context();
+    // TimeCode and the resume ledger can finish in either order. The
+    // network cooldown must never suppress a local change.
+    if (history() !== publishedIndex) {
+      publish();
+      if (!L.Player.opened()) enrich(true);
+      persist();
+    }
+    if (!L.Player.opened()) load();
+  });
   // ── The home screen row: «Продолжить просмотр» and «Новые серии» ──
   var audioBound;
   function audioReady() {
@@ -815,17 +1043,18 @@
   function storedWindow(item) {
     var value = null;
     try { value = L.Storage.get(EPISODES, null); } catch (_) {}
-    var rows = value && value[scope + '|' + item.card + ':' + item.season + ':' + item.episode];
+    var suffix = '|' + item.card + ':' + item.season + ':' + item.episode;
+    var rows = value && (value[cacheOwner(scope) + suffix] || value[scope + suffix]);
     return Array.isArray(rows) ? rows.filter(function (row) { return row && Number.isInteger(row.episode_number); }).map(function (row) { return {episode_number: row.episode_number, name: plain(row.name).slice(0, 200)}; }) : [];
   }
   function storeWindow(item, rows) {
     var value = null;
     try { value = L.Storage.get(EPISODES, null); } catch (_) {}
     if (!value || typeof value !== 'object' || Array.isArray(value)) value = {};
-    var name = scope + '|' + item.card + ':' + item.season + ':' + item.episode, wanted = {};
-    list().forEach(function (entry) { wanted[scope + '|' + entry.card + ':' + entry.season + ':' + entry.episode] = true; });
+    var owner = cacheOwner(scope), name = owner + '|' + item.card + ':' + item.season + ':' + item.episode, wanted = {};
+    list().forEach(function (entry) { wanted[owner + '|' + entry.card + ':' + entry.season + ':' + entry.episode] = true; });
     // Other profiles keep their entries; this profile keeps only its row.
-    Object.keys(value).forEach(function (key) { if (key.indexOf(scope + '|') === 0 && !wanted[key]) delete value[key]; });
+    Object.keys(value).forEach(function (key) { if ((key.indexOf(owner + '|') === 0 || key.indexOf(scope + '|') === 0) && !wanted[key]) delete value[key]; });
     if (Object.keys(value).length > 200) value = {};
     value[name] = rows.map(function (row) { return {episode_number: row.episode_number, name: plain(row.name).slice(0, 200)}; });
     try { L.Storage.set(EPISODES, value, true); } catch (_) {}
@@ -872,14 +1101,20 @@
     function draw() {
       if (destroyed) return;
       if (seasonScope !== sync.scope()) { clearSeasons(); clearCards(); seasonScope = sync.scope(); stamp = ''; }
-      var data = list().filter(function (item) { return !!item.fresh === fresh; }), next = JSON.stringify({items: data, warning: writeError || readError, ready: loadedOnce, minute: Math.floor(Date.now() / 60000)});
+      var data = list().filter(function (item) { return !!item.fresh === fresh; }), index = history();
+      var snapshots = data.map(function (item) { return JSON.stringify([item, index.episodes[item.card + ':' + item.season]]); });
+      var next = JSON.stringify([snapshots, writeError || readError, loadedOnce]);
       if (next === stamp) return; stamp = next;
       var focused = L.Controller.own(self), nextOrder = JSON.stringify(data.map(function (item) { return item.card; })), changedOrder = nextOrder !== order, wanted = {};
       html.find('.homelab-resume-sync').text(!fresh && (writeError || readError) ? 'Продолжение не синхронизировано: показаны последние данные' : '');
       html.toggleClass('hide', fresh && !data.length);
-      data.forEach(function (item) {
+      data.forEach(function (item, i) {
         wanted[item.card] = true;
-        if (byCard[item.card]) { byCard[item.card].update(item); return; }
+        var snapshot = snapshots[i], existing = byCard[item.card];
+        if (existing) {
+          if (existing.snapshot !== snapshot) { existing.snapshot = snapshot; existing.update(item); }
+          return;
+        }
         var alive = true, timer = null, loaded = false, displayed = [];
         var native = L.Maker.make('Card', card(item), function (mask) { return mask.only('Card', 'Icons', 'Release', 'Callback'); });
         native.use({onEnter: function () { resume(item); }, onFocus: function (target) {
@@ -892,14 +1127,7 @@
         // Native progress of the other episodes of the shown season, so the
         // overlay can mark watched and started ones.
         function states() {
-          var result = {};
-          sync.rows().forEach(function (row) {
-            var extra = sync.extra(row), old;
-            if (row.deleted || extra.card !== item.card || extra.season !== item.season || !(extra.episode > 0)) return;
-            old = result[extra.episode];
-            if (old && old.at >= row.watched_at) return;
-            result[extra.episode] = {at: row.watched_at, percent: row.duration > 0 ? row.position / row.duration * 100 : +row.percent || 0};
-          });
+          var result = Object.assign({}, history().episodes[item.card + ':' + item.season]);
           if (item.advance && item.advance.season === item.season) result[item.advance.episode] = {at: Infinity, percent: 100};
           return result;
         }
@@ -950,7 +1178,7 @@
         tile.find('.card__age').remove();
         tile.find('.card__icons-inner').append(window.$('<div class="card__icon icon--history"></div>'));
         decorate(); paint(hasEpisode(item) ? storedWindow(item) : []);
-        byCard[item.card] = {native: native, update: function (value) {
+        byCard[item.card] = {native: native, snapshot: snapshot, update: function (value) {
           var previous = card(item), changedEpisode = item.season !== value.season || item.episode !== value.episode;
           item = value;
           var current = card(item);
@@ -1138,7 +1366,7 @@
       resolve({title: 'Продолжить просмотр', results: [{}], params: {createInstance: function () { return new ResumeRow(params && params.activity && params.activity.component); }}});
       sync.pull(function () { load(); });
     }; }});
-  window.homelabContinue = {list: list, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
+  window.homelabContinue = {list: list, find: findEntry, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {

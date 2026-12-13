@@ -235,5 +235,13 @@
     if (typeof L.Player.opened === 'function' && L.Player.opened()) ready(L.Player.playdata());
   }
   install();
-  if (!window.homelabChapters && window.Lampa && Lampa.Listener && typeof Lampa.Listener.follow === 'function') Lampa.Listener.follow('app', function (event) { if (event.type === 'ready') install(); });
+  var listener = window.Lampa && window.Lampa.Listener;
+  if (!window.homelabChapters && listener && typeof listener.follow === 'function' && window.homelabChaptersPending !== listener) {
+    window.homelabChaptersPending = listener;
+    listener.follow('app', function (event) {
+      if (event.type !== 'ready' || window.homelabChaptersPending !== listener) return;
+      delete window.homelabChaptersPending;
+      install();
+    });
+  }
 })();

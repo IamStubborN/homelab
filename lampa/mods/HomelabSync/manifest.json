@@ -5,6 +5,12 @@
     "Controller.cs",
     "ModInit.cs",
     "ResumeStore.cs",
-    "QualityStore.cs"
+    "QualityStore.cs",
+    "PreferencesStore.cs",
+    "PreferencesController.cs",
+    "HomeStore.cs",
+    "HomeController.cs",
+    "Timings.cs",
+    "TimingsController.cs"
   ]
 }

@@ -7,7 +7,6 @@
     if (Lampa.HomelabGstAudio || !Lampa.Player || !Lampa.PlayerVideo || !Lampa.PlayerPanel) return;
     var active = null;
     var pausedWork = null;
-    var generation = 0;
     var preferenceKey = 'homelab_gst_track_preferences';
     var phaseListeners = [];
     var retryWork = null;
@@ -507,6 +506,7 @@
         var disposed = false;
         var handled = new WeakSet();
         var abandoned = false;
+        var rollingBack = false;
         var cancelPauseRestore = function () {};
 
         function clearDeadline() {
@@ -514,31 +514,40 @@
           deadlineTimer = null;
         }
 
-        function finishFailure() {
+        function obsolete() {
+          return disposed || Lampa.Player.playdata() !== work || hls.media && hls.media !== Lampa.PlayerVideo.video();
+        }
+
+        function finishFailure(notice) {
           if (disposed || terminated) return;
           terminated = true;
-          phase('failed', work);
           clearDeadline();
           clearTimeout(timer);
           timer = null;
           hls.stopLoad();
           cancelPauseRestore();
+          if (active && active.work === work) {
+            rollingBack = failSwitch(active, notice);
+            if (rollingBack || active.switchFailed) return;
+          }
+          phase('failed', work);
           // Also cancel a pending track probe/restore: it must not restart a
           // stream after the application has received a terminal error.
           if (active && active.work === work) clear();
         }
 
         function beginDeadline() {
-          if (disposed || terminated || deadlineTimer !== null) return;
+          if (terminated || obsolete() || deadlineTimer !== null) return;
           // One deadline includes loader retries and task recreation. Only a
           // buffered main fragment proves recovery, not another manifest load.
           deadlineTimer = setTimeout(function () {
             deadlineTimer = null;
-            if (disposed || Lampa.Player.playdata() !== work) return;
+            if (obsolete()) return;
             // A paused video with frames buffered ahead is not stuck: hls.js
             // loads nothing while the buffer is full. Count again from resume.
             if (hls.media && hls.media.paused && bufferedAhead(hls.media) >= 1) return beginDeadline();
             finishFailure();
+            if (rollingBack) return;
             hls.trigger(BaseHls.Events.ERROR, Object.assign({}, lastError || {
               type: BaseHls.ErrorTypes.NETWORK_ERROR,
               details: 'manifestLoadTimeOut'
@@ -585,7 +594,21 @@
 
         function recover(data) {
           if (handled.has(data)) return true;
-          if (!disposed && !terminated && data.response && /^Homelab audio:/.test(data.response.text || '')) {
+          var layout = data.response && /^Homelab audio:/.test(data.response.text || '');
+          if (!disposed && !terminated && switching(work) && work.homelab_external_audio &&
+              (layout || data.fatal && audioRenditionError(data))) {
+            var failed = selectedTrack(active, masterUrl(work));
+            markExternalFailure(failed, layout);
+            var name = failed ? 'Озвучка «' + audioName(failed) + '»' : 'Внешняя озвучка';
+            var previous = active.change.previous;
+            finishFailure(name + (layout ? ' не подходит к этому видео' : ' недоступна') +
+              (previous && previous.external ? ' — возвращаю прежнюю' : ' — включена встроенная'));
+            if (rollingBack) {
+              handled.add(data);
+              return true;
+            }
+          }
+          if (!disposed && !terminated && layout) {
             // A loader transform failed; retrying the same bytes cannot help.
             handled.add(data);
             if (!abandoned && !embeddedFallback(work)) {
@@ -628,7 +651,7 @@
           phase('recovering', work);
           timer = setTimeout(function () {
             timer = null;
-            if (disposed || terminated || Lampa.Player.playdata() !== work) return;
+            if (terminated || obsolete()) return;
             var position = hls.media && hls.media.currentTime || 0;
             // A not-yet-started video is initially paused too. An explicit
             // Lampa pause must survive even before metadata or the first frame.
@@ -661,8 +684,10 @@
         hls.on = function (event, callback, context) {
           if (event !== BaseHls.Events.ERROR) return listen(event, callback, context);
           return listen(event, function (name, data) {
+            if (obsolete() || rollingBack) return;
             if (!recover(data)) {
               if (data.fatal && Lampa.Player.playdata() === work) finishFailure();
+              if (rollingBack) return;
               // Lampa treats this exact reason as a raw-video URL and starts
               // native playback. Our GST endpoint is always HLS: report the
               // parse error instead of restarting a released task unbounded.
@@ -740,16 +765,26 @@
       return matches.length === 1 ? matches[0] : null;
     }
 
+    // A preroll can separate start from ready and a retry can reinstall the
+    // GST controls. Both still belong to the profile which began the play.
+    var playbackStore = null;
+    function profileStore() {
+      var store = window.HomelabSync && window.HomelabSync.preferences;
+      if (!store) return Lampa.Storage;
+      return typeof store.bind === 'function' ? store.bind() : store;
+    }
+
     function remember(state, type, preference) {
-      state.preferences[type] = preference;
-      var stored = Lampa.Storage.get(preferenceKey, {});
+      if (preference) state.preferences[type] = preference;
+      else delete state.preferences[type];
+      var stored = state.store.get(preferenceKey, {});
       if (!stored || typeof stored !== 'object' || Array.isArray(stored)) stored = {};
       var hash = state.online ? state.preferenceKey : String(state.work.homelab_torrent_hash || state.work.torrent_hash);
       if (!hash) return phase('preferences', state.work);
       delete stored[hash];
       stored[hash] = state.preferences;
       Object.keys(stored).slice(0, -50).forEach(function (key) { delete stored[key]; });
-      Lampa.Storage.set(preferenceKey, stored);
+      state.store.set(preferenceKey, stored);
       if (type === 'audio' && state.tracks) { arrangeMenu(state); repaintTracks(state); }
       phase('preferences', state.work);
     }
@@ -758,11 +793,49 @@
     // external audio, or after replacing the video but before metadata.
     function stopAudioSwitch(state) {
       state.autoUntil = 0;
+      clearTimeout(state.rollbackTimer);
+      state.rollbackTimer = null;
+      state.change = null;
       if (state.preparing) {
         markSelected(state);
         cancelPreparation(state);
       }
       if (state.cancelRestore) state.cancelRestore();
+    }
+
+    function switching(work) {
+      return Boolean(active && active.work === work && active.change);
+    }
+
+    // Leave the native error dispatch before replacing the element. A newer
+    // selection, reserve video or player exit cancels this one queued attempt.
+    function failSwitch(state, notice) {
+      if (!switching(state.work) || state.work !== Lampa.Player.playdata()) return false;
+      if (state.rollbackTimer) return true;
+      state.autoUntil = 0;
+      var change = state.change;
+      var video = Lampa.PlayerVideo.video();
+      if (state.cancelRestore) state.cancelRestore(true);
+      if (change.returning || !change.previous) {
+        stopAudioSwitch(state);
+        cancelLookups(state);
+        if (state.releaseStream) state.releaseStream();
+        state.switchFailed = true;
+        notify('Озвучка недоступна. Повторите запуск или выберите другую озвучку');
+        phase('failed', state.work);
+        return false;
+      }
+      change.returning = true;
+      state.rollbackTimer = setTimeout(function () {
+        state.rollbackTimer = null;
+        if (active !== state || state.change !== change || state.work !== Lampa.Player.playdata() || Lampa.PlayerVideo.video() !== video) return;
+        notify(notice || 'Не удалось сменить озвучку. Возвращаю прежнюю');
+        remember(state, 'audio', change.previous.unknown ? null : identity(change.previous));
+        phase('recovering', state.work);
+        try { selectTrack(state, change.previous, true, true); }
+        catch (error) { failSwitch(state); }
+      }, 0);
+      return true;
     }
 
     function watchAudioVideo(state, video) {
@@ -771,13 +844,12 @@
       state.audioVideo = video;
       if (!video) return;
       state.audioError = function () {
-        if (state === active && state.audioVideo === video) stopAudioSwitch(state);
+        if (state === active && state.audioVideo === video && !failSwitch(state)) stopAudioSwitch(state);
       };
       video.addEventListener('error', state.audioError);
     }
 
     function clear() {
-      generation++;
       if (!active) return;
       watchAudioVideo(active, null);
       hideAss(active, 'clear');
@@ -791,12 +863,9 @@
       (active.tracks || []).forEach(releaseItem);
       clearTimeout(active.prepareTick);
       if (active.releaseStream) active.releaseStream();
-      active.abort.abort();
-      active.externalAbort.abort();
+      cancelLookups(active);
       cancelPreparation(active);
-      clearTimeout(active.probeTimeout);
-      clearTimeout(active.externalTimeout);
-      clearTimeout(active.externalRetry);
+      clearTimeout(active.rollbackTimer);
       if (active.cancelRestore) active.cancelRestore();
       if (active.menu && active.work.voiceovers === active.menu) {
         if (active.previousTracks === undefined) delete active.work.voiceovers;
@@ -966,23 +1035,43 @@
     function selectTrack(state, track, automatic, retry) {
       if (active !== state || Lampa.Player.playdata() !== state.work) return;
       var url = masterUrl(state.work);
-      if (!automatic && !retry) remember(state, 'audio', identity(track));
+      if (!automatic && !retry) {
+        state.autoUntil = 0;
+        remember(state, 'audio', identity(track));
+      }
+      if (state.switchFailed) retry = true;
       if (!url || (!retry && track === selectedTrack(state, url))) return cancelPreparation(state);
       // Only an explicit choice tries a track that already failed again.
       if (track.external && (track.unsupported || track.failed) && automatic) return;
       if (!automatic) track.failed = track.prepareFailed = false;
-      if (track.external && !track.ready) return prepareExternal(state, track, automatic);
+      if (track.external && !track.ready) return prepareExternal(state, track, automatic, retry);
       cancelPreparation(state);
       if (automatic && !retry && state.autoNotice === track) {
         state.autoNotice = null;
         notify('Озвучка: ' + audioName(track) + (seriesPlayback(state.work) ? ' — как в прошлой серии' : ' — как в прошлый раз'));
       }
       report('audio-switch', {auto: Boolean(automatic), track: track.label, external: Boolean(track.external)}, state.work);
+      if (state.rollbackTimer) {
+        clearTimeout(state.rollbackTimer);
+        state.rollbackTimer = null;
+        state.change = null;
+      }
+      if (!retry) {
+        // The sidecar may answer first. The GST URL still identifies the
+        // original audio even if its probe has not supplied a name yet.
+        var previous = state.change ? state.change.previous : selectedTrack(state, url);
+        if (!previous && !state.work.homelab_external_audio) {
+          previous = {index: Number(url.searchParams.get('audio') || 0), unknown: true};
+        }
+        state.change = {previous: previous};
+        phase('preparing', state.work);
+      }
+      state.switchFailed = false;
       if (state.cancelRestore) state.cancelRestore(true);
       var oldVideo = Lampa.PlayerVideo.video();
       // A second selection can arrive before the replacement video is ready.
       // Its temporary paused/zero-time state is not the user's playback state.
-      var saved = state.pendingPlayback || {
+      var saved = state.pendingPlayback || state.work.homelab_retry_playback || {
         time: Number(oldVideo.currentTime) || 0,
         paused: automatic && oldVideo.readyState < 1 ? false : oldVideo.paused,
         volume: oldVideo.volume,
@@ -1006,8 +1095,13 @@
         if (state.work.homelab_torrent_hash) url.searchParams.set('uid', newSessionId());
       }
       state.work.url = url.href;
-      state.tracks.forEach(function (item) { item.selected = item === track; });
-      replaceVideo(state, url, saved);
+      markSelected(state);
+      updateTrackMenu(state);
+      try { replaceVideo(state, url, saved); }
+      catch (error) {
+        failSwitch(state);
+        throw error;
+      }
     }
 
     function replaceVideo(state, url, saved) {
@@ -1028,14 +1122,22 @@
         // Lampa may reuse this element for another work before teardown.
         if (valid() || !Lampa.Player.playdata()) video.muted = saved.muted;
         if (keepSnapshot !== true && state.pendingPlayback === saved) state.pendingPlayback = null;
-        if (restored && keepSnapshot !== true) delete state.work.homelab_retry_playback;
+        if (restored && keepSnapshot !== true && valid()) {
+          delete state.work.homelab_retry_playback;
+          if (state.change) {
+            state.change = null;
+            updateTrackMenu(state);
+            phase('switched', state.work);
+          }
+        }
         video.removeEventListener('loadedmetadata', restoreTime);
         video.removeEventListener('canplay', finish);
         video.removeEventListener('playing', keepPaused);
         if (state.cancelRestore === cleanup) state.cancelRestore = null;
       }
       function keepPaused() {
-        if (!valid() || !saved.paused) return;
+        if (!valid()) return;
+        if (!saved.paused) return cleanup();
         video.removeEventListener('playing', keepPaused);
         // Native PlayerVideo clears its loading flag only on actual playing.
         // Restore pause after its play Promise updates the controls; the
@@ -1058,8 +1160,8 @@
       function finish() {
         if (!valid()) return cleanup();
         restoreTime();
+        video.removeEventListener('canplay', finish);
         Lampa.PlayerVideo.play();
-        if (!saved.paused) cleanup();
       }
       state.cancelRestore = cleanup;
       video.addEventListener('loadedmetadata', restoreTime);
@@ -1068,7 +1170,7 @@
       // The HLS loading deadline owns failure via clear(). A shorter timer
       // here would discard the saved position while the manifest can still load.
       restoreTime();
-      if (state.tracks) Lampa.PlayerPanel.setTracks(state.menu || state.tracks);
+      if (state.menu) Lampa.PlayerPanel.setTracks(state.menu);
       // Lampa reports subtitles again only when the stream has embedded ones;
       // drawn subtitles must follow the new video element either way.
       if (state.assActive && state.assVideo !== video) showAss(state, state.assActive, 'new-video');
@@ -1184,6 +1286,7 @@
         var seconds = Math.floor((Date.now() - state.preparing.started) / 1000);
         return seconds >= 2 ? 'готовится… ' + seconds + ' с' : 'готовится…';
       }
+      if (state.change && track.selected) return state.change.returning ? 'возвращаю прежнюю озвучку…' : 'переключаю озвучку…';
       if (track.unsupported) return 'не подходит к этому видео';
       if (track.failed || track.prepareFailed) return 'не загрузилась — выберите ещё раз';
       return '';
@@ -1338,14 +1441,17 @@
 
     // Keep the current audio playing until the sidecar has the rendition's
     // playlist, then switch to it.
-    function prepareExternal(state, track, automatic) {
+    function prepareExternal(state, track, automatic, retry) {
       if (state.preparing && state.preparing.track === track) return;
       cancelPreparation(state);
       var limit = 120000;
       var video = Lampa.PlayerVideo.video();
       if (!video) return;
+      // A manual choice after failed rollback replaces an element that is
+      // already in error; only a new failure cancels this preparation.
+      var previousError = (retry || state.switchFailed) && video.error;
       watchAudioVideo(state, video);
-      var preparing = state.preparing = {track: track, abort: new AbortController(), timer: null, started: Date.now()};
+      var preparing = state.preparing = {track: track, retry: retry, abort: new AbortController(), timer: null, started: Date.now()};
       track.prepareFailed = false;
       if (!automatic) notify('Готовлю озвучку «' + audioName(track) + '»…');
       function fail(error) {
@@ -1357,12 +1463,16 @@
         console.warn('Homelab external audio:', error.message);
         report('audio-external-failed', {track: track.label, reason: error.message}, state.work);
         notify('Не удалось подготовить озвучку «' + audioName(track) + '»');
+        if (retry) {
+          state.switchFailed = true;
+          phase('failed', state.work);
+        }
       }
       function expire() { fail(new Error('Preparation timed out')); }
       // A suspended tab can receive a response or retry before its overdue timeout.
       function inTime() {
         if (state.preparing !== preparing) return false;
-        if (active !== state || Lampa.Player.playdata() !== state.work || Lampa.PlayerVideo.video() !== video || video.error) {
+        if (active !== state || Lampa.Player.playdata() !== state.work || Lampa.PlayerVideo.video() !== video || video.error && video.error !== previousError) {
           stopAudioSwitch(state);
           return false;
         }
@@ -1373,13 +1483,16 @@
       function attempt() {
         if (!inTime()) return;
         paintTrack(state, track);
-        window.fetch(new URL(externalUrl(track), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
+        // Retry prepares the same track at the saved position. The failed
+        // replacement element can still report zero before metadata.
+        var at = retry && state.pendingPlayback ? state.pendingPlayback.time : undefined;
+        window.fetch(new URL(externalUrl(track, at), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
           if (!inTime()) return;
           if (response.ok) {
             track.ready = true;
             cancelPreparation(state);
             if (automatic && Date.now() >= state.autoUntil + AUTO_PREPARE_MS - AUTO_APPLY_MS) return lateTrack(state, track);
-            return selectTrack(state, track, true);
+            return selectTrack(state, track, true, retry);
           }
           if (response.status === 503 || response.status === 429) {
             preparing.timer = setTimeout(attempt, response.status === 429 ? 10000 : 2000);
@@ -1408,16 +1521,19 @@
       return Boolean(data.frag && data.frag.type === 'audio') || data.parent === 'audio' || /^audioTrack/.test(data.details || '');
     }
 
+    function markExternalFailure(failed, layout) {
+      if (!failed) return;
+      // A layout never changes; a failed rendition is prepared again when chosen.
+      if (layout) failed.unsupported = true;
+      else { failed.ready = false; failed.failed = true; }
+    }
+
     function abandonExternal(work, reason) {
       var carrier = embeddedFallback(work);
       if (!carrier) return;
       var failed = selectedTrack(active, masterUrl(work));
       var layout = reason === 'unsupported fragment layout';
-      if (failed) {
-        // A layout never changes; a failed rendition is prepared again when chosen.
-        if (layout) failed.unsupported = true;
-        else { failed.ready = false; failed.failed = true; }
-      }
+      markExternalFailure(failed, layout);
       console.warn('Homelab external audio:', reason);
       report('audio-external-fallback', {track: failed && failed.label, to: carrier.label, reason: reason}, work);
       // Once per voice and play: a voice failing again stays quiet.
@@ -1430,6 +1546,8 @@
         notify(name + (layout ? ' не подходит к этому видео' : ' недоступна') + ' — включена встроенная');
       }
       selectTrack(state, carrier, true);
+      // The failed external voice is not a viable rollback target.
+      if (state.change) state.change.returning = true;
       repaintTracks(state);
     }
 
@@ -2164,7 +2282,7 @@
         return sub.index !== -1 && (!sub.kind || sub.kind === 'subtitles' || sub.kind === 'captions') &&
           ['disabled', 'hidden', 'showing'].indexOf(sub.mode) !== -1;
       });
-      if (!subtitles.length) return updateSignsToggle();
+      if (!subtitles.length) { updateTrackMenu(state); return updateSignsToggle(); }
       state.subtitles = subtitles;
       var preference = state.preferences.subtitles || state.restoreSubtitle;
       if (preference) {
@@ -2185,6 +2303,7 @@
         Lampa.PlayerVideo.subsview(Boolean(selected));
         delete state.restoreSubtitle;
       }
+      updateTrackMenu(state);
       updateSignsToggle();
     }
 
@@ -2301,47 +2420,29 @@
       state.hlsSubs = lastSubtitles.originals;
     }
 
-    function embeddedSubtitles(state, work, revision) {
-      if (!work.homelab_torrent_hash || !Number.isInteger(work.homelab_file_index) || !assSupported()) return;
-      var url = new URL('/homelab-media/' + encodeURIComponent(work.homelab_torrent_hash) + '/' + work.homelab_file_index + '/embedded', window.location.href);
-      var signal = state.abort.signal;
-      function lookup(attempts) {
-        return window.fetch(url.href, {signal: signal}).then(function (response) {
-          // Busy lookup slots (429) or a torrent still fetching its file list (503).
-          if ((response.status === 429 || response.status === 503) && attempts > 1) {
-            return new Promise(function (resolve, reject) {
-              var timer = setTimeout(function () { resolve(lookup(attempts - 1)); }, 5000);
-              signal.addEventListener('abort', function () {
-                clearTimeout(timer);
-                var error = new Error('The operation was aborted');
-                error.name = 'AbortError';
-                reject(error);
-              }, {once: true});
-            });
-          }
-          if (!response.ok) throw new Error('embedded subtitle lookup: HTTP ' + response.status);
-          return response.json();
-        });
-      }
-      lookup(4).then(function (data) {
-        if (active !== state || generation !== revision || !data || typeof data.renderer !== 'string' || !Array.isArray(data.subtitles)) return;
-        if (!data.subtitles.some(function (sub) { return TEXT_CODECS[sub.codec]; })) return;
-        state.assRenderer = data.renderer;
-        state.embedded = data;
-        adoptSubtitles(state);
-        if (state.subtitleList) applySubtitles(state, withAss(state, state.subtitleList));
-      }).catch(function (error) {
-        if (error.name === 'AbortError') return;
-        console.warn('Homelab embedded ASS:', error.message);
-        report('ass-lookup-failed', {reason: error.message}, work);
-      });
+    function installEmbedded(state, data) {
+      if (!data || typeof data.renderer !== 'string' || !Array.isArray(data.subtitles)) return;
+      if (!data.subtitles.some(function (sub) { return TEXT_CODECS[sub.codec]; })) return;
+      state.assRenderer = data.renderer;
+      state.embedded = data;
+      adoptSubtitles(state);
+      if (state.subtitleList) applySubtitles(state, withAss(state, state.subtitleList));
     }
 
     function installAss(state, data) {
       if (!data || typeof data.renderer !== 'string' || !Array.isArray(data.subtitles) || !data.subtitles.length) return;
       if (!assSupported()) return;
       state.assRenderer = data.renderer;
-      state.assItems = assItems(state, data);
+      // Pending lookups may repeat the first files and add more. Keep the
+      // objects already attached to the renderer and any open menu.
+      state.assItems = state.assItems || [];
+      assItems(state, data).forEach(function (item) {
+        if (state.assItems.some(function (known) {
+          return subtitleFile(known) === subtitleFile(item) && known.homelabSigns === item.homelabSigns;
+        })) return;
+        item.index = 1000 + state.assItems.length;
+        state.assItems.push(item);
+      });
       if (!state.assItems.length) return;
       // Embedded subtitles may have arrived before this player state, or may
       // never arrive; then the external ones form the menu on their own.
@@ -2349,62 +2450,116 @@
       if (!state.subtitleList) {
         state.subtitleList = [];
         state.hlsSubs = [];
-        Lampa.PlayerPanel.setSubs(state.subtitleList);
       }
       applySubtitles(state, withAss(state, state.subtitleList));
+      Lampa.PlayerPanel.setSubs(state.subtitleList);
     }
 
-    // ── External .mka/.srt files from the sidecar and installing the current playback ──
-    // A pending lookup waits up to 10 s in the sidecar for the files it is
-    // still reading, so about four minutes in all.
-    var EXTERNAL_LOOKUPS = 20;
+    // Keep successful metadata in memory only. Menu entries, renderers,
+    // preparation status and track choices always belong to one playback.
+    var trackCache = new Map();
 
-    function externalTracks(state, work) {
-      if (!work.homelab_torrent_hash || !Number.isInteger(work.homelab_file_index)) return Promise.resolve([]);
-      var base = '/homelab-media/' + encodeURIComponent(work.homelab_torrent_hash) + '/';
-      var signal = state.externalAbort.signal;
-      function lookup(retry) {
-        return window.fetch(new URL(base + work.homelab_file_index + '/tracks', window.location.href).href, {signal: signal})
-          .then(function (response) {
-            // The sidecar limits concurrent lookups; ask once more before giving up.
-            if (response.status === 429 && retry) return new Promise(function (resolve, reject) {
-              var timer = setTimeout(function () { resolve(lookup(false)); }, 5000);
-              signal.addEventListener('abort', function () {
-                clearTimeout(timer);
-                var error = new Error('The operation was aborted');
-                error.name = 'AbortError';
-                reject(error);
-              }, {once: true});
-            });
-            if (!response.ok) throw new Error('External audio lookup failed');
-            return response.json();
-          });
+    function cancelLookups(state) {
+      Object.keys(state.lookups || {}).forEach(function (name) { state.lookups[name].cancel(); });
+    }
+
+    function lookupTracks(state, name, url, accept) {
+      var controller = new AbortController(), timer, retry;
+      var key = state.fileKey && state.fileKey + ':' + name;
+      var cached = key && trackCache.get(key);
+      var job = state.lookups[name] = {cancel: cancel};
+      function current() {
+        return active === state && state.work === Lampa.Player.playdata() && state.lookups[name] === job;
       }
-      return lookup(true)
-        .then(function (data) {
-          state.externalData = data;
-          return data.tracks || [];
-        })
-        .catch(function (error) {
-          if (error.name === 'AbortError') throw error;
-          console.warn('Homelab external audio:', error.message);
-          report('audio-lookup-failed', {reason: error.message}, work);
-          return [];
-        })
-        .then(function (tracks) {
-          return tracks.filter(function (track) {
-            return Number.isInteger(track.file) && Number.isInteger(track.stream);
-          }).map(function (track) {
-            return {
-              external: true, key: track.file + ':' + track.stream,
-              url: base + track.file + '/' + track.stream + '/aac/audio.m3u8',
-              codecs: EXTERNAL_CODECS,
-              language: track.language, gstTitle: track.title || '', location: track.location || '', sourceCodec: track.codec || '',
-              label: plain((track.title || track.location || 'Audio') + ' (внешняя)'),
-              extra: {channels: track.channels}
-            };
+      function cancel() {
+        clearTimeout(timer);
+        clearTimeout(retry);
+        delete state.lookups[name];
+        controller.abort();
+      }
+      function failure(reason) {
+        if (!current()) return;
+        cancel();
+        state.failures[name] = function () { lookupTracks(state, name, url, accept); };
+        report(name === 'probe' ? 'gst-probe-failed' : name === 'embedded' ? 'ass-lookup-failed' : 'audio-lookup-failed',
+          {reason: reason}, state.work);
+        updateTrackMenu(state);
+      }
+      function request(attempt, busy) {
+        if (!current()) return;
+        timer = setTimeout(function () { failure('Timeout'); }, name === 'tracks' ? 60000 : 90000);
+        window.fetch(url, {signal: controller.signal}).then(function (response) {
+          if (!current()) return;
+          // The sidecar can still be fetching the torrent's file list.
+          if ((response.status === 429 || name === 'embedded' && response.status === 503) && busy > 0) {
+            clearTimeout(timer);
+            retry = setTimeout(function () { request(attempt, busy - 1); }, 5000);
+            return;
+          }
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.json().then(function (data) {
+            if (!current()) return;
+            clearTimeout(timer);
+            accept(data);
+            if (name === 'tracks' && data.pending) {
+              if (attempt >= 20) return failure('Incomplete');
+              retry = setTimeout(function () { request(attempt + 1, 1); }, 2000);
+              return;
+            }
+            if (key) {
+              if (trackCache.size >= 60) trackCache.delete(trackCache.keys().next().value);
+              trackCache.set(key, {data: data, expires: Date.now() + 300000});
+            }
+            delete state.lookups[name];
+            updateTrackMenu(state);
           });
-        });
+        }).catch(function (error) { failure(error.message); });
+      }
+      if (cached && cached.expires > Date.now()) {
+        delete state.lookups[name];
+        return accept(cached.data);
+      }
+      request(1, name === 'embedded' ? 3 : name === 'tracks' ? 1 : 0);
+    }
+
+    function retryTracks(work) {
+      var state = active;
+      if (!state || state.online || state.work !== work || Lampa.Player.playdata() !== work) return false;
+      var failures = state.failures;
+      state.failures = {};
+      Object.keys(failures).forEach(function (name) { failures[name](); });
+      updateTrackMenu(state);
+      return Boolean(Object.keys(failures).length);
+    }
+
+    function embeddedAudio(data) {
+      var tracks = data.Tracks || (data.tracks || []).map(function (track) {
+        return {Type: track.type, Index: track.index === undefined ? 0 : track.index, Title: track.title, Language: track.language, Channels: track.channels, IsAAC: track.isAAC};
+      });
+      return tracks.filter(function (track) {
+        return track.Type === 'audio' && Number.isInteger(track.Index) && track.Index >= 0;
+      }).map(function (track) {
+        return {
+          index: track.Index, language: track.Language, gstTitle: track.Title || '',
+          label: plain(track.Title || ('Audio ' + (track.Index + 1))),
+          aac: Boolean(track.IsAAC), extra: {channels: track.Channels}
+        };
+      });
+    }
+
+    function externalAudio(data, base) {
+      return (data.tracks || []).filter(function (track) {
+        return Number.isInteger(track.file) && Number.isInteger(track.stream);
+      }).map(function (track) {
+        return {
+          external: true, key: track.file + ':' + track.stream,
+          url: base + track.file + '/' + track.stream + '/aac/audio.m3u8',
+          codecs: EXTERNAL_CODECS,
+          language: track.language, gstTitle: track.title || '', location: track.location || '', sourceCodec: track.codec || '',
+          label: plain((track.title || track.location || 'Audio') + ' (внешняя)'),
+          extra: {channels: track.channels}
+        };
+      });
     }
 
     function installCurrent() {
@@ -2414,101 +2569,146 @@
       clear();
       if (!url && work) return installOnline(work);
       if (!url || typeof window.fetch !== 'function' || typeof AbortController === 'undefined') return;
+      var sidecar = work.homelab_torrent_hash && Number.isInteger(work.homelab_file_index);
       var state = active = {
-        work: work, abort: new AbortController(), externalAbort: new AbortController(), previousTracks: work.voiceovers,
-        embeddedProxies: {}, embeddedBroken: {},
+        work: work, store: playbackStore || profileStore(), previousTracks: work.voiceovers,
+        fileKey: sidecar && work.homelab_torrent_hash + ':' + work.homelab_file_index,
+        lookups: {}, failures: {}, tracks: [], embeddedProxies: {}, embeddedBroken: {},
         // Counted from the first frame: a slow torrent start keeps the window open.
         autoUntil: Infinity
       };
       watchAudioVideo(state, Lampa.PlayerVideo.video());
       report('play-start', {audio: Number(url.searchParams.get('audio') || 0)}, work);
-      var stored = Lampa.Storage.get(preferenceKey, {});
-      state.preferences = work.homelab_track_preferences || stored && stored[String(work.homelab_torrent_hash || work.torrent_hash)] || {};
+      var stored = state.store.get(preferenceKey, {});
+      state.preferences = Object.assign({}, work.homelab_track_preferences || stored && stored[String(work.homelab_torrent_hash || work.torrent_hash)]);
       work.homelab_track_preferences = state.preferences;
-      var revision = generation;
       var probe = new URL(url.href);
       probe.pathname = probe.pathname.replace(/(?:master|start)\.m3u8$/, 'probe');
       probe.searchParams.delete('audio');
       probe.searchParams.delete('seconds');
-      state.probeTimeout = setTimeout(function () { state.abort.abort(); }, 90000);
-      // The first answer can include a 10 s probe for each audio file.
-      state.externalTimeout = setTimeout(function () { state.externalAbort.abort(); }, 60000);
-      var embedded = window.fetch(probe.href, {signal: state.abort.signal}).then(function (response) {
-        if (!response.ok) throw new Error('GStreamer track probe failed');
-        return response.json();
-      }).then(function (data) {
-        var tracks = data.Tracks || (data.tracks || []).map(function (track) {
-          return {Type: track.type, Index: track.index === undefined ? 0 : track.index, Title: track.title, Language: track.language, Channels: track.channels, IsAAC: track.isAAC};
-        });
-        return tracks.filter(function (track) {
-          return track.Type === 'audio' && Number.isInteger(track.Index) && track.Index >= 0;
-        }).map(function (track) {
-          return {
-            index: track.Index, language: track.Language, gstTitle: track.Title || '',
-            label: plain(track.Title || ('Audio ' + (track.Index + 1))),
-            aac: Boolean(track.IsAAC), extra: {channels: track.Channels}
-          };
-        });
-      });
-      var lists = {embedded: null, external: []};
-      // Embedded tracks are published first; slower external lookups are
-      // merged when they arrive.
-      function publish() {
-        if (active !== state || generation !== revision || Lampa.Player.playdata() !== work || !lists.embedded) return;
-        state.tracks = lists.embedded.concat(lists.external);
-        if (state.tracks.length < 2) return;
-        // The URL changes with every switch; mark the track playing now.
-        var current = selectedTrack(state, masterUrl(work) || url);
-        state.tracks.forEach(function (track) {
-          track.selected = track === current;
+
+      function publish(list) {
+        // Never replace a live choice, preparation or renderer on a partial reply.
+        list.forEach(function (track) {
+          if (state.tracks.some(function (known) {
+            return track.external ? known.key === track.key : !known.external && known.index === track.index;
+          })) return;
+          state.tracks.push(track);
           offerTrack(state, track);
         });
+        if (!state.tracks.length) return;
+        var current = selectedTrack(state, masterUrl(work) || url);
+        markSelected(state);
         work.voiceovers = arrangeMenu(state);
         Lampa.PlayerPanel.setTracks(state.menu);
+        updateTrackMenu(state);
         var preferred = matchingTrack(state.tracks, state.preferences.audio);
         if (!preferred || preferred === current || !state.autoUntil) return;
-        // A late lookup must not reload a video the viewer is already watching.
         if (Date.now() < state.autoUntil) {
           state.autoNotice = preferred;
           selectTrack(state, preferred, true);
         } else lateTrack(state, preferred);
       }
-      embedded.catch(function (error) {
-        if (error.name === 'AbortError') throw error;
-        console.warn('Homelab GST audio:', error.message);
-        report('gst-probe-failed', {reason: error.message}, work);
-        return [];
-      }).then(function (list) {
-        lists.embedded = list;
-        publish();
-        // GST has opened the file by now, so TorrServer knows the torrent.
-        if (active === state && generation === revision) embeddedSubtitles(state, work, revision);
-      }).catch(function () {}).finally(function () { clearTimeout(state.probeTimeout); });
-      // The sidecar answers with the audio files it could read in time and
-      // marks the rest pending; those are asked for again in the background.
-      function lookupExternalTracks(attempts) {
-        externalTracks(state, work).then(function (list) {
-          clearTimeout(state.externalTimeout);
-          if (active !== state || generation !== revision) return;
-          // A torrent still fetching its metadata lists no subtitles at first.
-          if (!state.assItems || !state.assItems.length) installAss(state, state.externalData);
-          if (state.externalData && state.externalData.pending && attempts > 1) {
-            state.externalRetry = setTimeout(function () { lookupExternalTracks(attempts - 1); }, 2000);
-          }
-          var keys = function (tracks) { return tracks.map(function (track) { return track.key; }).join(); };
-          if (!list.length || keys(list) === keys(lists.external)) return;
-          // Known tracks keep their objects: a preparation in progress and the
-          // ready/unsupported marks belong to them.
-          lists.external = list.map(function (track) {
-            return lists.external.find(function (known) { return known.key === track.key; }) || track;
-          });
-          publish();
-        }).catch(function () {});
-      }
-      lookupExternalTracks(EXTERNAL_LOOKUPS);
-      ownStream(state, url);
+      lookupTracks(state, 'probe', probe.href, function (data) {
+        var tracks = embeddedAudio(data);
+        if (!tracks.length) throw new Error('Empty GST audio list');
+        publish(tracks);
+      });
+      ownStream(state, masterUrl(work) || url);
+      if (!sidecar) return;
+      var base = '/homelab-media/' + encodeURIComponent(work.homelab_torrent_hash) + '/';
+      var file = new URL(base + work.homelab_file_index + '/', window.location.href).href;
+      lookupTracks(state, 'tracks', file + 'tracks', function (data) {
+        publish(externalAudio(data, base));
+        installAss(state, data);
+      });
+      if (assSupported()) lookupTracks(state, 'embedded', file + 'embedded', function (data) { installEmbedded(state, data); });
     }
 
+    // Native Select renders a snapshot, although PlayerPanel keeps the
+    // mutable array. Use its own Scroll and selection callback, updating
+    // rows in place so a late reply never closes the menu or moves focus.
+    function trackRowKey(item, subtitles, position) {
+      if (!subtitles) return item.external ? 'file:' + item.key : 'audio:' + item.index;
+      if (item.external) return 'file:' + subtitleFile(item) + ':' + item.homelabSigns;
+      return 'sub:' + (item.index === undefined ? position : item.index);
+    }
+
+    function updateTrackMenu(state) {
+      if (state !== active || state.online || state.work !== Lampa.Player.playdata()) return;
+      var failed = Object.keys(state.failures).length > 0;
+      // Keep a way to retry even when no probe returned a playable choice.
+      if (failed && !state.menu && dynamicMenus) {
+        state.menu = [{label: 'Повторить поиск дорожек', ignore_translate: true}];
+        Lampa.PlayerPanel.setTracks(state.menu);
+      }
+      var menu = state.openMenu;
+      if (!menu || !menu.scroll) return;
+      var items = menu.subtitles ? state.subtitleList || [] : state.tracks.length ? state.menu : [];
+      var rows = menu.rows, scroll = menu.scroll;
+      var wanted = {};
+      function row(key, item) {
+        wanted[key] = true;
+        var entry = rows[key];
+        if (!entry) {
+          var node = Lampa.Template.get('selectbox_item', {title: '', subtitle: ''});
+          entry = rows[key] = {node: node};
+          node.on('hover:focus', function () {
+            menu.focus = key;
+            scroll.update(node, true);
+          }).on('hover:enter', function () {
+            if (state !== active || state.openMenu !== menu || state.work !== Lampa.Player.playdata()) return;
+            if (key === 'retry') return retryTracks(state.work);
+            Lampa.Select.hide();
+            menu.select(entry.item);
+          });
+          scroll.append(node);
+        }
+        entry.item = item;
+        entry.node.toggleClass('selected', Boolean(item && item.selected));
+        return entry.node;
+      }
+      items.forEach(function (item, position) {
+        var node = row(trackRowKey(item, menu.subtitles, position), item);
+        if (item.homelabOff) paintItem(node, 'Выкл.', '');
+        else if (item.onDraw) item.onDraw(node, item);
+      });
+      if (failed || (rows.retry || !items.length) && Object.keys(state.lookups).length) {
+        paintItem(row('retry'), failed ? 'Повторить поиск дорожек' : 'Идёт поиск дорожек…', '');
+      }
+      Object.keys(rows).forEach(function (key) {
+        if (wanted[key]) return;
+        rows[key].node.remove();
+        delete rows[key];
+      });
+      if (menu.focus && Lampa.Controller.enabled().name === 'select') {
+        var target = rows[menu.focus] || rows[Object.keys(rows)[0]];
+        Lampa.Controller.collectionSet(scroll.render());
+        if (target) Lampa.Controller.collectionFocus(target.node[0], scroll.render());
+      }
+    }
+
+    var dynamicMenus = Lampa.Select && Lampa.Select.listener && Lampa.Select.hide && Lampa.Template && Lampa.Template.get &&
+      Lampa.Controller && Lampa.Controller.enabled && Lampa.Controller.collectionSet && Lampa.Controller.collectionFocus;
+    if (dynamicMenus) {
+      Lampa.Select.listener.follow('preshow', function (event) {
+        var state = active, select = event.active;
+        if (!state || state.online || state.work !== Lampa.Player.playdata() || !select || !select.items) return;
+        state.openMenu = null;
+        if (select.items !== state.menu && select.items !== state.subtitleList) return;
+        var menu = {rows: {}, subtitles: select.items === state.subtitleList, select: select.onSelect, owner: select};
+        select.items = [];
+        select.onFullDraw = function (scroll) {
+          menu.rows = {};
+          menu.scroll = scroll;
+          state.openMenu = menu;
+          updateTrackMenu(state);
+        };
+      });
+      Lampa.Select.listener.follow('hide', function (event) {
+        if (active && active.openMenu && active.openMenu.owner === event.active) active.openMenu = null;
+      });
+    }
     // ── Warming up the next file of the torrent near the end of an episode ──
     // Near the end of an episode the sidecar reads the head of the next one
     // (a few MB) and probes it, so a slow torrent starts it sooner.
@@ -2682,11 +2882,11 @@
     function installOnline(work) {
       if (!work.homelab_online_subtitles) return;
       var state = active = {
-        work: work, online: true, abort: new AbortController(), externalAbort: new AbortController(),
+        work: work, online: true, store: playbackStore || profileStore(),
         embeddedProxies: {}, embeddedBroken: {}, autoUntil: Infinity, preferenceKey: onlinePreferenceKey(work)
       };
-      var stored = Lampa.Storage.get(preferenceKey, {});
-      state.preferences = state.preferenceKey && stored && stored[state.preferenceKey] || {};
+      var stored = state.store.get(preferenceKey, {});
+      state.preferences = Object.assign({}, state.preferenceKey && stored && stored[state.preferenceKey]);
       state.assRenderer = '/homelab-media/jassub/';
       state.assItems = onlineItems(state, work);
       if (!state.assItems.length) return onlineFallback(state, null);
@@ -2701,9 +2901,9 @@
       if (!state.subtitleList) {
         state.subtitleList = [];
         state.hlsSubs = [];
-        Lampa.PlayerPanel.setSubs(state.subtitleList);
       }
       applySubtitles(state, withAss(state, state.subtitleList));
+      Lampa.PlayerPanel.setSubs(state.subtitleList);
     }
 
     // The renderer or the sidecar failed: Lampa shows the files as before, as text.
@@ -2732,6 +2932,276 @@
       showAss(state, state.assActive, 'new-video');
     }
 
+    // Tracks and the bundled client share one probe, one file list and one player subscription.
+    // Pick the renderer on start so a late plugin load cannot replace a live menu.
+    function registerDirectTracks(name, render, endpoint) {
+      if (!Lampa.Listener || !Lampa.Template || !Lampa.Reguest || !Lampa.PlayerVideo) return;
+      if (Lampa.HomelabDirectTracks) return Lampa.HomelabDirectTracks.register(name, render, endpoint);
+
+      var clients = {}, server, cache = [], pending = Object.create(null), list, session;
+      function register(key, renderer, config) {
+        if (clients[key]) return;
+        clients[key] = renderer;
+        if (config) server = config;
+      }
+      function owner() {
+        return clients.legacy && (!clients.unified || Lampa.Storage.get('homelab_direct_tracks', 'legacy') !== 'unified') ? 'legacy' : 'unified';
+      }
+
+      function probe(data, callback) {
+        if (Array.isArray(data.ffprobe) && data.ffprobe.length) return callback({streams: data.ffprobe});
+        if (!data.url) return callback(null);
+        // Torserver.stream returns a selected-voice playlist when GST is enabled.
+        // Keep its server prefix but ask FFprobe for the original file, never the playlist.
+        var key = data.url;
+        var gst = key.match(/^(.*?)\/gst\/[^/?]+\/master\.m3u8(?:[?#]|$)/i);
+        if (gst) {
+          var filename = String(data.path || '').split(/[\\/]/).pop();
+          if (!filename || !data.torrent_hash || !/^\d+$/.test(data.id)) return callback(null);
+          key = gst[1] + '/stream/' + encodeURIComponent(filename) + '?link=' +
+            encodeURIComponent(data.torrent_hash) + '&index=' + data.id + '&play';
+        } else if (/\/gst\/|\.(m3u8|mpd)(?:[?#]|$)/i.test(key)) return callback(null);
+        // A preload URL serves TorrServer status JSON instead of video.
+        if (Lampa.Torserver && Lampa.Torserver.toPlayUrl) key = Lampa.Torserver.toPlayUrl(key);
+        for (var i = 0; i < cache.length; i++) {
+          if (cache[i].key === key) return callback(cache[i].result);
+        }
+        if (pending[key]) return pending[key].push(callback);
+        var callbacks = pending[key] = [callback];
+        function finish(raw) {
+          if (pending[key] !== callbacks) return;
+          var result = raw;
+          delete pending[key];
+          try { if (typeof raw === 'string') result = JSON.parse(raw); } catch (_) { result = null; }
+          if (!result || !Array.isArray(result.streams) || !result.streams.length) result = null;
+          if (result) {
+            cache.unshift({key: key, result: result});
+            if (cache.length > 8) cache.pop();
+          }
+          callbacks.forEach(function (done) { done(result); });
+        }
+        var url = (server ? server.host : '') + '/ffprobe?media=' + encodeURIComponent(key);
+        var email = Lampa.Storage.get('account_email');
+        var uid = Lampa.Storage.get('lampac_unic_id', '');
+        if (!uid) {
+          uid = Lampa.Utils.uid(8).toLowerCase();
+          Lampa.Storage.set('lampac_unic_id', uid);
+        }
+        if (email) url += '&account_email=' + encodeURIComponent(email);
+        url += '&uid=' + encodeURIComponent(uid);
+        if (server && server.token) url += '&token=' + server.token;
+        var net = new Lampa.Reguest();
+        net.timeout(15000);
+        net['native'](url, finish, function () { finish(null); }, false, {dataType: 'text'});
+      }
+
+      function match(streams, type, count, webos) {
+        var rows = streams.filter(function (s) { return s.codec_type === type; });
+        if (rows.length === count) return rows;
+        var skip = type === 'subtitle' ? ['hdmv_pgs_subtitle'] : webos ? ['truehd', 'dts'] : ['dts', 'truehd'];
+        for (var i = 0; i < skip.length; i++) {
+          var playable = rows.filter(function (s) { return s.codec_name !== skip[i]; });
+          if (playable.length === count) return playable;
+        }
+        rows = rows.filter(function (s) { return skip.indexOf(s.codec_name) < 0; });
+        return rows.length === count ? rows : [];
+      }
+
+      function releaseSubtitleLabels(state) {
+        // The panel keeps the same translations object. A provider may have replaced subs.
+        if (state.subtitleLabels && state.work.translate && state.work.translate.subs === state.subtitleLabels) {
+          delete state.work.translate.subs;
+        }
+        state.subtitleLabels = null;
+      }
+
+      function refresh(type) {
+        var state = session;
+        if (!state || !state.streams || state.work !== Lampa.Player.playdata()) return;
+        var video = Lampa.PlayerVideo.video();
+        if (!video) return;
+        var audio = type === 'audio', webos = state.webos[type];
+        if (!webos && Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('webos')) return;
+        if (!webos && !audio && video.customSubs) return releaseSubtitleLabels(state);
+        var native = webos || (audio ? video.audioTracks : video.textTracks);
+        if (!native || !native.length) return;
+        var offset = webos && !audio && native[0].index === -1 ? 1 : 0;
+        var rows = match(state.streams, type, native.length - offset, !!webos);
+        if (!rows.length) return;
+        var labels = rows.map(function (row, i) {
+          var orig = native[i + offset], tags = row.tags || {};
+          var label = String(tags.title || tags.handler_name || orig.label || '').replace(/[<>]/g, '');
+          var language = String(tags.language || orig.language || '').replace(/[<>]/g, '');
+          if (webos) {
+            orig.label = label;
+            orig.language = language;
+            orig.ignore_translate = true;
+          }
+          return {label: label, language: language, index: i};
+        });
+        if (!webos) {
+          state.render(state.work, audio, native, labels);
+          if (!audio && state.work.translate && state.work.translate.subs === labels) state.subtitleLabels = labels;
+        }
+      }
+      function ready() { refresh('audio'); refresh('subtitle'); }
+      function stop() {
+        if (session) releaseSubtitleLabels(session);
+        session = null;
+      }
+
+      Lampa.Player.listener.follow('start', function (work) {
+        stop();
+        if (!work || !work.torrent_hash || work.homelab_torrent_hash || work.voiceovers ||
+            /\/gst\/|\.(m3u8|mpd)(?:[?#]|$)/i.test(work.url || '')) return;
+        var mine = session = {work: work, webos: {}, render: clients[owner()]};
+        probe(work, function (result) {
+          if (session !== mine || !result) return;
+          mine.streams = result.streams;
+          ready();
+        });
+      });
+      Lampa.Player.listener.follow('destroy', stop);
+      Lampa.PlayerVideo.listener.follow('tracks', function () { refresh('audio'); });
+      Lampa.PlayerVideo.listener.follow('subs', function () { refresh('subtitle'); });
+      Lampa.PlayerVideo.listener.follow('canplay', ready);
+      Lampa.PlayerVideo.listener.follow('webos_tracks', function (event) {
+        if (session) { session.webos.audio = event.tracks; refresh('audio'); }
+      });
+      Lampa.PlayerVideo.listener.follow('webos_subs', function (event) {
+        if (session) { session.webos.subtitle = event.subs; refresh('subtitle'); }
+      });
+
+      function parseMetainfo(data) {
+        var loading = Lampa.Template.get('tracks_loading');
+        data.item.after(loading);
+        var current = list;
+        current.loading = loading;
+        probe(data.element, function (result) {
+          if (current !== list || current.loading !== loading) return;
+          loading.remove();
+          current.loading = null;
+          if (result) {
+            var append = function append(name, fields) {
+              if (fields.length) {
+                var block = Lampa.Template.get('tracks_metainfo_block', {});
+                block.find('.tracks-metainfo__label').text(Lampa.Lang.translate(name == 'video' ? 'extensions_hpu_video' : name == 'audio' ? 'player_tracks' : 'player_' + name));
+                fields.forEach(function (data) {
+                  var item = $('<div class="tracks-metainfo__item tracks-metainfo__item--' + name + ' selector"></div>');
+                  item.on('hover:focus', function (e) {
+                    Lampa.Modal.scroll().update(item);
+                  });
+
+                  for (var i in data) {
+                    var div = $('<div class="tracks-metainfo__column--' + i + '"></div>');
+                    div.text(data[i]);
+                    item.append(div);
+                  }
+
+                  block.find('.tracks-metainfo__info').append(item);
+                });
+                html.append(block);
+              }
+            };
+
+            var video = [];
+            var audio = [];
+            var subs = [];
+            var codec_video = result.streams.filter(function (a) {
+              return a.codec_type == 'video';
+            });
+            var codec_audio = result.streams.filter(function (a) {
+              return a.codec_type == 'audio';
+            });
+            var codec_subs = result.streams.filter(function (a) {
+              return a.codec_type == 'subtitle';
+            });
+            codec_video.slice(0, 1).forEach(function (v) {
+              var line = {};
+              if (v.width && v.height) line.video = v.width + 'х' + v.height;
+              if (v.codec_name) line.codec = v.codec_name.toUpperCase();
+              if (Boolean(v.is_avc)) line.avc = 'AVC';
+              if (Lampa.Arrays.getKeys(line).length) video.push(line);
+            });
+            codec_audio.forEach(function (a, i) {
+              var line = {
+                num: i + 1
+              };
+
+              if (a.tags) {
+                line.lang = (a.tags.language || '').toUpperCase();
+              }
+
+              line.name = a.tags ? a.tags.title || a.tags.handler_name : '';
+              if (a.codec_name) line.codec = a.codec_name.toUpperCase();
+              if (a.channel_layout) line.channels = a.channel_layout.replace('(side)', '').replace('stereo', '2.0');
+              var bit = a.bit_rate ? a.bit_rate : a.tags && (a.tags.BPS || a.tags["BPS-eng"]) ? a.tags.BPS || a.tags["BPS-eng"] : '--';
+              line.rate = bit == '--' ? bit : Math.round(bit / 1000) + ' ' + Lampa.Lang.translate('speed_kb');
+              if (Lampa.Arrays.getKeys(line).length) audio.push(line);
+            });
+            codec_subs.forEach(function (a, i) {
+              var line = {
+                num: i + 1
+              };
+
+              if (a.tags) {
+                line.lang = (a.tags.language || '').toUpperCase();
+              }
+
+              line.name = a.tags ? a.tags.title || a.tags.handler_name : '';
+              if (Lampa.Arrays.getKeys(line).length) subs.push(line);
+            });
+            var html = Lampa.Template.get('tracks_metainfo', {});
+            append('video', video);
+            append('audio', audio);
+            append('subs', subs);
+
+            if (video.length || audio.length || subs.length) {
+              data.item.after(html);
+            }
+
+            if (Lampa.Controller.enabled().name == 'modal') Lampa.Controller.toggle('modal');
+          }
+        });
+      }
+
+      Lampa.Listener.follow('torrent_file', function (data) {
+        if (data.type === 'list_open' || data.type === 'list_close') {
+          if (list && list.loading) list.loading.remove();
+          list = data.type === 'list_open' ? {} : null;
+        }
+        if (data.type === 'render' && list && data.items.length === 1 && list.item !== data.item) {
+          list.item = data.item;
+          parseMetainfo(data);
+        }
+      });
+      Lampa.Template.add('tracks_loading', "\n    <div class=\"tracks-loading\">\n        <span>#{loading}...</span>\n    </div>\n");
+      Lampa.Template.add('tracks_metainfo', "\n    <div class=\"tracks-metainfo\"></div>\n");
+      Lampa.Template.add('tracks_metainfo_block', "\n    <div class=\"tracks-metainfo__line\">\n        <div class=\"tracks-metainfo__label\"></div>\n        <div class=\"tracks-metainfo__info\"></div>\n    </div>\n");
+      Lampa.Template.add('tracks_css', "\n    <style>\n    .tracks-loading{margin-top:1em;display:-webkit-box;display:-webkit-flex;display:-moz-box;display:-ms-flexbox;display:flex;-webkit-box-align:start;-webkit-align-items:flex-start;-moz-box-align:start;-ms-flex-align:start;align-items:flex-start}.tracks-loading:before{content:'';display:inline-block;width:1.3em;height:1.3em;background:url('./img/loader.svg') no-repeat 50% 50%;-webkit-background-size:contain;-moz-background-size:contain;-o-background-size:contain;background-size:contain;margin-right:.4em}.tracks-loading>span{font-size:1.1em;line-height:1.1}.tracks-metainfo{margin-top:1em}.tracks-metainfo__line+.tracks-metainfo__line{margin-top:2em}.tracks-metainfo__label{opacity:.5;font-weight:600}.tracks-metainfo__info{padding-top:1em;line-height:1.2}.tracks-metainfo__info>div{background-color:rgba(0,0,0,0.22);display:-webkit-box;display:-webkit-flex;display:-moz-box;display:-ms-flexbox;display:flex;-webkit-border-radius:.3em;-moz-border-radius:.3em;border-radius:.3em;-webkit-flex-wrap:wrap;-ms-flex-wrap:wrap;flex-wrap:wrap}.tracks-metainfo__info>div.focus{background-color:rgba(255,255,255,0.06)}.tracks-metainfo__info>div>div{padding:1em;-webkit-flex-shrink:0;-ms-flex-negative:0;flex-shrink:0}.tracks-metainfo__info>div>div:not(:last-child){padding-right:1.5em}.tracks-metainfo__info>div+div{margin-top:1em}.tracks-metainfo__column--video,.tracks-metainfo__column--name{margin-right:auto}.tracks-metainfo__column--num{min-width:3em;padding-right:0}.tracks-metainfo__column--rate{min-width:7em;text-align:right}.tracks-metainfo__column--channels{min-width:5em;text-align:right}\n    </style>\n");
+      $('body').append(Lampa.Template.get('tracks_css', {}, true));
+      Lampa.HomelabDirectTracks = {register: register, owner: owner};
+      register(name, render, endpoint);
+    }
+
+    function translateDirectTracks(work, audio, native, labels) {
+      if (!Lampa.PlayerPanel.setTranslate) return;
+      labels.forEach(function (item, i) {
+        var track = native[i];
+        // Browser TextTrack lacks the index Lampa uses to find its label and save state.
+        if (typeof track.index === 'undefined') track.index = i;
+        if (typeof track.selected === 'undefined') track.selected = audio ? !!track.enabled : track.mode === 'showing';
+      });
+      var translations = work.translate;
+      if (!translations || typeof translations !== 'object' || Array.isArray(translations)) translations = {};
+      translations[audio ? 'tracks' : 'subs'] = labels;
+      work.translate = translations;
+      Lampa.PlayerPanel.setTranslate(translations);
+    }
+
+    // Direct streams use the panel's native selectors. Only supply translations:
+    // replacing its list would discard external audio, Off and device setters.
+    registerDirectTracks('unified', translateDirectTracks);
     // ── Player and key events, retry, Lampa.HomelabGstAudio ──
     Lampa.PlayerVideo.listener.follow('subs', function (event) {
       if (!Array.isArray(event.subs)) return;
@@ -2772,12 +3242,12 @@
     Lampa.PlayerVideo.listener.follow('destroy', function () {
       if (!active || active.online) return;
       watchAudioVideo(active, null);
-      if (active.preparing || active.cancelRestore) stopAudioSwitch(active);
+      if (active.preparing || active.cancelRestore || active.rollbackTimer) stopAudioSwitch(active);
     });
     Lampa.PlayerVideo.listener.follow('error', function (event) {
       if (!active || active.online || active.work !== Lampa.Player.playdata() || !event || event.fatal === false) return;
       var video = Lampa.PlayerVideo.video();
-      if (event.fatal === true || video && video.error) stopAudioSwitch(active);
+      if ((event.fatal === true || video && video.error) && !failSwitch(active)) stopAudioSwitch(active);
     });
     Lampa.PlayerVideo.listener.follow('timeupdate', warmNext);
     Lampa.PlayerVideo.listener.follow('pause', function () {
@@ -2800,6 +3270,7 @@
     Lampa.Player.listener.follow('create', preparePlayback);
     Lampa.Player.listener.follow('start', function (work) {
       takeOnlineSubtitles(work);
+      playbackStore = work && (work.homelab_online_subtitles || masterUrl(work)) ? profileStore() : null;
       // The playlist keeps copies with the URL Lampa built; the playing copy
       // carries its rewritten URL. Point the playlist at the original one,
       // or it falls back to the first item without an episode number.
@@ -2821,13 +3292,29 @@
     Lampa.Player.listener.follow('destroy', function () {
       if (active) report('play-stop', {}, active.work);
       pausedWork = null;
+      playbackStore = null;
       clear();
       if (retryWork) delete retryWork.homelab_retry_playback;
       retryWork = null;
     });
+    function audioButton(work) {
+      if (!active || active.online || active.work !== work || work !== Lampa.Player.playdata() || !active.menu || !Lampa.PlayerPanel.render) return null;
+      var url = masterUrl(work), current = url && selectedTrack(active, url);
+      if (!url || !active.tracks.some(function (item) { return item !== current && !item.unsupported; })) return null;
+      var panel = Lampa.PlayerPanel.render();
+      var button = panel && panel.find('.player-panel__tracks');
+      return button && button.length ? button : null;
+    }
+
+    function canChooseAudio(work) { return Boolean(audioButton(work)); }
+
     function canRetry(work) {
       if (!work || work !== Lampa.Player.playdata() || !masterUrl(work) || !Lampa.PlayerVideo.video()) return false;
-      if (active) return active.work === work;
+      if (active) {
+        if (active.work !== work || active.preparing && active.preparing.retry) return false;
+        var track = selectedTrack(active, masterUrl(work));
+        return !track || !track.unsupported;
+      }
       return typeof window.fetch === 'function' && typeof AbortController !== 'undefined';
     }
 
@@ -2845,6 +3332,16 @@
       },
       // Whether retryCurrent() would restart this work in place; reads only.
       canRetry: canRetry,
+      retryTracks: retryTracks,
+      switching: switching,
+      returning: function (work) { return switching(work) && Boolean(active.change.returning); },
+      canChooseAudio: canChooseAudio,
+      chooseAudio: function (work) {
+        var button = audioButton(work);
+        if (!button) return false;
+        button.trigger('hover:enter');
+        return true;
+      },
       subscribe: function (fn) { phaseListeners.push(fn); return function () { phaseListeners = phaseListeners.filter(function (value) { return value !== fn; }); }; },
       retryCurrent: function () {
         var work = Lampa.Player.playdata();
@@ -2858,11 +3355,15 @@
         if (!active) installCurrent();
         var state = active;
         if (!state || state.work !== work) return false;
+        clearTimeout(state.rollbackTimer);
+        state.rollbackTimer = null;
+        state.change = null;
+        state.switchFailed = false;
         if (state.cancelRestore) state.cancelRestore(true);
         state.pendingPlayback = saved;
         phase('preparing', work);
         var track = selectedTrack(state, url);
-        if (track) selectTrack(state, track, true, true);
+        if (track) selectTrack(state, track, false, true);
         else {
           if (work.homelab_external_audio) {
             var external = new URL(work.homelab_external_audio.url, window.location.href);

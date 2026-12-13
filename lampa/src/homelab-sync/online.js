@@ -1,14 +1,12 @@
 (function install() {
   'use strict';
-  if (!window.appready) {
-    if (window.Lampa && Lampa.Listener) Lampa.Listener.follow('app', function (event) { if (event.type === 'ready') install(); });
-    return;
-  }
+  // @include shared/when-ready.js
+  if (!window.appready) return whenReady('online', install);
   var L = window.Lampa, sync = window.HomelabSync;
   if (window.HomelabOnlineResume || !L || !sync || !L.Component || !L.Component.get || !L.Component.add || !L.Activity || !L.Activity.push || !L.Activity.active) return;
   var pending = null, sequence = 0, attempts = 0, specialWorks = typeof WeakMap === 'function' ? new WeakMap() : null, specialTimer;
   var specialSupport = specialWorks && L.PlayerPlaylist && L.PlayerPlaylist.listener && L.Timeline && L.Utils &&
-    [L.PlayerPlaylist.listener.follow, L.PlayerPlaylist.get, L.Player.playlist, L.Player.playdata, L.Player.opened, L.Player.close, L.Timeline.view, L.Timeline.link, L.Timeline.render, L.Utils.hash].every(function (fn) { return typeof fn === 'function'; });
+    [L.PlayerPlaylist.listener.follow, L.PlayerPlaylist.listener.send, L.PlayerPlaylist.get, L.Player.playlist, L.Player.playdata, L.Player.opened, L.Player.close, L.Timeline.view, L.Timeline.link, L.Timeline.render, L.Utils.hash].every(function (fn) { return typeof fn === 'function'; });
   function special(file) { return file && file.season === 0 && Number.isInteger(file.episode) && file.episode > 0; }
   function refreshSpecials(work) { var refresh = specialWorks && work && specialWorks.get(work); if (refresh) refresh(); }
   function valid(source) {
@@ -81,14 +79,28 @@
           return result;
         };
       }
-      var selection = null, specials = null, disposed = false, requestId = 0, drawn = null, rows = [], lastPlayed = null;
+      var selection = null, specials = null, disposed = false, requestId = 0, resolveTimer, afterMenu, drawn = null, rows = [], lastPlayed = null;
+      var prefetchOwner = {scope: sync.scope(), active: true};
+      function retirePlaylist() {
+        cancelSpecial();
+        specials = null;
+        prefetchOwner.active = false;
+        if (prefetchOwner.cancel) prefetchOwner.cancel();
+        prefetchOwner = {scope: sync.scope(), active: !disposed};
+      }
       // Lampac's Back lands on the row last focused (the one started), even after the player went
       // on through the playlist: point it at the episode that played last instead.
+      function cancelSpecial() {
+        requestId++; clearTimeout(resolveTimer);
+        if (afterMenu) { L.Select.listener.remove('hide', afterMenu); afterMenu = null; }
+      }
       function played(work) {
         var movie = object.movie;
         if (!disposed && work && movie && movie.name && work.card === movie && Number.isInteger(work.episode) && work.episode > 0) { lastPlayed = work; place = work.season + ':' + work.episode; }
       }
       function returned() {
+        cancelSpecial();
+        if (prefetchOwner.cancel) prefetchOwner.cancel();
         var work = lastPlayed; lastPlayed = null;
         if (disposed || !work || L.Activity.active() !== object) return;
         var voice = work.voice_name || work.homelab_online && work.homelab_online.voice || '';
@@ -172,6 +184,7 @@
       function refreshed() {
         if (disposed) return;
         if (sync.scope() !== seenScope) {
+          retirePlaylist();
           seenScope = sync.scope(); seen = 0; place = ''; manual = false; selection = null;
           if (intent) { intent.cancelled = true; intent.armed = false; clearTimeout(intent.timer); }
         }
@@ -238,39 +251,76 @@
           if (typeof marked === 'function') marked();
           if (cell.subtitles_call && typeof comp.loadSubtitles === 'function') comp.loadSubtitles(cell.subtitles_call);
         };
-        cell.url = function (done) {
-          var token = ++requestId, previous = L.Player.playdata();
+        // Native select locks all function URLs until it destroys the player.
+        // Leave this row inert and re-send select only with a resolved string.
+        cell.url = null;
+        hide(cell, 'homelab_special', function load() {
+          if (!owns(batch) || !L.Player.opened() || L.PlayerPlaylist.get() !== batch.playlist) return;
+          cancelSpecial();
+          var token = requestId, previous = L.Player.playdata(), settled = false;
           function current() { return token === requestId && owns(batch) && L.Player.opened() && L.Player.playdata() === previous && L.PlayerPlaylist.get() === batch.playlist; }
           function unavailable() {
-            if (!current()) return;
-            var movie = object.movie, identity = cell.homelab_online;
-            L.Player.close();
-            setTimeout(function () {
-              if (token !== requestId || !owns(batch) || L.Player.opened()) return;
-              var picker = window.HomelabSources, item = {card: 'tv_' + movie.id, season: 0, episode: file.episode, position: 0, duration: 0, online: identity};
-              if (picker && typeof picker.resume === 'function' && picker.resume(item, movie)) return;
-              L.Noty.show('Серия недоступна. Выберите источник');
-              L.Activity.push({component: 'lampac', movie: movie, title: 'Онлайн', search: movie.title || movie.name, search_one: movie.title || movie.name, search_two: movie.original_title || movie.original_name, page: 1, lampac_custom_select: identity.provider});
-            }, 0);
+            if (settled || !current()) return;
+            settled = true; clearTimeout(resolveTimer);
+            offerRecovery();
           }
-          try {
-            resolve.call(comp, file, function (stream, metadata) {
+          function offerRecovery() {
+            if (!current()) return;
+            var title = 'Спецвыпуск ' + file.episode + ' недоступен', picker = window.HomelabSources;
+            if (!L.Select || typeof L.Select.show !== 'function') return L.Noty.show(title);
+            if (L.Select.opened && L.Select.opened()) {
+              var events = L.Select.listener;
+              if (!events || !events.follow || !events.remove) return L.Noty.show(title);
+              // Native hide precedes onBack/onSelect and may reveal another stacked menu.
+              afterMenu = function () {
+                events.remove('hide', afterMenu); afterMenu = null;
+                resolveTimer = setTimeout(offerRecovery, 0);
+              };
+              events.follow('hide', afterMenu);
+              return;
+            }
+            var items = [{title: 'Повторить', action: 'retry'}];
+            if (picker && typeof picker.recover === 'function') {
+              items.push({title: 'Другой источник', action: 'source'}, {title: 'Другая озвучка', action: 'voice'});
+            }
+            items.push({title: 'Остаться в плеере', action: 'stay'}, {title: 'Выйти', action: 'exit'});
+            function finish(item) {
+              // A profile change invalidates actions, but Back must still release our controller.
+              if (L.Player.opened() && L.Player.playdata() === previous && L.Controller.enabled().name === 'select' &&
+                  !(L.Select.opened && L.Select.opened())) L.Controller.toggle('player');
               if (!current()) return;
-              if (!stream || typeof stream.url !== 'string' || !stream.url) return unavailable();
-              metadata = metadata || {};
-              cell.url = stream.url; cell.headers = metadata.headers || stream.headers;
-              cell.quality = metadata.quality || file.qualitys;
-              cell.segments = metadata.segments || file.segments; cell.subtitles = stream.subtitles || file.subtitles;
-              cell.subtitles_call = metadata.subtitles_call || stream.subtitles_call;
-              cell.hls_manifest_timeout = metadata.hls_manifest_timeout || stream.hls_manifest_timeout;
-              if (stream.vast && stream.vast.url) ['url', 'msg', 'region', 'platform', 'screen'].forEach(function (name) { cell['vast_' + name] = stream.vast[name]; });
-              cell.isonline = true;
-              if (typeof comp.orUrlReserve === 'function') comp.orUrlReserve(cell);
-              if (typeof comp.setDefaultQuality === 'function') comp.setDefaultQuality(cell);
-              done();
-            }, true);
+              cancelSpecial();
+              if (!item || item.action === 'stay') return;
+              if (item.action === 'retry') return load();
+              if (item.action === 'exit') return L.Player.close();
+              if (!picker.recover(previous, {target: cell, position: 0, duration: 0, otherVoice: item.action === 'voice'}, false)) L.Noty.show(title);
+            }
+            L.Select.show({title: title, items: items, onSelect: finish, onBack: function () { finish(); }});
+          }
+          resolveTimer = setTimeout(unavailable, 30000);
+          try {
+            var source = cell.homelab_next, cached = source && source.cached;
+            if (source) source.cached = null;
+            if (cached && Date.now() - cached.at <= PREFETCH_TTL) resolved(cached.data, cached.data);
+            else resolve.call(comp, file, resolved, true);
           } catch (_) { unavailable(); }
-        };
+          function resolved(stream, metadata) {
+            if (settled || !current()) return;
+            if (!stream || typeof stream.url !== 'string' || !stream.url) return unavailable();
+            metadata = metadata || {};
+            cell.url = stream.url; cell.headers = metadata.headers || stream.headers;
+            cell.quality = metadata.quality || file.qualitys;
+            cell.segments = metadata.segments || file.segments; cell.subtitles = stream.subtitles || file.subtitles;
+            cell.subtitles_call = metadata.subtitles_call || stream.subtitles_call;
+            cell.hls_manifest_timeout = metadata.hls_manifest_timeout || stream.hls_manifest_timeout;
+            if (stream.vast && stream.vast.url) ['url', 'msg', 'region', 'platform', 'screen'].forEach(function (name) { cell['vast_' + name] = stream.vast[name]; });
+            cell.isonline = true;
+            if (typeof comp.orUrlReserve === 'function') comp.orUrlReserve(cell);
+            if (typeof comp.setDefaultQuality === 'function') comp.setDefaultQuality(cell);
+            settled = true; clearTimeout(resolveTimer);
+            L.PlayerPlaylist.listener.send('select', {playlist: batch.playlist, position: batch.playlist.indexOf(cell), item: cell});
+          }
+        });
         return cell;
       }
       function rememberSpecial(work, file, batch) {
@@ -322,7 +372,7 @@
           }
         }
         // A resolver row keeps its source so the next episode can be fetched ahead (see prefetch below).
-        if (movie && movie.name && file && file.method === 'call' && typeof file.url === 'string') hide(work, 'homelab_next', {file: file, comp: comp});
+        if (movie && movie.name && file && file.method === 'call' && typeof file.url === 'string') hide(work, 'homelab_next', {file: file, comp: comp, owner: prefetchOwner});
         // Native rows show only the TMDB episode name; the player and its
         // playlist also need the number.
         if (movie && movie.name && Number.isInteger(file.episode) && file.episode > 0 && typeof work.title !== 'function') {
@@ -332,7 +382,7 @@
         return work;
       };
       comp.getFileUrl = function (file, callback) {
-        requestId++;
+        cancelSpecial();
         var args = Array.prototype.slice.call(arguments), guarded = intent && !intent.cancelled && intent.opening && !intent.finished;
         var chosen = selection && selection.file === file ? selection : null;
         if (guarded || chosen) args[1] = function () {
@@ -350,7 +400,8 @@
             if (qualityHeight(key) !== intent.quality) return false;
             // Preserve the choice and original maximum before reducing the native map.
             work.homelab_selected = intent.quality;
-            work.homelab_offered = Math.max(work.homelab_offered || 0, listedQualities({quality: work.quality})[0] || 0);
+            work.homelab_available = listedQualities({quality: work.quality});
+            work.homelab_offered = Math.max(work.homelab_offered || 0, work.homelab_available[0] || 0);
             work.url = work.quality[key];
             // Native Player.play applies the global default again for multi-quality maps.
             var chosen = {}; chosen[key] = work.quality[key]; work.quality = chosen; return true;
@@ -358,7 +409,7 @@
         };
       }
       comp.draw = function (items, params) {
-        requestId++; drawn = Array.isArray(items) ? items : null; rows = [];
+        retirePlaylist(); drawn = Array.isArray(items) ? items : null; rows = [];
         if (!manual) try { openAtNewest(); } catch (_) {}
         params = Object.assign({}, params || {});
         var shown = params.onRender;
@@ -457,7 +508,7 @@
         return draw.call(comp, items, params);
       };
       comp.destroy = function () {
-        disposed = true; requestId++; rows = []; lastPlayed = null;
+        disposed = true; retirePlaylist(); rows = []; lastPlayed = null;
         if (keypad && keypad.follow && keypad.remove) keypad.remove('keydown', navigate);
         if (typeof unsubscribe === 'function') unsubscribe();
         if (typeof L.Player.listener.remove === 'function') { L.Player.listener.remove('start', played); L.Player.listener.remove('destroy', returned); }
@@ -524,20 +575,35 @@
     var video = L.PlayerVideo.video(), duration = video && video.duration, current = video && video.currentTime;
     if (!(duration > 0) || !(duration - current <= PREFETCH_BEFORE)) return;
     var list = L.PlayerPlaylist.get(), next = Array.isArray(list) && list[L.PlayerPlaylist.position() + 1], source = next && next.homelab_next;
-    if (!source) return;
+    if (!source || !source.owner.active || source.owner.scope !== sync.scope()) return;
+    if (source.cached && Date.now() - source.cached.at > PREFETCH_TTL) {
+      source.cached = null; next.homelab_fetching = false;
+    }
     // A stream fetched too long ago may have expired: hand the row back to Lampac's resolver and fetch again.
     if (next.homelab_lazy && typeof next.url === 'string' && Date.now() - next.homelab_fetched > PREFETCH_TTL) { next.url = next.homelab_lazy; next.homelab_lazy = null; next.homelab_fetching = false; }
-    if (typeof next.url !== 'function' || next.homelab_fetching) return;
+    if (typeof next.url !== 'function' && !(next.homelab_special && next.url === null) || next.homelab_fetching) return;
     var lazy = next.url, address = '', headers = {}, key = L.Storage.get('aesgcmkey', '');
     try { address = lampacUrl(source.file.url); } catch (_) {}
     if (!address || typeof fetch !== 'function') return;
     if (key) headers['X-Kit-AesGcm'] = key;
     hide(next, 'homelab_fetching', true);
-    var abort = typeof AbortController === 'function' ? new AbortController() : null, timer = setTimeout(function () { if (abort) abort.abort(); }, 15000);
-    fetch(address, {headers: headers, cache: 'no-store', signal: abort ? abort.signal : undefined}).then(function (response) { if (!response.ok) throw new Error('stream'); return response.json(); }).then(function (json) {
+    var owner = source.owner, abort = typeof AbortController === 'function' ? new AbortController() : null;
+    if (owner.cancel) owner.cancel();
+    function cancel() {
       clearTimeout(timer);
+      owner.cancel = null;
+      if (abort) abort.abort();
+    }
+    owner.cancel = cancel;
+    var timer = setTimeout(cancel, 15000);
+    fetch(address, {headers: headers, cache: 'no-store', signal: abort ? abort.signal : undefined}).then(function (response) { if (!response.ok) throw new Error('stream'); return response.json(); }).then(function (json) {
+      if (owner.cancel !== cancel || !owner.active || owner.scope !== sync.scope()) return;
+      clearTimeout(timer); owner.cancel = null;
       // Only a plain answer for the same, still unresolved row; anything else stays with Lampac.
       if (!L.Player.opened() || L.PlayerPlaylist.get() !== list || next.url !== lazy || !json || json.rch || typeof json.url !== 'string' || !json.url) return;
+      // A playable string bypasses the Special's ownership check in native select.
+      // Keep the result private until the same profile actually chooses this row.
+      if (next.homelab_special) { source.cached = {data: json, at: Date.now()}; return; }
       var file = source.file, comp = source.comp;
       next.url = json.url; next.quality = json.quality || file.qualitys; next.segments = json.segments || file.segments;
       next.subtitles = json.subtitles || file.subtitles; next.subtitles_call = json.subtitles_call;
@@ -546,7 +612,7 @@
       if (comp && typeof comp.orUrlReserve === 'function') comp.orUrlReserve(next);
       if (comp && typeof comp.setDefaultQuality === 'function') comp.setDefaultQuality(next);
       hide(next, 'homelab_lazy', lazy); hide(next, 'homelab_fetched', Date.now());
-    }).catch(function () { clearTimeout(timer); });
+    }).catch(function () { clearTimeout(timer); if (owner.cancel === cancel) owner.cancel = null; });
   }
   if (L.PlayerVideo && L.PlayerVideo.listener && typeof L.PlayerVideo.listener.follow === 'function') L.PlayerVideo.listener.follow('timeupdate', prefetchNext);
   window.HomelabOnlineResume = {resume: resume, select: select, cancel: cancel, valid: valid};
@@ -555,6 +621,10 @@
     refreshSpecials(work);
   });
   if (specialSupport) {
+    L.PlayerPlaylist.listener.follow('select', function (event) {
+      var cell = event && event.item;
+      if (cell && cell.url === null && cell.homelab_special) cell.homelab_special();
+    });
     L.PlayerPlaylist.listener.follow('set', function () { refreshSpecials(L.Player.playdata()); });
     L.Player.listener.follow('destroy', function () { clearTimeout(specialTimer); });
   }

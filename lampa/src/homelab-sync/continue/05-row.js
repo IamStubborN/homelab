@@ -25,17 +25,18 @@
   function storedWindow(item) {
     var value = null;
     try { value = L.Storage.get(EPISODES, null); } catch (_) {}
-    var rows = value && value[scope + '|' + item.card + ':' + item.season + ':' + item.episode];
+    var suffix = '|' + item.card + ':' + item.season + ':' + item.episode;
+    var rows = value && (value[cacheOwner(scope) + suffix] || value[scope + suffix]);
     return Array.isArray(rows) ? rows.filter(function (row) { return row && Number.isInteger(row.episode_number); }).map(function (row) { return {episode_number: row.episode_number, name: plain(row.name).slice(0, 200)}; }) : [];
   }
   function storeWindow(item, rows) {
     var value = null;
     try { value = L.Storage.get(EPISODES, null); } catch (_) {}
     if (!value || typeof value !== 'object' || Array.isArray(value)) value = {};
-    var name = scope + '|' + item.card + ':' + item.season + ':' + item.episode, wanted = {};
-    list().forEach(function (entry) { wanted[scope + '|' + entry.card + ':' + entry.season + ':' + entry.episode] = true; });
+    var owner = cacheOwner(scope), name = owner + '|' + item.card + ':' + item.season + ':' + item.episode, wanted = {};
+    list().forEach(function (entry) { wanted[owner + '|' + entry.card + ':' + entry.season + ':' + entry.episode] = true; });
     // Other profiles keep their entries; this profile keeps only its row.
-    Object.keys(value).forEach(function (key) { if (key.indexOf(scope + '|') === 0 && !wanted[key]) delete value[key]; });
+    Object.keys(value).forEach(function (key) { if ((key.indexOf(owner + '|') === 0 || key.indexOf(scope + '|') === 0) && !wanted[key]) delete value[key]; });
     if (Object.keys(value).length > 200) value = {};
     value[name] = rows.map(function (row) { return {episode_number: row.episode_number, name: plain(row.name).slice(0, 200)}; });
     try { L.Storage.set(EPISODES, value, true); } catch (_) {}
@@ -82,14 +83,20 @@
     function draw() {
       if (destroyed) return;
       if (seasonScope !== sync.scope()) { clearSeasons(); clearCards(); seasonScope = sync.scope(); stamp = ''; }
-      var data = list().filter(function (item) { return !!item.fresh === fresh; }), next = JSON.stringify({items: data, warning: writeError || readError, ready: loadedOnce, minute: Math.floor(Date.now() / 60000)});
+      var data = list().filter(function (item) { return !!item.fresh === fresh; }), index = history();
+      var snapshots = data.map(function (item) { return JSON.stringify([item, index.episodes[item.card + ':' + item.season]]); });
+      var next = JSON.stringify([snapshots, writeError || readError, loadedOnce]);
       if (next === stamp) return; stamp = next;
       var focused = L.Controller.own(self), nextOrder = JSON.stringify(data.map(function (item) { return item.card; })), changedOrder = nextOrder !== order, wanted = {};
       html.find('.homelab-resume-sync').text(!fresh && (writeError || readError) ? 'Продолжение не синхронизировано: показаны последние данные' : '');
       html.toggleClass('hide', fresh && !data.length);
-      data.forEach(function (item) {
+      data.forEach(function (item, i) {
         wanted[item.card] = true;
-        if (byCard[item.card]) { byCard[item.card].update(item); return; }
+        var snapshot = snapshots[i], existing = byCard[item.card];
+        if (existing) {
+          if (existing.snapshot !== snapshot) { existing.snapshot = snapshot; existing.update(item); }
+          return;
+        }
         var alive = true, timer = null, loaded = false, displayed = [];
         var native = L.Maker.make('Card', card(item), function (mask) { return mask.only('Card', 'Icons', 'Release', 'Callback'); });
         native.use({onEnter: function () { resume(item); }, onFocus: function (target) {
@@ -102,14 +109,7 @@
         // Native progress of the other episodes of the shown season, so the
         // overlay can mark watched and started ones.
         function states() {
-          var result = {};
-          sync.rows().forEach(function (row) {
-            var extra = sync.extra(row), old;
-            if (row.deleted || extra.card !== item.card || extra.season !== item.season || !(extra.episode > 0)) return;
-            old = result[extra.episode];
-            if (old && old.at >= row.watched_at) return;
-            result[extra.episode] = {at: row.watched_at, percent: row.duration > 0 ? row.position / row.duration * 100 : +row.percent || 0};
-          });
+          var result = Object.assign({}, history().episodes[item.card + ':' + item.season]);
           if (item.advance && item.advance.season === item.season) result[item.advance.episode] = {at: Infinity, percent: 100};
           return result;
         }
@@ -160,7 +160,7 @@
         tile.find('.card__age').remove();
         tile.find('.card__icons-inner').append(window.$('<div class="card__icon icon--history"></div>'));
         decorate(); paint(hasEpisode(item) ? storedWindow(item) : []);
-        byCard[item.card] = {native: native, update: function (value) {
+        byCard[item.card] = {native: native, snapshot: snapshot, update: function (value) {
           var previous = card(item), changedEpisode = item.season !== value.season || item.episode !== value.episode;
           item = value;
           var current = card(item);
@@ -348,7 +348,7 @@
       resolve({title: 'Продолжить просмотр', results: [{}], params: {createInstance: function () { return new ResumeRow(params && params.activity && params.activity.component); }}});
       sync.pull(function () { load(); });
     }; }});
-  window.homelabContinue = {list: list, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
+  window.homelabContinue = {list: list, find: findEntry, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {

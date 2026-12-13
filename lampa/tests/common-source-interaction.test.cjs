@@ -85,6 +85,7 @@ function setup(t, options = {}) {
     settingRow,
     setting: label => settingRow(label).querySelectorAll('.homelab-common-setting-value').find(node => node.classes.has('selected')).text(),
     toSetting(label) { h.L.Controller.collectionFocus(settingRow(label), component.render()); },
+    episodeChip: () => component.render()[0].querySelectorAll('.homelab-common-filter')[0],
     summary: () => component.render()[0].querySelectorAll('.homelab-common-summary-text')[0].text(),
     detail: () => component.render()[0].querySelectorAll('.homelab-common-detail')[0],
     rows: () => component.render()[0].querySelectorAll('.homelab-common-result'),
@@ -125,9 +126,9 @@ test('native Watch season zero stays zero and the season list uses only actual m
   c.content.right(); assert.equal(h.setting('Сезон'), 'Спецвыпуски'); assert.equal(h.metadata.length, 0, 'known seasons are not asked again');
   h.fire(h.settingRow('Сезон'), 'hover:enter');
   assert.deepEqual(Array.from(h.select().items, item => item.value), [0, 2]);
-  h.select().onSelect(h.select().items[1]); assert.match(h.summary(), /^С2 · Е1/);
+  h.select().onSelect(h.select().items[1]); assert.match(h.episodeChip().children[0].text(), /^Сезон 2 · Серия 1/);
   c.content.right(); h.fire(h.settingRow('Сезон'), 'hover:enter');
-  h.select().onSelect(h.select().items[0]); assert.match(h.summary(), /^Спецвыпуски · Е1/);
+  h.select().onSelect(h.select().items[0]); assert.match(h.episodeChip().children[0].text(), /^Спецвыпуски · Серия 1/);
   c.content.right(); h.fire(h.settingRow('Серия'), 'hover:enter');
   assert.equal(h.metadata.at(-1).url, 'tv/42/season/0');
 });
@@ -149,10 +150,10 @@ test('Right opens the parameters; arrows step the episode within the season and 
   h.toSetting('Серия'); c.homelab_common_settings.right(); c.homelab_common_settings.right();
   assert.equal(h.setting('Серия'), 'Серия 3');
   c.homelab_common_settings.right(); assert.equal(h.setting('Серия'), 'Серия 3', 'stops at the last episode of the season');
-  assert.match(h.summary(), /^С1 · Е1/, 'nothing is searched while the value is being picked');
+  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 1/, 'nothing is searched while the value is being picked');
   const searches = h.parser.length;
   c.homelab_common_settings.back();
-  assert.equal(h.L.Controller.enabled().name, 'content'); assert.match(h.summary(), /^С1 · Е3/);
+  assert.equal(h.L.Controller.enabled().name, 'content'); assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 3/);
   assert.equal(h.parser.length, searches + 1, 'closing the panel searches the new episode');
 });
 
@@ -206,19 +207,20 @@ test('remote navigation: the hero and the list are one column, chips walk sidewa
   const rect = (top, left = 0, width = 100, height = 20) => ({top, left, width, height, bottom: top + height, right: left + width});
   const view = h.component.render()[0].querySelectorAll('.scroll')[0]; view.rect = rect(100, 0, 400, 300);
   for (const node of all()) node.rect = rect(-1000, 0);
-  const summary = all().find(node => node.classes.has('homelab-common-summary')), chipAll = chipOf(h, 'Всё'), chipOnline = chipOf(h, 'Онлайн');
-  summary.rect = rect(60, 600); chipAll.rect = rect(60, 0); chipOnline.rect = rect(60, 120);
+  const summary = parametersButton(h), episodes = h.episodeChip();
+  summary.rect = rect(60, 300); episodes.rect = rect(60, 120);
   const [hero, hidden, second, third] = h.rows();
   hero.rect = rect(80, 200); hidden.rect = rect(30, 200); second.rect = rect(110, 200); third.rect = rect(140, 200); // hidden is scrolled out above the viewport
-  h.L.Controller.collectionFocus(chipAll, h.component.render());
-  c.content.right(); assert.equal(h.focused(), chipOnline, 'Right walks the chips');
-  c.content.down(); assert.equal(h.focused(), hero, 'down from the chips reaches the hero, not a scrolled-out row');
+  h.L.Controller.collectionFocus(episodes, h.component.render());
+  c.content.right(); assert.equal(h.focused(), summary, 'Right walks the toolbar');
+  c.content.left(); assert.equal(h.focused(), episodes);
+  c.content.down(); assert.equal(h.focused(), hero, 'down from the toolbar reaches the hero, not a scrolled-out row');
   c.content.down(); assert.equal(h.focused(), hidden, 'below the hero the list follows its order');
   c.content.up(); assert.equal(h.focused(), hero);
-  c.content.up(); assert.equal(h.focused(), chipOnline, 'up from the hero returns to the chips');
+  c.content.up(); assert.equal(h.focused(), episodes, 'up from the hero returns to the chips');
   const ep = h.component.render()[0].querySelectorAll('.homelab-common-ep')[0]; ep.rect = rect(20, 220);
   h.L.Controller.collectionFocus(hero, h.component.render()); c.content.up();
-  assert.equal(h.focused(), chipOnline, 'the chips row is nearer than an episode right above the hero');
+  assert.equal(h.focused(), episodes, 'the chips row is nearer than an episode right above the hero');
   h.L.Controller.collectionFocus(summary, h.component.render());
   c.content.right(); assert.equal(h.L.Controller.enabled().name, 'homelab_common_settings', 'Right on the parameters chip opens them');
   c.homelab_common_settings.back(); h.L.Controller.collectionFocus(second, h.component.render());
@@ -268,13 +270,13 @@ async function grouped(t, options) {
 }
 const voice = row => row.find('.homelab-common-voice').text();
 function parametersButton(h) { return h.component.render()[0].querySelectorAll('.homelab-common-summary')[0]; }
-function chipOf(h, name) { return h.component.render()[0].querySelectorAll('.homelab-common-filter').find(node => node.children[0] && node.children[0].text() === name); }
+function isMine(row) { return row.data('cls').split(' ').includes('is-mine'); }
 
 test('the voice being watched leads, from the source it played from', async t => {
   const h = await grouped(t, {watching: {card: 'tv_42', kind: 'online', online: {provider: 'one', voice: 'Studio B'}}}), picked = [];
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   assert.equal(voice(h.rows()[0]), 'Studio B', 'the 720p voice being watched beats the 1080p one');
-  assert.match(h.rows()[0].find('.homelab-common-pick').text(), /Ваша озвучка/);
+  assert.ok(isMine(h.rows()[0]));
   h.fire(h.rows()[0], 'hover:enter'); assert.deepEqual(picked, ['three']);
 });
 
@@ -282,6 +284,20 @@ test('the watched voice plays from its own source even when another has a higher
   const h = await grouped(t, {watching: {card: 'tv_42', kind: 'online', online: {provider: 'one', voice: 'Studio A'}}}), picked = [];
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   h.fire(h.rows()[0], 'hover:enter'); assert.deepEqual(picked, ['one']);
+});
+
+test('movie continuation uses the translation from the saved match, even with a release tag in voice', async t => {
+  const h = setup(t, {movie: {name: undefined, title: 'Film'}, watching: {card: 'movie_42', kind: 'online',
+    online: {provider: 'one', voice: 'WEB-DL', match: {translate: 'Studio A'}}, position: 240, duration: 720}});
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('one', {'.videos__item': [{method: 'play', text: 'Film', translate: 'Studio A', url: '/v', quality: {'720p': '/m'}}]});
+  await h.finish('/lite/one', 'one'); h.tick(150);
+  assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Продолжить');
+  assert.equal(h.rows()[0].find('.homelab-common-progress-fill').attrs['style:width'], '33%');
+  h.fire(parametersButton(h), 'hover:enter'); h.toSetting('Показывать');
+  h.L.Controller.controllers.homelab_common_settings.right();
+  assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Продолжить');
 });
 
 test('uploads without a named voice share one card below every named voice', async t => {
@@ -302,13 +318,13 @@ test('the watched voice is re-read on every draw', async t => {
   h.window.homelabContinue = {list: () => [watching]}; h.tick(1100);
   h.component.start(); h.tick(1100);
   const studioB = h.rows().find(row => voice(row) === 'Studio B');
-  assert.match(studioB.find('.homelab-common-pick').text(), /Ваша озвучка/, 'rows keep their places once focused, the mark moves');
+  assert.ok(isMine(studioB), 'rows keep their places once focused, the mark moves');
 });
 
 test('a watched voice from another title changes nothing', async t => {
   const h = await grouped(t, {watching: {card: 'tv_7', kind: 'online', online: {provider: 'three', voice: 'Studio B'}}});
   assert.equal(voice(h.rows()[0]), 'Studio A');
-  assert.doesNotMatch(h.rows()[0].find('.homelab-common-pick').text(), /Ваша озвучка/);
+  assert.ok(!isMine(h.rows()[0]));
 });
 
 test('one card per voice plays its best source and names how many sources stand behind it', async t => {
@@ -317,7 +333,7 @@ test('one card per voice plays its best source and names how many sources stand 
   assert.deepEqual(h.rows().map(voice), ['Studio A', 'Studio B']);
   const [top] = h.rows();
   assert.ok(top.classes.has('is-hero') || [...top.classes].some(name => /is-hero/.test(name)), 'the top card is the recommendation');
-  assert.equal(top.find('.homelab-common-pick').text(), 'Лучший выбор');
+  assert.equal(top.find('.homelab-common-action').text(), 'Смотреть');
   assert.match(top.find('.homelab-common-details').text(), /^Two · ещё 1 источник$/);
   assert.equal(top.find('.homelab-common-q').text(), '1080p');
   assert.match(h.status(), /Найдено: 2 озвучки · до 1080p/);
@@ -355,7 +371,8 @@ test('Right on a card with several sources chooses one in the detail panel; OK s
   const h = await grouped(t), c = h.L.Controller.controllers, picked = [];
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   const card = h.focused(), panel = h.component.render()[0].querySelectorAll('.homelab-common-detail')[0];
-  assert.match(panel.querySelectorAll('.homelab-common-keys')[0].text(), /→ выбрать источник/);
+  assert.ok(panel.classes.has('hide'));
+  assert.deepEqual(h.component.render().find('.homelab-common-hint').children.slice(2, 4).map(n => n.text()), ['→', 'Выбрать источник']);
   c.content.right();
   assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
   assert.ok(panel.classes.has('is-picking'));
@@ -387,7 +404,7 @@ test('results that arrive while a source is being chosen leave the keys and focu
 
 test('where the detail panel is hidden, Right opens the sources as Lampa menu', async t => {
   const h = await grouped(t);
-  h.component.render()[0].querySelectorAll('.homelab-common-detail')[0].classes.add('hide');
+  Object.defineProperty(h.detail(), 'offsetParent', {get: () => null});
   h.L.Controller.controllers.content.right();
   assert.match(h.select().title, /2 источника · Studio A/);
   assert.notEqual(h.L.Controller.enabled().name, 'homelab_common_settings');
@@ -418,7 +435,7 @@ test('«Обновить поиск» searches the episode picked in the panel; 
   assert.equal(h.L.Controller.enabled().name, 'homelab_common_settings', 'a held Left stops at the first episode');
   c.homelab_common_settings.right(); const searches = h.parser.length;
   h.fire(h.settingRow('Обновить поиск'), 'hover:enter');
-  assert.match(h.summary(), /^С1 · Е2/); assert.equal(h.parser.length, searches + 1, 'one search, for the new episode');
+  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 2/); assert.equal(h.parser.length, searches + 1, 'one search, for the new episode');
   assert.equal(h.L.Controller.enabled().name, 'content');
 });
 
@@ -432,21 +449,33 @@ test('after an episode change focus follows the new recommendation, not the head
 test('the subtitles filter hides sources without subtitles; Left at the first value closes the panel', async t => {
   const h = await grouped(t), c = h.L.Controller.controllers;
   h.fire(parametersButton(h), 'hover:enter'); h.toSetting('Субтитры'); c.homelab_common_settings.right();
-  assert.equal(h.rows().length, 0); assert.ok(chipOf(h, 'Субтитры').classes.has('is-on'));
+  assert.equal(h.rows().length, 0); assert.match(h.summary(), /Субтитры/);
   assert.match(h.component.render()[0].querySelectorAll('.homelab-common-empty-hint')[0].text(), /субтитр/);
   c.homelab_common_settings.left(); assert.equal(h.rows().length, 2);
   c.homelab_common_settings.left(); assert.equal(h.L.Controller.enabled().name, 'content');
   assert.equal(h.focused(), h.rows()[0], 'focus returns to the list, not the header');
 });
 
-test('the detail panel follows the focused card and lists its sources, the one OK plays first', async t => {
+test('the drawer opens on demand, even for one source, and Back restores the row', async t => {
   const h = await grouped(t), detail = h.detail();
+  const c = h.L.Controller.controllers;
+  assert.ok(detail.classes.has('hide'));
+  c.content.right();
   assert.ok(!detail.classes.has('hide'));
   assert.deepEqual(detail.querySelectorAll('.homelab-common-source-name').map(node => node.text()), ['Two', 'One']);
   assert.ok(detail.querySelectorAll('.homelab-common-source')[0].classes.has('is-best'));
   assert.match(detail.querySelectorAll('.homelab-common-verdict')[0].text(), /не проверено/);
-  h.L.Controller.controllers.content.down();
+  c.homelab_common_pick.back();
+  assert.ok(detail.classes.has('hide'));
+  c.content.down();
+  const single = h.focused();
+  c.content.right();
+  assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
+  assert.equal(detail.querySelectorAll('.homelab-common-source').length, 1);
   assert.equal(detail.querySelectorAll('.homelab-common-detail-voice')[0].text(), 'Studio B');
+  c.homelab_common_pick.left();
+  assert.equal(h.focused(), single);
+  assert.ok(detail.classes.has('hide'));
 });
 
 test('a title card the user stays on prefetches the search and the screen adopts it', async t => {
@@ -529,27 +558,31 @@ test('voice cards probe only their leader; alternates are asked when their sourc
   assert.equal(probes(), 2, 'opening the source list probes the alternate');
 });
 
-test('torrents sit open in their section under online voices and fold on Enter', async t => {
+test('torrents fold into one row under online voices and expand on Enter', async t => {
   const h = setup(t);
   h.parser[0].done({Results: [{Title: 'Series S01 1080p', Link: 'magnet:a', Tracker: 'T', Seeders: 20, info: {voices: ['Torrent Voice']}}]});
   await h.finish('/lite/events', [{balanser: 'one', name: 'One', show: true, url: '/lite/one'}]);
   h.pages.set('a', episodePage('Studio A')); await h.finish('/lite/one', 'a'); h.tick(150);
   const section = () => h.component.render()[0].querySelectorAll('.homelab-common-section')[0];
-  assert.deepEqual(h.rows().map(voice), ['Studio A', 'Torrent Voice'], 'torrents are shown, not folded');
-  assert.match(section().text(), /▾ Торренты · 1 раздача/);
+  assert.deepEqual(h.rows().map(voice), ['Studio A']);
+  assert.equal(section().find('.homelab-common-count').text(), '1 раздача');
+  assert.equal(section().attr('aria-expanded'), 'false');
+  h.fire(section(), 'hover:enter');
+  assert.deepEqual(h.rows().map(voice), ['Studio A', 'Torrent Voice']);
+  assert.equal(section().attr('aria-expanded'), 'true');
   h.fire(section(), 'hover:enter');
   assert.deepEqual(h.rows().map(voice), ['Studio A']);
-  assert.match(section().text(), /▸ Торренты · 1 раздача — показать/);
+  assert.equal(section().attr('aria-expanded'), 'false');
 });
 
-test('online rows above a torrents header get a heading of their own', async t => {
+test('the heading separates the recommended voice from alternatives', async t => {
   const h = setup(t);
   h.parser[0].done({Results: [{Title: 'Series S01 1080p', Link: 'magnet:a', Tracker: 'T', Seeders: 20, info: {voices: ['Torrent Voice']}}]});
   await h.finish('/lite/events', twoProviders.slice(0, 2));
   h.pages.set('a', episodePage('Studio A')); h.pages.set('b', episodePage('Studio B'));
   await h.finish('/lite/one', 'a'); await h.finish('/lite/two', 'b'); h.tick(150);
   const labels = h.component.render()[0].querySelectorAll('.homelab-common-label').map(node => node.text());
-  assert.match(labels[0] || '', /^Онлайн · 1 озвучка$/);
+  assert.equal(labels[0], 'Другие озвучки');
 });
 
 test('sources that keep their voices get one row each under a heading; Enter opens that source', async t => {
@@ -578,7 +611,7 @@ test('with torrents only there is no section header: the first card is the recom
   const h = setup(t);
   h.parser[0].done({Results: [{Title: 'Series S01 1080p', Link: 'magnet:a', Tracker: 'T', Seeders: 20, info: {voices: ['Torrent Voice']}}]}); h.tick(150);
   assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-section').length, 0);
-  assert.equal(h.focused(), h.rows()[0]); assert.equal(h.rows()[0].find('.homelab-common-pick').text(), 'Лучший выбор');
+  assert.equal(h.focused(), h.rows()[0]); assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Открыть раздачу');
 });
 
 test('a source that named 4K but was measured at 720p shows the measured quality and the claim', async t => {
@@ -597,21 +630,46 @@ test('the hero plays the top voice and says which episode it resumes; the list g
   const h = await grouped(t, {watching: {card: 'tv_42', kind: 'online', online: {provider: 'three', voice: 'Studio B'}, season: 1, episode: 1, position: 700, duration: 1400}});
   const hero = h.component.render()[0].querySelectorAll('.homelab-common-herobox')[0].children[0];
   assert.equal(hero, h.rows()[0]); assert.equal(voice(hero), 'Studio B'); assert.equal(h.focused(), hero);
-  assert.equal(hero.find('.homelab-common-pick').text(), 'Ваша озвучка · продолжить');
-  assert.equal(hero.find('.homelab-common-what').text(), 'Серия 1 · с ' + h.L.Utils.secondsToTime(700));
+  assert.ok(isMine(hero));
+  assert.equal(hero.find('.homelab-common-action').text(), 'Продолжить');
+  assert.equal(h.component.render().find('.homelab-common-part').text(), 'Сезон 1 · Серия 1');
+  assert.equal(hero.find('.homelab-common-time').text(), h.L.Utils.secondsToTime(700).replace(/^00:/, '') + ' · Осталось 12 мин');
+  const played = [];
+  h.window.HomelabOnlineResume = {select(row, movie, selection, quality, point) { played.push([row.provider, point?.position, point?.duration]); return true; }};
+  h.fire(hero, 'hover:enter'); h.fire(h.rows()[1], 'hover:enter');
+  assert.deepEqual(played, [['three', 700, 1400], ['two', undefined, undefined]]);
   assert.equal(hero.find('.homelab-common-progress-fill').attrs['style:width'], '50%');
   assert.ok(!h.component.render()[0].querySelectorAll('.homelab-common-list')[0].contains(hero), 'the hero is not repeated in the list');
   assert.equal(voice(h.rows()[1]), 'Studio A');
 });
 
-test('chips filter by kind, 4K and subtitles and count what each would show', async t => {
-  const h = await grouped(t);
-  assert.equal(chipOf(h, 'Онлайн').children[1].text(), '2'); assert.ok(chipOf(h, 'Всё').classes.has('is-on'));
-  h.fire(chipOf(h, 'Торренты'), 'hover:enter'); assert.equal(h.rows().length, 0); assert.ok(chipOf(h, 'Торренты').classes.has('is-on'));
-  h.fire(chipOf(h, 'Всё'), 'hover:enter'); assert.equal(h.rows().length, 2);
-  h.fire(chipOf(h, 'Субтитры'), 'hover:enter'); assert.equal(h.rows().length, 0); assert.ok(chipOf(h, 'Субтитры').classes.has('is-on'));
-  h.fire(chipOf(h, 'Субтитры'), 'hover:enter'); h.fire(chipOf(h, '4K'), 'hover:enter');
-  assert.ok(chipOf(h, '4K').classes.has('is-on')); assert.equal(h.rows().filter(row => row.find('.homelab-common-q').text() === '1080p').length, 0);
+test('the toolbar shows active filters and the panel switches kind and quality', async t => {
+  const h = await grouped(t), c = h.L.Controller.controllers.homelab_common_settings;
+  h.fire(parametersButton(h), 'hover:enter');
+  h.toSetting('Что искать'); c.right(); assert.match(h.summary(), /Онлайн/);
+  c.right(); assert.equal(h.rows().length, 0); assert.match(h.summary(), /Торренты/);
+  c.left(); c.left(); assert.equal(h.rows().length, 2);
+  h.toSetting('Качество'); c.right();
+  assert.match(h.summary(), /4K/); assert.equal(h.rows().filter(row => row.find('.homelab-common-q').text() === '1080p').length, 0);
+});
+
+test('the recommendation for another episode does not seek to the previous episode position', async t => {
+  const h = await grouped(t, {season: 1, watching: {card: 'tv_42', kind: 'online', online: {provider: 'three', voice: 'Studio B'}, season: 2, episode: 1, position: 560, duration: 1400}});
+  const hero = h.rows()[0];
+  assert.equal(hero.find('.homelab-common-action').text(), 'Смотреть');
+  assert.ok(hero.find('.homelab-common-progress').classes.has('hide'));
+  let point;
+  h.window.HomelabOnlineResume = {select(...args) { point = args[4]; return true; }};
+  h.fire(hero, 'hover:enter'); assert.equal(point, null);
+});
+
+test('clicking the information next to Play opens the drawer without starting playback', async t => {
+  const h = await grouped(t), hero = h.rows()[0];
+  h.window.HomelabOnlineResume = {select() { assert.fail('unexpected playback'); }};
+  let stopped = false;
+  hero.find('.homelab-common-meta').events.click[0]({stopPropagation() { stopped = true; }});
+  assert.ok(stopped); assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
+  h.L.Controller.controllers.homelab_common_pick.left(); assert.equal(h.focused(), hero);
 });
 
 test('the episode strip marks watched episodes, searches the chosen one and slides at its edges', async t => {
@@ -623,7 +681,7 @@ test('the episode strip marks watched episodes, searches the chosen one and slid
   assert.equal(h.metadata.length, 0, 'known seasons are not asked');
   const searches = h.parser.length;
   h.fire(eps()[4], 'hover:enter');
-  assert.match(h.summary(), /^С1 · Е5/); assert.equal(h.parser.length, searches + 1, 'OK on an episode searches it');
+  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 5/); assert.equal(h.parser.length, searches + 1, 'OK on an episode searches it');
   assert.deepEqual(eps().map(node => node.text()), ['2', '3', '4', '5', '6', '7', '8']);
   h.L.Controller.collectionFocus(eps()[6], h.component.render()); h.tick(1);
   assert.deepEqual(eps().map(node => node.text()), ['4', '5', '6', '7', '8', '9', '10'], 'the window slides at its edge');
@@ -655,12 +713,19 @@ test('checked voices lead; unchecked ones follow in an open, foldable section', 
   h.fire(fold, 'hover:enter'); assert.ok(!h.rows().map(voice).includes('Studio D'), 'Enter folds them');
 });
 
-test('OK on an episode keeps focus on it while searching; season metadata keeps focus on the season button', t => {
+test('the episode shortcut expands and collapses without losing focus, including during loading', t => {
   const h = setup(t), eps = () => h.component.render()[0].querySelectorAll('.homelab-common-ep');
+  assert.equal(h.summary(), 'Параметры');
+  h.fire(h.episodeChip(), 'hover:enter');
+  assert.equal(h.focused(), eps()[0]);
+  h.L.Controller.controllers.content.back();
+  assert.equal(h.focused(), h.episodeChip());
+  h.fire(h.episodeChip(), 'hover:enter');
   h.L.Controller.collectionFocus(eps()[2], h.component.render()); h.fire(eps()[2], 'hover:enter');
-  assert.match(h.summary(), /^С1 · Е3/); assert.equal(h.focused().text(), '3', 'focus stays on the chosen episode');
+  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 3/); assert.equal(h.focused(), h.episodeChip());
   h.parser.at(-1).done({Results: [{Title: 'Series S01 720p', Link: 'magnet:a', Tracker: 'T'}]}); h.tick(150);
   assert.equal(h.focused(), h.rows()[0], 'its results bring the focus to the hero');
+  h.fire(h.episodeChip(), 'hover:enter');
   const season = () => h.component.render()[0].querySelectorAll('.homelab-common-season')[0];
   h.L.Controller.collectionFocus(season(), h.component.render()); h.fire(season(), 'hover:hover');
   h.metadata[0].done({id: 42, seasons: [{season_number: 1, episode_count: 12}]});
@@ -669,10 +734,11 @@ test('OK on an episode keeps focus on it while searching; season metadata keeps 
   assert.equal(h.focused(), season(), 'once the user moved, results do not pull focus away');
 });
 
-test('the 4K chip turned off returns to the quality chosen in the parameters', async t => {
+test('a saved quality remains visible in the compact toolbar', async t => {
   const h = await grouped(t, {quality: 1080});
-  h.fire(chipOf(h, '4K'), 'hover:enter'); h.fire(chipOf(h, '4K'), 'hover:enter');
   assert.match(h.summary(), /1080p/);
+  h.fire(parametersButton(h), 'hover:enter');
+  assert.equal(h.setting('Качество'), '1080p');
 });
 
 test('a click outside the parameters closes them; inside it does not', t => {
@@ -690,4 +756,16 @@ test('the click on the parameters chip that opens the panel does not close it ag
   const chip = root.querySelectorAll('.homelab-common-summary')[0];
   h.fire(chip, 'hover:enter'); for (const callback of root.events.click) callback.call(root, {target: chip});
   assert.equal(h.L.Controller.enabled().name, 'homelab_common_settings');
+});
+
+test('reopening the episode shortcut after paging away restores the current episode', t => {
+  const h = setup(t, {movie: {seasons: [{season_number: 1, episode_count: 21}]}});
+  const episodes = () => h.component.render()[0].querySelectorAll('.homelab-common-ep');
+  h.fire(h.episodeChip(), 'hover:enter');
+  h.L.Controller.collectionFocus(episodes().at(-1), h.component.render()); h.tick(1);
+  assert.ok(!episodes().some(e => e.classes.has('is-current')));
+  h.L.Controller.controllers.content.back();
+  h.fire(h.episodeChip(), 'hover:enter');
+  assert.equal(h.focused().text(), '1');
+  assert.ok(h.focused().classes.has('is-current'));
 });

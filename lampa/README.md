@@ -19,16 +19,19 @@ concatenates them into the served files (`plugins/*.js`, `mods/HomelabSync/*.js`
 committed, so deployment copies files as before. A built file starts with a «Built by» line: edit
 its sources, rebuild, and `node --test tests/` fails while a built file is stale.
 
-The independent `common-sources.js` picker offers online voices and native torrent
-results together. By default it shows one card per online voice: Enter plays the
-best source of that voice (playable first, highest quality, a measured height over
-a declared one), the card names how many other sources stand behind it, and Right
-or a long press lists every source (every release for a torrent card). Torrents
-fold into one «Торренты» row below the online voices, and native fallbacks share
-one «Открыть в источниках» row. The view chip switches to a flat
-list of every source; recovery pickers start flat. The top card is highlighted as
-the recommendation and, until the first key press, keeps the focus so one OK plays
-it. Quality is a single badge (4K, 1080p, ...) marked as measured or declared; rows
+The **Общий** picker in `plugins/common-sources.js` uses the title backdrop
+and keeps the recommended voice above a scrolling list. **Продолжить** shows
+the saved position for this movie or episode and passes it to the player.
+The episode shortcut opens a season strip. **Параметры** controls source type,
+quality, subtitles and grouping. The default groups online results by voice.
+OK plays the best source for that voice (playable first, highest quality,
+a measured height over a declared one). Right or the chevron opens details
+even for a single source. Left or Back returns to the row. Long press opens
+the native list. With online voices present, torrents fold into one expandable
+row. Torrent groups use the native menu for full release names.
+
+The recommendation keeps focus until the first key press. A check beside
+the quality badge marks a measured stream. Rows
 whose source hands out no video are dimmed and sorted last. Torrent cards carry
 seeds, size and codec badges; Right/long press shows the full release title. A
 status line with a spinner and bar reports how many online providers have answered

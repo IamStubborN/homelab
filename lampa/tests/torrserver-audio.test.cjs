@@ -548,6 +548,107 @@ test('paused audio replacement clears the native loader and can resume through t
   assert.equal(h.currentVideo().paused, false, 'native playpause must accept input after the track switch');
 });
 
+for (const paused of [true, false]) {
+  test(`an audio switch restores a ${paused ? 'paused' : 'playing'} video after 61 seconds of manifest loading`, async t => {
+    const h = harness(t);
+    h.start();
+    await h.probe(firstEpisode);
+    Object.assign(h.video(), {currentTime: 37, paused, muted: !paused, volume: .27, playbackRate: 1.5});
+    h.chooseAudio('Amediateka (Studio Band)');
+    const hls = h.createHls();
+    hls.trigger('manifestLoading');
+    h.clock(61000);
+    for (const {delay} of [...h.timers.values()]) if (delay === 60000) h.fireTimer(delay);
+    h.ready();
+    assert.equal(h.video().currentTime, 37);
+    assert.equal(h.video().paused, paused);
+    assert.equal(h.video().muted, !paused);
+    assert.equal(h.video().volume, .27);
+    assert.equal(h.video().playbackRate, 1.5);
+    assert.equal(h.waiting(), false);
+    assert.ok(h.playingStates.every(state => state.muted && state.currentTime === 37));
+  });
+}
+
+test('a late audio switch cannot seek or play a video now owned by another work', async t => {
+  const h = harness(t);
+  h.start();
+  await h.probe(firstEpisode);
+  Object.assign(h.video(), {currentTime: 37, paused: true});
+  h.chooseAudio('Amediateka (Studio Band)');
+  h.setPlaydata({url: 'https://lampa.test/other'});
+  h.video().muted = true;
+  h.clock(61000);
+  h.ready();
+  assert.equal(h.playingStates.length, 0);
+  assert.equal(h.video().currentTime, 0);
+  assert.equal(h.video().muted, true, 'the new owner controls mute');
+});
+
+for (const outcome of ['reserve', 'fatal', 'native', 'nonfatal']) {
+  test(`late track probe respects a ${outcome} event before automatic selection`, async t => {
+    const h = harness(t);
+    h.start(1, 'same-torrent', true, {homelab_track_preferences: {audio: {title: 'japanese', language: 'ja', external: false}}});
+    const player = h.context.Lampa.PlayerVideo;
+    if (outcome === 'reserve') {
+      player.destroy(true);
+      h.replaceVideoElement();
+      h.video().currentTime = 12;
+    }
+    const before = h.video();
+    if (outcome === 'native') before.fire('error');
+    else player.listener.send('error', {fatal: outcome !== 'nonfatal'});
+    await h.probe(firstEpisode);
+    if (outcome === 'nonfatal') {
+      assert.equal(h.loads.length, 1);
+      assert.equal(h.audioIndex(), 2);
+    } else {
+      assert.equal(h.loads.length, 0);
+      assert.equal(h.video(), before);
+      assert.equal(h.video().paused, false);
+      if (outcome === 'reserve') assert.equal(h.video().currentTime, 12);
+    }
+  });
+}
+
+for (const fatal of [true, false]) {
+  test(`a player error with fatal=${fatal} before metadata respects the audio switch lifecycle`, async t => {
+    const h = harness(t);
+    h.start();
+    await h.probe(firstEpisode);
+    Object.assign(h.video(), {currentTime: 37, paused: true});
+    h.chooseAudio('Amediateka (Studio Band)');
+    h.context.Lampa.PlayerVideo.listener.send('error', {fatal});
+    h.ready();
+    assert.equal(h.playingStates.length, fatal ? 0 : 1);
+    assert.equal(h.video().currentTime, fatal ? 0 : 37);
+    assert.equal(h.video().paused, true);
+    assert.equal(h.video().muted, false);
+  });
+}
+
+for (const outcome of ['close', 'media error', 'HLS deadline']) {
+  test(`a late canplay after ${outcome} cannot complete an audio switch`, async t => {
+    const h = harness(t);
+    h.start();
+    await h.probe(firstEpisode);
+    Object.assign(h.video(), {currentTime: 37, paused: true});
+    h.chooseAudio('Amediateka (Studio Band)');
+    if (outcome === 'close') h.destroy();
+    else if (outcome === 'media error') h.video().fire('error');
+    else {
+      const hls = h.createHls();
+      hls.on('error', () => {});
+      hls.trigger('manifestLoading');
+      h.fireTimer(180000);
+    }
+    assert.equal(h.video().muted, false);
+    h.ready();
+    assert.equal(h.video().currentTime, 0);
+    assert.equal(h.playingStates.length, 0);
+  });
+}
+
 test('next episode restores audio by metadata after its index changes', async t => {
   const h = harness(t);
   await selectFirstEpisode(h);
@@ -977,6 +1078,93 @@ test('external audio keeps current audio playing until the rendition is ready', 
   await h.settle();
   assert.deepEqual({ ...h.work().homelab_external_audio }, externalAudio);
   assert.equal(h.requests.filter(r => /audio\.m3u8$/.test(new URL(r.url).pathname)).length, 3);
+});
+
+async function pendingRendition(t) {
+  const h = harness(t, new Map(), {external: [anilibria]});
+  h.start(13, 'abc', true);
+  await h.probe([japaneseAAC]);
+  await h.task('301');
+  const fetch = h.context.window.fetch;
+  let release, signal;
+  h.context.window.fetch = (url, options) => {
+    if (!/audio\.m3u8/.test(url)) return fetch(url, options);
+    signal = options.signal;
+    return new Promise(resolve => { release = () => resolve({ok: true}); });
+  };
+  h.chooseAudio(externalLabel);
+  return {h, release, signal};
+}
+
+for (const outcome of ['native error', 'fatal player error', 'reserve video', 'nonfatal player error']) {
+  test(`external audio preparation respects a ${outcome} before the response`, async t => {
+    const {h, release, signal} = await pendingRendition(t);
+    const player = h.context.Lampa.PlayerVideo;
+    if (outcome === 'native error') h.video().fire('error');
+    else if (outcome === 'reserve video') {
+      player.destroy(true);
+      h.replaceVideoElement();
+      player.listener.send('error', {fatal: true});
+    } else player.listener.send('error', {fatal: outcome === 'fatal player error'});
+    assert.equal(signal.aborted, outcome !== 'nonfatal player error', 'cancel obsolete work immediately');
+    h.clock(5000);
+    release();
+    await h.settle();
+    if (outcome === 'nonfatal player error') {
+      assert.equal(h.loads.length, 1);
+      assert.ok(h.work().homelab_external_audio);
+      return;
+    }
+    assert.equal(h.loads.length, 0);
+    assert.equal(signal.aborted, true);
+    assert.equal(h.work().homelab_external_audio, undefined);
+    assert.deepEqual(h.audioMenu().filter(item => item.selected).map(item => item.label), ['Japanese']);
+    assert.throws(() => h.fireTimer(120000), /timer 120000 is scheduled/);
+    assert.equal(h.notices.length, 1, 'no extra preparation failure notice');
+  });
+}
+
+for (const timerFirst of [true, false]) {
+  test(`a 125-second external audio response cannot switch playback with a ${timerFirst ? 'fired' : 'delayed'} timeout`, async t => {
+    const {h, release, signal} = await pendingRendition(t);
+    if (timerFirst) {
+      h.fireTimer(120000);
+      assert.equal(signal.aborted, true, 'a hung request is cancelled at 120 seconds');
+    }
+    h.clock(125000);
+    release();
+    await h.settle();
+    assert.equal(h.loads.length, 0);
+    assert.equal(h.work().homelab_external_audio, undefined);
+    assert.deepEqual(h.audioMenu().filter(item => item.selected).map(item => item.label), ['Japanese']);
+    assert.equal(h.notices.filter(text => /Не удалось/.test(text)).length, 1);
+    assert.throws(() => h.fireTimer(120000), /timer 120000 is scheduled/);
+  });
+}
+
+test('closing playback cancels an external audio retry and timeout without a failure notice', async t => {
+  const h = harness(t, new Map(), {external: [anilibria], rendition: [503]});
+  h.start(13, 'abc', true);
+  await h.probe([japaneseAAC]);
+  h.chooseAudio(externalLabel);
+  await h.settle();
+  h.destroy();
+  assert.throws(() => h.fireTimer(2000), /timer 2000 is scheduled/);
+  assert.throws(() => h.fireTimer(120000), /timer 120000 is scheduled/);
+  assert.deepEqual(h.notices, ['Готовлю озвучку «AniLibria.tv»…']);
+});
+
+test('an overdue external audio retry does not start another request', async t => {
+  const h = harness(t, new Map(), {external: [anilibria], rendition: [429]});
+  h.start(13, 'abc', true);
+  await h.probe([japaneseAAC]);
+  h.chooseAudio(externalLabel);
+  await h.settle();
+  h.clock(125000);
+  h.fireTimer(10000);
+  await h.settle();
+  assert.equal(h.requests.filter(r => /audio\.m3u8/.test(r.url)).length, 1);
+  assert.equal(h.loads.length, 0);
 });
 
 test('a failed external rendition keeps the embedded track', async t => {
@@ -2061,6 +2249,31 @@ test('a failed external ASS hides the switch', async t => {
   assert.ok(button.hasClass('hide'));
 });
 
+for (const outcome of ['media error', 'HLS deadline']) {
+  test(`manual retry restores the original position after an audio switch fails before metadata (${outcome})`, async t => {
+    const h = harness(t);
+    h.start(1, 'same-torrent', true);
+    await h.probe(firstEpisode);
+    Object.assign(h.video(), {currentTime: 37, paused: true, volume: .27, playbackRate: 1.5});
+    h.chooseAudio('Amediateka (Studio Band)');
+    if (outcome === 'media error') h.video().fire('error');
+    else {
+      const hls = h.createHls();
+      hls.on('error', () => {});
+      hls.trigger('manifestLoading');
+      h.fireTimer(180000);
+    }
+    assert.equal(h.context.Lampa.HomelabGstAudio.retryCurrent(), true);
+    h.ready();
+    assert.equal(h.video().currentTime, 37);
+    assert.equal(h.video().paused, true);
+    assert.equal(h.video().muted, false);
+    assert.equal(h.video().volume, .27);
+    assert.equal(h.video().playbackRate, 1.5);
+    assert.equal(h.work().homelab_retry_playback, undefined);
+  });
+}
+
 test('a repeated manual retry retains playback state across terminal failure before metadata', async t => {
   const h = harness(t); h.start(1, 'same-torrent', true); await h.probe(firstEpisode); await h.task('501');
   const original = h.currentVideo();
@@ -2738,6 +2951,29 @@ test('a source that never showed a picture fails after two attempts, so Lampa ca
   for (const delay of [2000, 4000]) { hls.trigger('error', fragError(502)); h.fireTimer(delay); }
   hls.trigger('error', fragError(502));
   assert.equal(errors.length, 1);
+  assert.throws(() => h.fireTimer(150000), /timer 150000 is scheduled/);
+});
+
+test('a refused link cancels a pending online restart and its deadline', t => {
+  const h = harness(t), {hls, errors} = onlineHls(h);
+  hls.trigger('error', fragError(502));
+  hls.trigger('error', fragError(403));
+  assert.equal(errors.length, 1);
+  assert.throws(() => h.fireTimer(2000), /timer 2000 is scheduled/);
+  assert.throws(() => h.fireTimer(150000), /timer 150000 is scheduled/);
+});
+
+test('a late online outage after an initial refusal cannot restart the failed instance', t => {
+  const h = harness(t), {hls, errors} = onlineHls(h);
+  const phases = [];
+  h.context.Lampa.HomelabGstAudio.subscribe(event => phases.push(event.type));
+  hls.trigger('error', fragError(403));
+  assert.equal(errors.length, 1);
+  hls.trigger('error', fragError(502));
+  assert.throws(() => h.fireTimer(2000), /timer 2000 is scheduled/);
+  assert.throws(() => h.fireTimer(150000), /timer 150000 is scheduled/);
+  assert.deepEqual(errors.map(error => error.response.code), [403, 502]);
+  assert.deepEqual(phases, [], 'Lampa handles the refusal without a recovery phase');
 });
 
 test('one wall-clock deadline ends an online outage whatever hls.js retries inside each attempt', t => {

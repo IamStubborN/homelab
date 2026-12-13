@@ -410,17 +410,29 @@
           }, retryDelay(retries));
           return true;
         }
+        // Lampa may keep this instance after a terminal error. Neither a
+        // queued restart nor the outage deadline should fire again.
+        function finishFailure() {
+          terminated = true;
+          clearTimeout(timer);
+          timer = null;
+          // Only announce the end of a recovery we actually started.
+          var recovering = retries > 0;
+          settle();
+          if (recovering && Lampa.Player.playdata() === work) phase('failed', work);
+        }
         function expire() {
-          deadline = null;
           if (disposed || terminated || Lampa.Player.playdata() !== work) return;
-          terminated = true; clearTimeout(timer); timer = null; hls.stopLoad();
-          hls.trigger(BaseHls.Events.ERROR, Object.assign({}, lastError || {type: BaseHls.ErrorTypes.NETWORK_ERROR, details: 'fragLoadTimeOut'}, {fatal: true}));
+          var error = Object.assign({}, lastError, {fatal: true});
+          finishFailure();
+          hls.stopLoad();
+          hls.trigger(BaseHls.Events.ERROR, error);
         }
         hls.on = function (event, callback, context) {
           if (event !== BaseHls.Events.ERROR) return listen(event, callback, context);
           return listen(event, function (name, data) {
             if (recover(data)) return;
-            if (data.fatal && (retries || terminated) && Lampa.Player.playdata() === work) phase('failed', work);
+            if (data.fatal && !terminated && !disposed) finishFailure();
             callback.call(context || hls, name, data);
           }, context);
         };
@@ -742,9 +754,32 @@
       phase('preferences', state.work);
     }
 
+    // A fatal event can arrive before the first track probe, while preparing
+    // external audio, or after replacing the video but before metadata.
+    function stopAudioSwitch(state) {
+      state.autoUntil = 0;
+      if (state.preparing) {
+        markSelected(state);
+        cancelPreparation(state);
+      }
+      if (state.cancelRestore) state.cancelRestore();
+    }
+
+    function watchAudioVideo(state, video) {
+      if (state.audioVideo === video) return;
+      if (state.audioVideo) state.audioVideo.removeEventListener('error', state.audioError);
+      state.audioVideo = video;
+      if (!video) return;
+      state.audioError = function () {
+        if (state === active && state.audioVideo === video) stopAudioSwitch(state);
+      };
+      video.addEventListener('error', state.audioError);
+    }
+
     function clear() {
       generation++;
       if (!active) return;
+      watchAudioVideo(active, null);
       hideAss(active, 'clear');
       // The panel may keep this list into the next episode: it keeps only
       // the stream's own tracks, without the drawn items, «Выкл.» or menu hooks.
@@ -976,24 +1011,27 @@
     }
 
     function replaceVideo(state, url, saved) {
+      // A failure before metadata clears the active state. A manual retry
+      // still needs the position from before the track change.
+      state.work.homelab_retry_playback = saved;
+      retryWork = state.work;
       Lampa.PlayerVideo.destroy(true);
       Lampa.PlayerVideo.url(url.href, true);
       ownStream(state, url);
       var video = Lampa.PlayerVideo.video();
-      var timer;
+      watchAudioVideo(state, video);
       var pauseTimer;
       var restored = false;
-      function valid() { return active === state && Lampa.PlayerVideo.video() === video; }
+      function valid() { return active === state && Lampa.Player.playdata() === state.work && Lampa.PlayerVideo.video() === video; }
       function cleanup(keepSnapshot) {
-        clearTimeout(timer);
         clearTimeout(pauseTimer);
-        video.muted = saved.muted;
+        // Lampa may reuse this element for another work before teardown.
+        if (valid() || !Lampa.Player.playdata()) video.muted = saved.muted;
         if (keepSnapshot !== true && state.pendingPlayback === saved) state.pendingPlayback = null;
         if (restored && keepSnapshot !== true) delete state.work.homelab_retry_playback;
         video.removeEventListener('loadedmetadata', restoreTime);
         video.removeEventListener('canplay', finish);
         video.removeEventListener('playing', keepPaused);
-        video.removeEventListener('error', cleanup);
         if (state.cancelRestore === cleanup) state.cancelRestore = null;
       }
       function keepPaused() {
@@ -1027,9 +1065,8 @@
       video.addEventListener('loadedmetadata', restoreTime);
       video.addEventListener('canplay', finish);
       video.addEventListener('playing', keepPaused);
-      video.addEventListener('error', cleanup);
-      timer = setTimeout(cleanup, 60000);
-      // Restore playback after a manual choice or a remembered episode preference.
+      // The HLS loading deadline owns failure via clear(). A shorter timer
+      // here would discard the saved position while the manifest can still load.
       restoreTime();
       if (state.tracks) Lampa.PlayerPanel.setTracks(state.menu || state.tracks);
       // Lampa reports subtitles again only when the stream has embedded ones;
@@ -1291,6 +1328,7 @@
       if (!state.preparing) return;
       state.preparing.abort.abort();
       clearTimeout(state.preparing.timer);
+      clearTimeout(state.preparing.timeout);
       var track = state.preparing.track;
       state.preparing = null;
       clearTimeout(state.prepareTick);
@@ -1303,40 +1341,54 @@
     function prepareExternal(state, track, automatic) {
       if (state.preparing && state.preparing.track === track) return;
       cancelPreparation(state);
-      var preparing = state.preparing = {track: track, abort: new AbortController(), timer: null, started: Date.now(), deadline: Date.now() + 120000};
+      var limit = 120000;
+      var video = Lampa.PlayerVideo.video();
+      if (!video) return;
+      watchAudioVideo(state, video);
+      var preparing = state.preparing = {track: track, abort: new AbortController(), timer: null, started: Date.now()};
       track.prepareFailed = false;
       if (!automatic) notify('Готовлю озвучку «' + audioName(track) + '»…');
-      function attempt() {
+      function fail(error) {
         if (state.preparing !== preparing) return;
+        track.prepareFailed = true;
+        // The panel marked the chosen item; the previous track still plays.
+        markSelected(state);
+        cancelPreparation(state);
+        console.warn('Homelab external audio:', error.message);
+        report('audio-external-failed', {track: track.label, reason: error.message}, state.work);
+        notify('Не удалось подготовить озвучку «' + audioName(track) + '»');
+      }
+      function expire() { fail(new Error('Preparation timed out')); }
+      // A suspended tab can receive a response or retry before its overdue timeout.
+      function inTime() {
+        if (state.preparing !== preparing) return false;
+        if (active !== state || Lampa.Player.playdata() !== state.work || Lampa.PlayerVideo.video() !== video || video.error) {
+          stopAudioSwitch(state);
+          return false;
+        }
+        if (Date.now() < preparing.started + limit) return true;
+        expire();
+        return false;
+      }
+      function attempt() {
+        if (!inTime()) return;
         paintTrack(state, track);
         window.fetch(new URL(externalUrl(track), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
-          if (state.preparing !== preparing) return;
+          if (!inTime()) return;
           if (response.ok) {
-            state.preparing = null;
-            clearTimeout(state.prepareTick);
             track.ready = true;
-            paintTrack(state, track);
+            cancelPreparation(state);
             if (automatic && Date.now() >= state.autoUntil + AUTO_PREPARE_MS - AUTO_APPLY_MS) return lateTrack(state, track);
             return selectTrack(state, track, true);
           }
-          if ((response.status === 503 || response.status === 429) && Date.now() < preparing.deadline) {
+          if (response.status === 503 || response.status === 429) {
             preparing.timer = setTimeout(attempt, response.status === 429 ? 10000 : 2000);
             return;
           }
           throw new Error('HTTP ' + response.status);
-        }).catch(function (error) {
-          if (error.name === 'AbortError' || state.preparing !== preparing) return;
-          state.preparing = null;
-          clearTimeout(state.prepareTick);
-          track.prepareFailed = true;
-          console.warn('Homelab external audio:', error.message);
-          report('audio-external-failed', {track: track.label, reason: error.message}, state.work);
-          // The panel marked the chosen item; the previous track still plays.
-          markSelected(state);
-          paintTrack(state, track);
-          notify('Не удалось подготовить озвучку «' + audioName(track) + '»');
-        });
+        }).catch(fail);
       }
+      preparing.timeout = setTimeout(expire, limit);
       attempt();
     }
 
@@ -2368,6 +2420,7 @@
         // Counted from the first frame: a slow torrent start keeps the window open.
         autoUntil: Infinity
       };
+      watchAudioVideo(state, Lampa.PlayerVideo.video());
       report('play-start', {audio: Number(url.searchParams.get('audio') || 0)}, work);
       var stored = Lampa.Storage.get(preferenceKey, {});
       state.preferences = work.homelab_track_preferences || stored && stored[String(work.homelab_torrent_hash || work.torrent_hash)] || {};
@@ -2413,7 +2466,7 @@
         work.voiceovers = arrangeMenu(state);
         Lampa.PlayerPanel.setTracks(state.menu);
         var preferred = matchingTrack(state.tracks, state.preferences.audio);
-        if (!preferred || preferred === current) return;
+        if (!preferred || preferred === current || !state.autoUntil) return;
         // A late lookup must not reload a video the viewer is already watching.
         if (Date.now() < state.autoUntil) {
           state.autoNotice = preferred;
@@ -2714,6 +2767,18 @@
       var controller = Lampa.Controller.enabled && Lampa.Controller.enabled();
       if (controller && /^player(_panel|_rewind)?$/.test(controller.name)) toggleSigns();
     });
+    // A reserve URL replaces the video before Lampa forwards the fatal error.
+    // Cancel preparation for the old element without failing its replacement.
+    Lampa.PlayerVideo.listener.follow('destroy', function () {
+      if (!active || active.online) return;
+      watchAudioVideo(active, null);
+      if (active.preparing || active.cancelRestore) stopAudioSwitch(active);
+    });
+    Lampa.PlayerVideo.listener.follow('error', function (event) {
+      if (!active || active.online || active.work !== Lampa.Player.playdata() || !event || event.fatal === false) return;
+      var video = Lampa.PlayerVideo.video();
+      if (event.fatal === true || video && video.error) stopAudioSwitch(active);
+    });
     Lampa.PlayerVideo.listener.follow('timeupdate', warmNext);
     Lampa.PlayerVideo.listener.follow('pause', function () {
       var work = Lampa.Player.playdata();
@@ -2788,7 +2853,6 @@
         var url = masterUrl(work), old = Lampa.PlayerVideo.video();
         var saved = active && active.pendingPlayback || ((old.readyState < 1 || old.error) && work.homelab_retry_playback) || {time: Number(old.currentTime) || 0, paused: old.paused,
           volume: old.volume, muted: old.muted, rate: old.playbackRate};
-        work.homelab_retry_playback = saved; retryWork = work;
         if (work.homelab_torrent_hash) url.searchParams.set('uid', newSessionId());
         work.url = url.href;
         if (!active) installCurrent();

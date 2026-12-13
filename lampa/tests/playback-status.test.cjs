@@ -154,7 +154,7 @@ test('hiding a focused recovery button moves focus to play/pause', t => {
   const {retry} = buttons(h), playpause = h.L.PlayerPanel.render().find('.player-panel__playpause');
   let focused = 0; playpause.on('hover:focus', () => { focused++; });
   h.videoEvent('error', {fatal: true}); retry.addClass('focus');
-  video.data(); assert.ok(!shown(retry)); assert.equal(focused, 1);
+  video.play(); video.data(); assert.ok(!shown(retry)); assert.equal(focused, 1);
   h.videoEvent('error', {fatal: true}); retry.removeClass('focus'); video.fire('playing'); assert.equal(focused, 1, 'unfocused buttons leave focus alone');
 });
 
@@ -369,7 +369,7 @@ test('a resume after a long pause that never moves the clock is nudged', t => {
   assert.equal(video.currentTime, at + .5);
 });
 
-test('a seek inside the buffer that never ends reopens the stream once, as Retry does', t => {
+test('resuming a hung seek without an in-player URL waits for an explicit Retry', t => {
   const h = harness(t), calls = [];
   h.window.HomelabSources = {recover: (...args) => { calls.push(args); return true; }};
   const video = realistic(h); h.run('plugins/playback-status.js');
@@ -380,6 +380,8 @@ test('a seek inside the buffer that never ends reopens the stream once, as Retry
   video.paused = true; video.seeking = true; video.currentTime = 1159; video.fire('seeking');
   h.tick(10000); assert.equal(calls.length, 0, 'never while paused');
   video.paused = false; video.fire('play'); h.tick(3000);
+  assert.equal(calls.length, 0);
+  card(h).retry.trigger('hover:enter');
   assert.equal(calls.length, 1); assert.equal(calls[0][2], true, 'same source');
   assert.equal(Math.round(calls[0][1].position), 1159);
   assert.match(card(h).title.text(), /Перемотка не завершилась/);
@@ -560,7 +562,9 @@ test('after a fallback to the reserve, Retry does not reload the primary that fa
   video.play(); video.data(); video.advance(2);
   video.buffered = {length: 1, start: () => 0, end: () => 300};
   video.seeking = true; video.currentTime = 100; video.fire('seeking'); h.tick(10000);
-  assert.equal(loads.length, 0); assert.equal(calls.length, 1, 'looked up again instead');
+  assert.equal(loads.length, 0); assert.equal(calls.length, 0);
+  card(h).retry.trigger('hover:enter');
+  assert.equal(calls.length, 1, 'looked up again on request');
 });
 
 function idlePanel(h) {
@@ -638,4 +642,71 @@ test('Retry of an expired proxied CDN link looks the episode up again at once in
   card(h).retry.trigger('hover:enter');
   assert.deepEqual(loads, [], 'the dead link is not opened again');
   assert.equal(calls.length, 1); assert.equal(calls[0][2], true, 'the same provider is asked for a new link');
+});
+
+for (const mode of ['proxy', 'unsupported TV', 'reload throws']) test('a hung seek never leaves the player automatically for ' + mode, t => {
+  const h = harness(t), calls = [], loads = [];
+  h.window.HomelabSources = {recover: (...args) => { calls.push(args); return true; }};
+  const video = realistic(h);
+  h.L.PlayerVideo.destroy = () => { loads.push('destroy'); h.videoEvent('destroy', {savemeta: true}); };
+  h.L.PlayerVideo.url = () => { throw Error('cannot reload'); };
+  if (mode === 'unsupported TV') h.L.Platform = {is: platform => platform === 'webos'};
+  h.run('plugins/playback-status.js');
+  h.start({card: {id: 7}, homelab_online: {provider: 'one'}, url: mode === 'proxy' ? '/proxy/one' : '/lite/one.m3u8'});
+  video.play(); video.data(); video.advance(2);
+  video.buffered = {length: 1, start: () => 0, end: () => 300};
+  video.seek(100); h.tick(10000);
+  assert.equal(calls.length, 0);
+  assert.equal(loads.length, mode === 'reload throws' ? 1 : 0);
+  assert.doesNotMatch(card(h).detail.text(), /30 с/);
+  assert.ok(shown(card(h).retry));
+  card(h).retry.trigger('hover:enter');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].position, 100);
+});
+
+for (const failure of ['video', 'audio']) test('final ' + failure + ' failure stops polling and rejects late stats', t => {
+  const h = harness(t), asked = [];
+  h.L.Torserver.url = () => 'https://lampa.test/torrserver';
+  h.L.Torserver.cache = (value, ok) => asked.push(ok);
+  const video = realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
+  h.tick(2500); assert.equal(asked.length, 1);
+  if (failure === 'video') h.videoEvent('error', {fatal: true}); else h.phase('failed');
+  asked[0]({Torrent: {active_peers: 10}}); video.fire('waiting');
+  h.tick(35000);
+  assert.equal(asked.length, 1);
+  assert.equal(card(h).title.text(), 'Не удалось воспроизвести');
+  card(h).retry.trigger('hover:enter'); h.tick(2500);
+  assert.equal(asked.length, 2);
+  assert.doesNotMatch(card(h).detail.text(), /пиров/);
+});
+
+test('late canplay cannot restart polling after failure, actual playback clears the failure', t => {
+  const h = harness(t), asked = [];
+  h.L.Torserver.url = () => 'https://lampa.test/torrserver';
+  h.L.Torserver.cache = (value, ok) => asked.push(ok);
+  const video = realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
+  h.tick(2500); h.phase('failed');
+  video.fire('canplay'); video.fire('waiting'); h.tick(11000);
+  assert.equal(asked.length, 1);
+  assert.equal(card(h).title.text(), 'Не удалось воспроизвести');
+  video.readyState = 4; video.fire('canplay');
+  assert.ok(shown(card(h).retry));
+  video.play(); video.fire('playing');
+  assert.ok(!shown(card(h).root));
+});
+
+test('late sync is bound once and a profile round trip clears the active card', t => {
+  const h = harness(t), subscribe = h.sync.subscribe;
+  let subscriptions = 0;
+  delete h.window.HomelabSync;
+  realistic(h); h.run('plugins/playback-status.js');
+  h.sync.subscribe = fn => { subscriptions++; return subscribe(fn); };
+  h.window.HomelabSync = h.sync;
+  h.start({homelab_torrent_hash: hash}); h.destroy();
+  h.start({homelab_torrent_hash: hash}); h.tick(2500);
+  assert.ok(shown(card(h).root));
+  h.profile('b'); h.profile('a');
+  assert.ok(!shown(card(h).root));
+  assert.equal(subscriptions, 1);
 });

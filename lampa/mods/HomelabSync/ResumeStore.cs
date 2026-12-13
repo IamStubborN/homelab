@@ -57,6 +57,9 @@ public class ResumeItem
     public double duration { get; set; }
     public long observed { get; set; }
     public TrackPreferences tracks { get; set; }
+    public string revision { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string baseRevision { get; set; }
     // A dismissal: hides the card until a newer observation arrives.
     public bool deleted { get; set; }
 }
@@ -65,6 +68,7 @@ public class SaveResult
 {
     public bool ok;
     public bool stale;
+    public string revision;
     public long observed;
     // The scope cap is reached: retryable, unlike an invalid item.
     public bool full;
@@ -131,6 +135,8 @@ public static class ResumeStore
     {
         foreach (var property in typeof(ResumeItem).GetProperties()) property.SetValue(to, property.GetValue(from));
     }
+    static string Digest(ResumeItem item) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(item)));
+
     public static ResumeItem[] Read(string scope)
     {
         lock (gate) return Load(scope);
@@ -139,7 +145,13 @@ public static class ResumeStore
     {
         var file = FileName(scope);
         if (!File.Exists(file)) return Array.Empty<ResumeItem>();
-        try { return (JsonSerializer.Deserialize<ResumeItem[]>(File.ReadAllText(file)) ?? Array.Empty<ResumeItem>()).Where(i => i != null).ToArray(); }
+        try
+        {
+            var list = (JsonSerializer.Deserialize<ResumeItem[]>(File.ReadAllText(file)) ?? Array.Empty<ResumeItem>()).Where(i => i != null).ToArray();
+            // Derive a stable token without rewriting old files on read.
+            foreach (var item in list) item.revision ??= "L" + Digest(item);
+            return list;
+        }
         catch (JsonException)
         {
             // Keep the unreadable file for inspection and start a clean list,
@@ -148,8 +160,16 @@ public static class ResumeStore
             return Array.Empty<ResumeItem>();
         }
     }
-    public static SaveResult Save(string scope, ResumeItem item)
+    public static SaveResult Save(string scope, ResumeItem item, bool legacy = false)
     {
+        if (item == null || !legacy && !Match(item.baseRevision, @"^(0|L?[0-9A-F]{64})$")) return null;
+        var expected = item.baseRevision;
+        item.revision = null;
+        // Exact retries must survive clock correction and tombstone sanitization.
+        // Include the predecessor so rewinding to the same values still advances the version.
+        var revision = legacy ? null : Digest(item);
+        item.baseRevision = null;
+        long original = item.observed;
         if (!Valid(item)) return null;
         lock (gate)
         {
@@ -157,21 +177,37 @@ public static class ResumeStore
             if (!File.Exists(file) && Directory.Exists(Folder) && Directory.EnumerateFiles(Folder, "*.json").Count() >= MaxScopes) return new SaveResult { full = true };
             var list = Load(scope).ToList();
             var old = list.FirstOrDefault(i => i.card == item.card);
-            // A dismissal always wins over the record it dismisses.
-            if (item.deleted && old != null && old.observed >= item.observed) item.observed = old.observed + 1;
-            if (old != null && old.observed > item.observed) return new SaveResult { ok = true, stale = true, observed = old.observed };
+            SaveResult Current(bool stale) => new SaveResult { ok = true, stale = stale, observed = old?.observed ?? 0, revision = old?.revision ?? "0" };
+            if (legacy)
+            {
+                // Older clients cannot prove which record they dismissed. Permit
+                // only in-window progress against absent or older legacy data.
+                if (item.deleted || original != item.observed ||
+                    old != null && (!old.revision.StartsWith("L") || old.observed >= original)) return Current(true);
+                item.revision = "L" + Digest(item);
+            }
+            else
+            {
+                if (old?.revision == revision) return Current(false);
+                if ((old?.revision ?? "0") != expected) return Current(true);
+                item.revision = revision;
+                if (old != null && item.observed <= old.observed) item.observed = old.observed + 1;
+            }
             list.RemoveAll(i => i.card == item.card);
+            // Keep the accepted record even if 50 other cards carry newer
+            // timestamps. Acknowledging an evicted version would break its next save.
+            list = list.OrderByDescending(i => i.observed).Take(49).ToList();
             list.Add(item);
             Directory.CreateDirectory(Folder);
             var temporary = file + ".tmp";
             try
             {
                 using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-                { JsonSerializer.Serialize(stream, list.OrderByDescending(i => i.observed).Take(50).ToArray()); stream.Flush(true); }
+                { JsonSerializer.Serialize(stream, list.OrderByDescending(i => i.observed).ToArray()); stream.Flush(true); }
                 File.Move(temporary, file, true);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
-            return new SaveResult { ok = true, observed = item.observed };
+            return new SaveResult { ok = true, observed = item.observed, revision = item.revision };
         }
     }
 }

@@ -59,9 +59,9 @@ test('long press removes a card with a tombstone; a later viewing brings it back
   assert.equal(h.select().items[0].remove, true);
   h.choose(h.select().items[0]);
   const body = JSON.parse(h.calls.at(-1).options.body);
-  assert.deepEqual(body, {card: 'tv_42', deleted: true, observed: body.observed});
+  assert.deepEqual(body, {card: 'tv_42', deleted: true, observed: body.observed, baseRevision: '0'});
   assert.deepEqual(Array.from(h.window.homelabContinue.list(), item => item.card), ['tv_43']);
-  h.calls.at(-1).finish({success: true, observed: body.observed}); await flush();
+  h.calls.at(-1).finish({success: true, revision: 'r2', observed: body.observed}); await flush();
   assert.deepEqual(Array.from(h.window.homelabContinue.list(), item => item.card), ['tv_43']);
   h.syncRows([{watched_at: body.observed - 1, hash: '9', position: 40, duration: 120, extra: JSON.stringify({card: 'tv_42', season: 1, episode: 4})}]);
   assert.equal(h.window.homelabContinue.list().length, 1, 'older native progress stays dismissed');
@@ -78,7 +78,7 @@ test('external players are captured at launch and again when the native timeline
     torrent_hash: hash, url: '/stream/x.mkv?link=' + hash + '&index=2'};
   h.L.Player.listener.send('external', work);
   assert.equal(h.calls.length, 1); assert.equal(JSON.parse(h.calls[0].options.body).position, 30);
-  h.calls[0].finish({success: true}); await flush();
+  h.calls[0].finish({success: true, observed: 1000, revision: 'r2'}); await flush();
   h.tick(60000); timeline.send({hash: '123', road: {time: 80, duration: 120, percent: 66}});
   await flush();
   const last = JSON.parse(h.calls.at(-1).options.body);
@@ -163,7 +163,7 @@ test('a server-clamped stamp is adopted', async t => {
   const h = harness(t); h.run('mods/HomelabSync/continue.js');
   h.start({card: {id: 42, name: 'Series'}, season: 1, episode: 2, timeline: {hash: '123'}, homelab_torrent_hash: hash, homelab_file_index: 1});
   h.video().currentTime = 50; h.videoEvent('timeupdate');
-  h.calls[0].finish({success: true, observed: 777}); await flush();
+  h.calls[0].finish({success: true, revision: 'r2', observed: 777}); await flush();
   assert.equal(h.window.homelabContinue.list()[0].observed, 777);
 });
 

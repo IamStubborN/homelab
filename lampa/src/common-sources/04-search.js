@@ -44,7 +44,7 @@
     function known(row) {
       if (!facts || row.native || row.kind !== 'online' || row.measured) return;
       var fact = Q.fact(facts, row.provider, factSeason(), row.factVoice || '', row.claimed || 0);
-      if (fact) { row.qualities = [fact.height]; row.measured = true; row.verified = fact.source; row.doubtful = false; }
+      if (fact) measuredQualities(row, [fact.height], fact.source);
       else row.doubtful = !!row.claimed && Q.doubtful(facts, row.provider);
     }
     if (Q) Q.load(movie).then(function (data) { if (!live() || !data) return; facts = data; self.rows.forEach(known); notify(); }).catch(function () {});

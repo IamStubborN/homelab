@@ -25,7 +25,7 @@
   var FRESH = 10000, RETRY = 3000, FULL = 6 * 3600000;
   function context() {
     var account = L.Storage.get('account', {}), permit = L.Account.Permit || {};
-    var profile = permit.account && permit.account.profile;
+    var cub = permit.account || {}, profile = cub.profile;
     var scope = L.Storage.get('lampac_profile_id', '');
     if (scope === '' || scope === 0) scope = permit.sync && profile && profile.id && !profile.main ? profile.id : '';
     var query = [];
@@ -38,13 +38,21 @@
       query.push('uid=' + encodeURIComponent(uid));
     }
     if (scope !== '' && scope !== 0) query.push('profile_id=' + encodeURIComponent(scope));
-    return { key: L.Timeline.filename() + ':' + scope + ':' + query[0], file: L.Timeline.filename(),
+    // CUB history follows the account and profile even with Timeline sync off.
+    // Keep that identity in the local cache key only, independent of Lampac routing.
+    var file = L.Timeline.filename(), owner = permit.access && profile ? ':cub:' + JSON.stringify([cub.id, profile.id]) : '';
+    return { key: file + ':' + scope + ':' + query[0] + owner, file: file,
       url: config.url + '/timecode/dump?' + query.join('&'), query: query.join('&') };
   }
   function publish() { listeners.slice().forEach(function (fn) { fn(); }); }
   function current() {
     var ctx = context();
-    if (!ctx || ctx.key !== area) { rows = []; area = ctx ? ctx.key : ''; cursor = null; cursorKey = area; last = null; fullAt = -Infinity; }
+    if (!ctx || ctx.key !== area) {
+      rows = []; area = ctx ? ctx.key : ''; cursor = null; cursorKey = area; last = null; fullAt = -Infinity;
+      // Invalidate reads on departure, even if the user switches back before the next poll.
+      if (playing) stopProgress();
+      if (request) cancelRead();
+    }
     return ctx;
   }
   function extra(row) {
@@ -103,6 +111,12 @@
         Number.isFinite(row.duration) && Number.isFinite(row.percent);
     });
   }
+  function cancelRead() {
+    var previous = request;
+    request = null;
+    previous.net.clear();
+    finish(previous, new Error('profile'));
+  }
   function pull(done) {
     done = done || function () {};
     if (!enabled) return done(new Error('incompatible'));
@@ -110,7 +124,7 @@
     if (!ctx) return done(new Error('identity'));
     if (request && request.ctx.url === ctx.url && request.ctx.key === ctx.key) { request.callbacks.push(done); return; }
     if (!request && last && last.key === ctx.key && Date.now() - last.at < (last.error ? RETRY : FRESH)) return done(last.error ? new Error(last.error) : undefined);
-    if (request) { var previous = request; request = null; previous.net.clear(); finish(previous, new Error('profile')); }
+    if (request) cancelRead();
     var pending = { ctx: ctx, net: new L.Reguest(), callbacks: [done], pages: 0 };
     request = pending; lastPull = Date.now(); pending.net.timeout(10000);
     fetchPage(pending);
@@ -121,6 +135,7 @@
     pending.net.silent(url, function (dump) {
       if (request !== pending) return;
       var now = current();
+      if (request !== pending) return;
       if (!now || now.key !== ctx.key || now.url !== ctx.url) return finish(pending, new Error('profile'));
       if (!dump || !Array.isArray(dump.rows)) {
         if (dump && dump.success === false) return finish(pending, new Error('access'));
@@ -180,7 +195,11 @@
   // TV put to standby would leave other devices up to 2 minutes behind (or on the previous
   // episode): save at those moments and every 30 s while the position moves.
   var playing = null, savedTime = null, saveTimer = null, pauseTimer = null, SAVE = 30000;
+  function stopProgress() {
+    playing = null; clearTimeout(pauseTimer); clearTimeout(saveTimer);
+  }
   function saveProgress() {
+    if (playing) current(); // The native handler writes into whichever profile is active now.
     var road = playing && playing.timeline;
     if (!road || typeof road.handler !== 'function' || road.stop_recording || road.waiting_for_user || !(road.duration > 0) || !isFinite(road.duration) || !(road.time > 0)) return;
     if (savedTime !== null && Math.abs(road.time - savedTime) < 5) return;
@@ -193,11 +212,17 @@
   }
   // Until playback restores the stored position the timeline still holds that stored copy: count
   // it as saved, so nothing is written (with a fresh stamp) before the position really moves.
-  L.Player.listener.follow('start', function (work) { playing = work || null; savedTime = playing && playing.timeline ? playing.timeline.time : null; saveLoop(); });
-  L.Player.listener.follow('destroy', function () { playing = null; clearTimeout(pauseTimer); saveLoop(); });
+  L.Player.listener.follow('start', function (work) {
+    current();
+    playing = work || null;
+    savedTime = playing && playing.timeline ? playing.timeline.time : null;
+    saveLoop();
+  });
+  L.Player.listener.follow('destroy', stopProgress);
   if (L.PlayerVideo && L.PlayerVideo.listener && typeof L.PlayerVideo.listener.follow === 'function') {
     // Seeks and the native resume also pause for a moment: save only a pause that lasts, once.
     L.PlayerVideo.listener.follow('pause', function () {
+      if (!playing) return;
       var work = playing; clearTimeout(pauseTimer);
       pauseTimer = setTimeout(function () {
         var video = typeof L.PlayerVideo.video === 'function' ? L.PlayerVideo.video() : null;

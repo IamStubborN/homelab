@@ -787,3 +787,107 @@ test('reopening the episode shortcut after paging away restores the current epis
   assert.equal(h.focused().text(), '1');
   assert.ok(h.focused().classes.has('is-current'));
 });
+
+test('torrent autofocus, dwell and opening details never request tracks until the warned action is selected', async t => {
+  const h = setup(t), jobs = () => h.requests.filter(r => r.url.pathname === '/homelab-media/voices');
+  h.parser[0].done({Results: [{Title: 'Series S01 1080p', MagnetUri: 'magnet:?xt=urn:btih:' + 'a'.repeat(40), Seeders: 10}]});
+  await h.finish('/lite/events', []);
+  const row = h.rows()[0];
+  assert.equal(h.focused(), row);
+  h.tick(5000); h.fire(row, 'hover:focus'); h.tick(5000);
+  assert.equal(jobs().length, 0);
+  h.L.Controller.controllers.content.right();
+  const menu = h.select(), action = menu.items.find(item => item.title === 'Определить озвучки');
+  assert.match(action.subtitle, /подключится к раздаче/i);
+  assert.equal(jobs().length, 0);
+  menu.onSelect(action);
+  assert.equal(jobs().length, 1);
+  assert.match(row.find('.homelab-common-details').text(), /озвучки…/);
+  await h.finish('/homelab-media/voices', {voices: ['Studio A'], languages: ['rus']});
+  assert.equal(voice(h.rows()[0]), 'Studio A');
+  h.fire(h.rows()[0], 'hover:long');
+  assert.ok(!h.select().items.some(item => item.title === 'Определить озвучки'));
+});
+
+test('confirming 4K in the household log keeps a listed 1080p stream in the 1080p filter', async t => {
+  const facts = {load: async () => ({}), fact: () => ({height: 2160, source: 'probe'})};
+  const h = setup(t, {quality: 1080, facts});
+  h.parser[0].done({Results: []});
+  h.pages.set('a', episodePage('Studio A', {quality: {'2160p': '/top', '1080p': '/lower'}}));
+  await h.finish('/lite/events', [{balanser: 'one', name: 'One', show: true, url: '/lite/one'}]);
+  await h.finish('/lite/one', 'a');
+  assert.equal(h.rows().length, 1);
+  assert.equal(voice(h.rows()[0]), 'Studio A');
+});
+
+test('prefetch, leaving and an obsolete torrent menu cannot initiate a voice lookup', async t => {
+  const h = setup(t, {deferred: true}), full = {component: 'full', activity: {render: () => h.window.$('<div></div>')}};
+  h.L.Activity.push(full);
+  h.emit('full', {type: 'complite', data: {movie: h.movie}, object: full});
+  h.tick(1500);
+  h.parser[0].done({Results: [{Title: 'Series S01', MagnetUri: 'magnet:?xt=urn:btih:' + 'a'.repeat(40), Seeders: 10}]});
+  await h.finish('/lite/events', []);
+  h.tick(5000); h.openScreen();
+  h.fire(h.rows()[0], 'hover:long');
+  const menu = h.select(), action = menu.items.find(item => item.title === 'Определить озвучки');
+  assert.ok(action);
+  h.component.pause(); h.leave(); menu.onSelect(action); h.tick(30000);
+  assert.ok(!h.requests.some(r => r.url.pathname === '/homelab-media/voices'));
+});
+
+test('each unnamed release of the same quality has its own warned action within the torrent section', async t => {
+  const h = setup(t);
+  const links = ['a', 'b'].map(id => 'magnet:?xt=urn:btih:' + id.repeat(40));
+  h.parser[0].done({Results: links.map((MagnetUri, i) => ({Title: 'Series S01 1080p', MagnetUri, Seeders: 10 - i}))});
+  h.pages.set('a', episodePage('Studio A'));
+  await h.finish('/lite/events', [{balanser: 'one', name: 'One', show: true, url: '/lite/one'}]);
+  await h.finish('/lite/one', 'a');
+  const section = h.component.render()[0].querySelectorAll('.homelab-common-section')[0];
+  if (h.rows().length === 1) h.fire(section, 'hover:enter');
+  const unnamed = h.rows().filter(row => voice(row) === 'Озвучка не указана');
+  assert.equal(unnamed.length, 2);
+  h.fire(unnamed[1], 'hover:long');
+  const menu = h.select(), action = menu.items.find(item => item.title === 'Определить озвучки');
+  assert.match(action.subtitle, /подключится к раздаче/i);
+  menu.onSelect(action);
+  const jobs = h.requests.filter(r => r.url.pathname === '/homelab-media/voices');
+  assert.deepEqual(jobs.map(job => job.url.searchParams.get('link')), [links[1]]);
+  h.component.destroy();
+});
+
+for (const scenario of ['new group', 'existing group', 'moved focus']) {
+  test('a completed voice check keeps OK on the focused release: ' + scenario, async t => {
+    const h = setup(t), played = [];
+    h.L.Torrent = {back() {}, start(release) { played.push(release.MagnetUri); }};
+    const links = ['a', 'b', 'c'].map(id => 'magnet:?xt=urn:btih:' + id.repeat(40));
+    const releases = links.slice(0, 2).map((MagnetUri, i) => ({Title: 'Series S01 1080p', MagnetUri, Seeders: 10 - i}));
+    if (scenario === 'existing group') releases.push({Title: 'Series S01 1080p', MagnetUri: links[2], Seeders: 20, info: {voices: ['Studio A']}});
+    h.parser[0].done({Results: releases});
+    await h.finish('/lite/events', []);
+    const unnamed = h.rows().filter(row => voice(row) === 'Озвучка не указана');
+    h.L.Controller.collectionFocus(unnamed[0], h.component.render());
+    h.L.Controller.controllers.content.right();
+    const menu = h.select();
+    menu.onSelect(menu.items.find(item => item.title === 'Определить озвучки'));
+    if (scenario === 'moved focus') h.L.Controller.controllers.content.down();
+    await h.finish('/homelab-media/voices', {voices: ['Studio A'], languages: []});
+    h.fire(h.focused(), 'hover:enter');
+    assert.deepEqual(played, [links[scenario === 'moved focus' ? 1 : 0]]);
+  });
+}
+
+test('native torrent render pins the selected cursor on the file and playlist copy without serializing it', t => {
+  const h = setup(t), cursor = {generation: 1, card: 'tv_42', cursor: {revision: 'r1'}};
+  h.window.homelabContinue = {list: () => [], cursor: () => cursor};
+  let serverMovie;
+  h.L.Torrent = {back() {}, start(release, movie) { serverMovie = movie; }};
+  h.parser[0].done({Results: [{Title: 'Series S01 720p', Link: 'magnet:fixture', Tracker: 'T'}]}); h.tick(150);
+  h.fire(h.rows()[0], 'hover:enter');
+  const movie = h.L.Activity.active().movie;
+  const element = {card: JSON.parse(JSON.stringify(movie)), episode: 2};
+  element.playlist = [{...element}];
+  h.emit('torrent_file', {type: 'render', element, params: {movie}});
+  assert.equal(element.homelab_cursor, cursor);
+  assert.equal(element.playlist[0].homelab_cursor, cursor);
+  assert.ok(!JSON.stringify([serverMovie, movie, element]).includes('homelab_cursor'));
+});

@@ -108,7 +108,7 @@ test('failed final progress writes retry the original observation and closing a 
   const first = JSON.parse(h.calls[0].options.body); h.calls[0].finish({}, 503); await flush();
   h.tick(5000); assert.equal(h.calls.length, 2);
   assert.equal(JSON.parse(h.calls[1].options.body).observed, first.observed, 'retry must not pretend old progress is newly observed');
-  h.calls[1].finish({success: true}); await flush();
+  h.calls[1].finish({success: true, observed: 1000, revision: 'r1'}); await flush();
   h.tick(120000); h.videoEvent('pause'); h.tick(500); h.destroy();
   assert.equal(h.calls.length, 2, 'unchanged paused/closed playback cannot overwrite a newer device');
 });

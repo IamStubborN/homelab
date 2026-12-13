@@ -33,6 +33,18 @@
       var controller = Lampa.Controller.enabled && Lampa.Controller.enabled();
       if (controller && /^player(_panel|_rewind)?$/.test(controller.name)) toggleSigns();
     });
+    // A reserve URL replaces the video before Lampa forwards the fatal error.
+    // Cancel preparation for the old element without failing its replacement.
+    Lampa.PlayerVideo.listener.follow('destroy', function () {
+      if (!active || active.online) return;
+      watchAudioVideo(active, null);
+      if (active.preparing || active.cancelRestore) stopAudioSwitch(active);
+    });
+    Lampa.PlayerVideo.listener.follow('error', function (event) {
+      if (!active || active.online || active.work !== Lampa.Player.playdata() || !event || event.fatal === false) return;
+      var video = Lampa.PlayerVideo.video();
+      if (event.fatal === true || video && video.error) stopAudioSwitch(active);
+    });
     Lampa.PlayerVideo.listener.follow('timeupdate', warmNext);
     Lampa.PlayerVideo.listener.follow('pause', function () {
       var work = Lampa.Player.playdata();
@@ -107,7 +119,6 @@
         var url = masterUrl(work), old = Lampa.PlayerVideo.video();
         var saved = active && active.pendingPlayback || ((old.readyState < 1 || old.error) && work.homelab_retry_playback) || {time: Number(old.currentTime) || 0, paused: old.paused,
           volume: old.volume, muted: old.muted, rate: old.playbackRate};
-        work.homelab_retry_playback = saved; retryWork = work;
         if (work.homelab_torrent_hash) url.searchParams.set('uid', newSessionId());
         work.url = url.href;
         if (!active) installCurrent();

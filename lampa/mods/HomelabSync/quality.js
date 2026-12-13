@@ -94,27 +94,27 @@
   // offered (a lower quality the user picked says nothing about the source). With an adaptive stream
   // only time on its top variant counts: on a slow network the player may never climb that far.
   var PLAYED = 90000, STEP = 5000, watch = null;
-  function selected(work) {
+  function selectedTop(work) {
+    if (work.homelab_selected && work.homelab_selected < Math.max(work.homelab_offered || 0, work.homelab_claimed || 0)) return false;
     var map = work.quality && typeof work.quality === 'object' ? work.quality : null, labels = map ? Object.keys(map) : [];
-    if (!labels.length) return {top: true};
+    if (!labels.length) return true;
     var top = labels.reduce(function (best, label) { return qualityHeight(label) > qualityHeight(best) ? label : best; }, labels[0]);
     var url = typeof work.url === 'string' ? work.url : '';
     var current = labels.filter(function (label) { return map[label] === url; })[0];
     // A url that matches no entry (a proxy, a switch inside the player) may be any quality.
-    return {top: labels.length === 1 || !!current && qualityHeight(current) >= qualityHeight(top)};
+    return labels.length === 1 || !!current && qualityHeight(current) >= qualityHeight(top);
   }
   function tick(state) {
     if (watch !== state) return;
     state.timer = setTimeout(function () { tick(state); }, STEP);
     if (!L.Player.opened() || L.Player.playdata() !== state.work) return stop(state);
     var video = L.PlayerVideo && typeof L.PlayerVideo.video === 'function' ? L.PlayerVideo.video() : null;
-    if (!video || video.paused || !(video.videoHeight > 0)) return;
+    if (!video || video.paused || !(video.videoHeight > 0) || !selectedTop(state.work)) return;
     var levels = null;
-    try { levels = typeof state.work.homelab_levels === 'function' ? state.work.homelab_levels() : null; } catch (error) {}
-    if (levels && levels.top > 0 && levels.current > 0 && levels.current < levels.top) return;
+    try { levels = typeof state.work.homelab_levels === 'function' ? state.work.homelab_levels() : null; } catch (error) { return; }
+    if (levels && levels.top > 0 && !(levels.current >= levels.top)) return;
     state.played += STEP; state.best = Math.max(state.best, pictureHeight(video.videoWidth, video.videoHeight));
     if (state.played >= PLAYED && state.best > state.sent) {
-      if (!selected(state.work).top) return;
       state.sent = state.best;
       // The key and the verdict use the height the provider page named, as the picker sees it.
       report(state.work.card, state.online.provider, state.season, state.voice, state.work.homelab_claimed || 0, state.best, 'play');

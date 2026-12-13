@@ -179,6 +179,9 @@
   // Voices read from a release's audio tracks by the lampa-media sidecar, by info hash, for this app run.
   var releaseVoiceCache = {};
   function magnetKey(link) { var match = /[?&]xt=urn:btih:([0-9a-z]{32,40})/i.exec(String(link || '')); return match ? match[1].toLowerCase() : ''; }
+  function canReadVoices(row) {
+    return seeded(row) && magnetKey(row.release.MagnetUri) && !row.described.voices.length && row.voiceProbe !== 'pending' && row.voiceProbe !== 'done';
+  }
   function applyReleaseVoices(row, value) {
     var release = row.release;
     release.info = Object.assign({}, release.info || {});

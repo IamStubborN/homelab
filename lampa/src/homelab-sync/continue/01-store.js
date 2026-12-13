@@ -21,6 +21,9 @@
     L.Utils.secondsToTime, L.Player.opened, window.$,
     sync.scope, sync.pull, sync.rows, sync.extra, sync.subscribe].every(function (fn) { return typeof fn === 'function'; })) return;
   var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
+  // Only confirmed versions enter the persistent cache. The in-memory queue
+  // owns optimistic updates and keeps its original URL across profile changes.
+  var confirmed = Object.create(null), generation = 0;
   var CACHE = 'homelab_continue_cache', EPISODES = 'homelab_continue_episodes', DAY = 86400000, NEWER = 120000;
   // Titles, posters and season sizes from the last session, so the row
   // starts in its final look instead of repainting each tile as TMDB answers.
@@ -39,10 +42,15 @@
   function context() {
     var key = sync.scope();
     if (scope !== key) {
-      scope = key; items = cached(key); remembered = cachedMetadata(key); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; pending = {}; writeError = false; readError = false; loadedOnce = false; external = null;
-      clearTimeout(writeTimer);
+      if (playing) {
+        clearTimeout(playing.pause); detachRestore();
+        queue(playing); playing = null;
+      }
+      scope = key; generation++;
+      if (!confirmed[key]) confirmed[key] = cached(key);
+      showProgress();
+      remembered = cachedMetadata(key); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;
-      if (sending) sending.abort.abort(); sending = null;
       cancelResume();
       publish();
     }
@@ -75,7 +83,7 @@
     return result;
   }
   function persist() {
-    var shown = items.slice(0, 50), kept = {};
+    var shown = (confirmed[scope] || []).slice(0, 50), kept = {};
     // Cards that only exist in Lampa's own history need their titles kept too.
     var cards = merged().filter(function (item) { return !item.deleted; }).sort(function (a, b) { return b.observed - a.observed; }).slice(0, 50);
     cards.forEach(function (item) { var value = Object.assign({}, remembered[item.card] || {}, metadata[item.card] || {}); if (Object.keys(value).length) kept[item.card] = value; });
@@ -93,25 +101,29 @@
     if (!url) return done();
     if (reading) { reading.callbacks.push(done); return; }
     if (Date.now() - readAt < 15000) return done();
-    var job = reading = {abort: new AbortController(), callbacks: [done]}, timer = setTimeout(function () { job.abort.abort(); }, 10000);
+    var job = reading = {changed: {}, abort: new AbortController(), callbacks: [done]}, timer = setTimeout(function () { job.abort.abort(); }, 10000);
     readAt = Date.now();
     fetch(url, {signal: job.abort.signal, cache: 'no-store'}).then(function (r) { if (!r.ok) throw new Error('resume'); return r.json(); }).then(function (data) {
       if (context() !== key || reading !== job) return;
       if (data.version !== 1 || !Array.isArray(data.items)) throw new Error('contract');
-      items = data.items.map(normal).filter(accepted).map(function (item) {
+      var result = data.items.map(normal).filter(accepted).map(function (item) {
         // Lampac omits default-valued season=0 from captured Specials records.
         return item.card.indexOf('tv_') === 0 && item.season === undefined && !item.deleted && (item.kind === 'online' || item.kind === 'torrent') ? Object.assign({}, item, {season: 0}) : item;
       });
-      var writes = Object.keys(pending).map(function (card) { return pending[card]; });
-      if (sending && sending.queued.scope === key) writes.push(sending.queued);
-      writes.forEach(function (write) {
-        var queued = write.item, newer = items.find(function (item) { return item.card === queued.card && item.observed >= queued.observed; });
-        if (!newer) { items = items.filter(function (item) { return item.card !== queued.card; }); items.unshift(queued); }
+      // A GET may have reached the server either before or after a concurrent
+      // save. Compare only server-confirmed stamps, monotone per versioned card.
+      result.forEach(function (item) {
+        if (item.revision && item.observed > job.changed[item.card]) delete job.changed[item.card];
       });
+      confirmed[key] = confirmed[key].filter(function (item) { return job.changed[item.card]; })
+        .concat(result.filter(function (item) { return !job.changed[item.card]; })).slice(0, 50);
+      showProgress();
       readError = false; loadedOnce = true;
       persist(); publish();
-    }).catch(function () { if (context() === key) { readError = true; loadedOnce = true; publish(); } }).then(function () {
-      clearTimeout(timer); if (reading === job) reading = null; enrich(); job.callbacks.splice(0).forEach(function (callback) { callback(); });
+    }).catch(function () { if (context() === key && reading === job) { readError = true; loadedOnce = true; publish(); } }).then(function () {
+      clearTimeout(timer);
+      if (reading !== job) return;
+      reading = null; enrich(); job.callbacks.splice(0).forEach(function (callback) { callback(); });
     });
   }
   function later(next, old) {

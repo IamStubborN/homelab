@@ -26,6 +26,13 @@ test('a lower quality picked by the user, a pause or a closed player say nothing
   assert.equal(posts(lower).length, 0);
 });
 
+test('time spent on a lower choice does not count towards measuring the top stream', t => {
+  const h = harness(t); play(h, {url: '/stream/720'});
+  advance(h, 95000); h.work().url = '/stream/4k';
+  advance(h, 85000); assert.equal(posts(h).length, 0);
+  advance(h, 5000); assert.equal(posts(h).length, 1);
+});
+
 test('paused time does not count as played', t => {
   const h = harness(t); play(h); h.video().paused = true; advance(h, 200000);
   assert.equal(posts(h).length, 0);
@@ -79,6 +86,7 @@ test('an adaptive stream counts only time on its top variant', t => {
   const h = harness(t); let current = 480;
   play(h, {homelab_levels: () => ({top: 1080, current})});
   advance(h, 200000); assert.equal(posts(h).length, 0, 'a slow network says nothing about the source');
+  current = 0; advance(h, 95000); assert.equal(posts(h).length, 0, 'unresolved variant');
   current = 1080; advance(h, 95000); assert.equal(posts(h).length, 1);
 });
 

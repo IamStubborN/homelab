@@ -22,6 +22,9 @@
     L.Utils.secondsToTime, L.Player.opened, window.$,
     sync.scope, sync.pull, sync.rows, sync.extra, sync.subscribe].every(function (fn) { return typeof fn === 'function'; })) return;
   var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
+  // Only confirmed versions enter the persistent cache. The in-memory queue
+  // owns optimistic updates and keeps its original URL across profile changes.
+  var confirmed = Object.create(null), generation = 0;
   var CACHE = 'homelab_continue_cache', EPISODES = 'homelab_continue_episodes', DAY = 86400000, NEWER = 120000;
   // Titles, posters and season sizes from the last session, so the row
   // starts in its final look instead of repainting each tile as TMDB answers.
@@ -40,10 +43,15 @@
   function context() {
     var key = sync.scope();
     if (scope !== key) {
-      scope = key; items = cached(key); remembered = cachedMetadata(key); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; pending = {}; writeError = false; readError = false; loadedOnce = false; external = null;
-      clearTimeout(writeTimer);
+      if (playing) {
+        clearTimeout(playing.pause); detachRestore();
+        queue(playing); playing = null;
+      }
+      scope = key; generation++;
+      if (!confirmed[key]) confirmed[key] = cached(key);
+      showProgress();
+      remembered = cachedMetadata(key); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;
-      if (sending) sending.abort.abort(); sending = null;
       cancelResume();
       publish();
     }
@@ -76,7 +84,7 @@
     return result;
   }
   function persist() {
-    var shown = items.slice(0, 50), kept = {};
+    var shown = (confirmed[scope] || []).slice(0, 50), kept = {};
     // Cards that only exist in Lampa's own history need their titles kept too.
     var cards = merged().filter(function (item) { return !item.deleted; }).sort(function (a, b) { return b.observed - a.observed; }).slice(0, 50);
     cards.forEach(function (item) { var value = Object.assign({}, remembered[item.card] || {}, metadata[item.card] || {}); if (Object.keys(value).length) kept[item.card] = value; });
@@ -94,25 +102,29 @@
     if (!url) return done();
     if (reading) { reading.callbacks.push(done); return; }
     if (Date.now() - readAt < 15000) return done();
-    var job = reading = {abort: new AbortController(), callbacks: [done]}, timer = setTimeout(function () { job.abort.abort(); }, 10000);
+    var job = reading = {changed: {}, abort: new AbortController(), callbacks: [done]}, timer = setTimeout(function () { job.abort.abort(); }, 10000);
     readAt = Date.now();
     fetch(url, {signal: job.abort.signal, cache: 'no-store'}).then(function (r) { if (!r.ok) throw new Error('resume'); return r.json(); }).then(function (data) {
       if (context() !== key || reading !== job) return;
       if (data.version !== 1 || !Array.isArray(data.items)) throw new Error('contract');
-      items = data.items.map(normal).filter(accepted).map(function (item) {
+      var result = data.items.map(normal).filter(accepted).map(function (item) {
         // Lampac omits default-valued season=0 from captured Specials records.
         return item.card.indexOf('tv_') === 0 && item.season === undefined && !item.deleted && (item.kind === 'online' || item.kind === 'torrent') ? Object.assign({}, item, {season: 0}) : item;
       });
-      var writes = Object.keys(pending).map(function (card) { return pending[card]; });
-      if (sending && sending.queued.scope === key) writes.push(sending.queued);
-      writes.forEach(function (write) {
-        var queued = write.item, newer = items.find(function (item) { return item.card === queued.card && item.observed >= queued.observed; });
-        if (!newer) { items = items.filter(function (item) { return item.card !== queued.card; }); items.unshift(queued); }
+      // A GET may have reached the server either before or after a concurrent
+      // save. Compare only server-confirmed stamps, monotone per versioned card.
+      result.forEach(function (item) {
+        if (item.revision && item.observed > job.changed[item.card]) delete job.changed[item.card];
       });
+      confirmed[key] = confirmed[key].filter(function (item) { return job.changed[item.card]; })
+        .concat(result.filter(function (item) { return !job.changed[item.card]; })).slice(0, 50);
+      showProgress();
       readError = false; loadedOnce = true;
       persist(); publish();
-    }).catch(function () { if (context() === key) { readError = true; loadedOnce = true; publish(); } }).then(function () {
-      clearTimeout(timer); if (reading === job) reading = null; enrich(); job.callbacks.splice(0).forEach(function (callback) { callback(); });
+    }).catch(function () { if (context() === key && reading === job) { readError = true; loadedOnce = true; publish(); } }).then(function () {
+      clearTimeout(timer);
+      if (reading !== job) return;
+      reading = null; enrich(); job.callbacks.splice(0).forEach(function (callback) { callback(); });
     });
   }
   function later(next, old) {
@@ -326,7 +338,7 @@
   // instead of the captured source.
   function resume(item, options) {
     cancelResume();
-    var key = context();
+    var key = context(), selected = sourceCursor(item.card, item.revision);
     if (L.Player.opened()) return L.Noty.show('Сначала закройте текущий просмотр');
     var owner = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null;
     function owned(intent) { return resumeIntent === intent && context() === key && !L.Player.opened() && (!L.Activity || typeof L.Activity.active !== 'function' || L.Activity.active() === owner); }
@@ -344,7 +356,7 @@
         if (notice) L.Noty.show(notice);
         var movie = value || card(item), picker = window.HomelabSources;
         delete movie.params;
-        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie)) return;
+        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie, selected)) return;
         L.Router.call('full', movie);
       }
       intent.timer = setTimeout(function () { open(null); }, 5000);
@@ -358,11 +370,12 @@
     if (options && options.choose) return chooseSource('');
     if (item.kind === 'online' && item.online) {
       var onlineIntent = intentNew(), settled = false;
+      onlineIntent.card = item.card; onlineIntent.cursor = selected;
       var unavailable = function (value) {
         if (!owned(onlineIntent)) return;
         cancelResume();
         var movie = value || card(item), picker = window.HomelabSources;
-        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie)) return;
+        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie, selected)) return;
         L.Router.call('full', movie);
       };
       var launchOnline = function (value) {
@@ -371,7 +384,7 @@
         var adapter = window.HomelabOnlineResume, launched = false;
         // Once the native component is shown the user stays there: a failure
         // only explains what to choose instead of navigating away.
-        try { launched = adapter && adapter.resume(item, value || card(item), function (reason) { if (resumeIntent === onlineIntent) cancelResume(); onlineFailed(reason); }); } catch (_) {}
+        try { launched = adapter && adapter.resume(item, value || card(item), function (reason) { if (resumeIntent === onlineIntent) cancelResume(); onlineFailed(reason); }, {cursor: selected}); } catch (_) {}
         if (L.Activity && typeof L.Activity.active === 'function') owner = L.Activity.active();
         if (!launched) unavailable(value);
       };
@@ -415,7 +428,10 @@
       }
       // The saved file (or the next episode) is what the user means: play it,
       // with the release's other files as the player playlist.
-      function offer(playlist, chosen) { L.Player.play(chosen); L.Player.playlist(playlist); }
+      function offer(playlist, chosen) {
+        playlist.forEach(function (work) { rememberStart(work, selected); });
+        L.Player.play(chosen); L.Player.playlist(playlist);
+      }
       var stored = data.data;
       try { if (typeof stored === 'string') stored = JSON.parse(stored); } catch (_) { stored = null; }
       var value = fullCard(item, stored && stored.movie);
@@ -426,70 +442,160 @@
     }, fail);
   }
   // ── Saving progress to the server while playing ──
+  function writeKey(key, card) { return JSON.stringify([key, card]); }
+  function showProgress() {
+    items = (confirmed[scope] || []).slice();
+    Object.keys(pending).forEach(function (id) {
+      var write = pending[id];
+      if (write.scope !== scope) return;
+      var record = write.next || write.item;
+      items = items.filter(function (item) { return item.card !== record.card; });
+      items.unshift(record);
+    });
+  }
+  // Pin the predecessor at playback start. A background read must never
+  // authorize this player to overwrite another device's newer record.
+  function cursorFor(card) {
+    var write = pending[writeKey(scope, card)];
+    if (write) return write.cursor;
+    var current = items.find(function (item) { return item.card === card; });
+    var revision = current && current.revision || '0';
+    // ready flushes the tail of the previous episode after start. Both
+    // sessions must follow that same acknowledgement chain.
+    if (playing && playing.card === card && !playing.cursor.stale && playing.cursor.revision === revision) return playing.cursor;
+    return {revision: revision};
+  }
+  // The player can take time to open. Capture its owner at create/start
+  // (or earlier, on resume) and never adopt a delayed ready in another scope.
+  var starts = new WeakMap(), previousEpisode = null;
+  // The source picker may outlive the card or the original player.
+  // Keep the selected predecessor, including any pending local saves.
+  function sourceCursor(card, revision, work) {
+    context();
+    var start = work && starts.get(work);
+    if (start) return {generation: start.generation, card: start.card, cursor: start.cursor};
+    var current = cursorFor(card);
+    if (revision && revision !== current.revision) current = {revision: revision};
+    return {generation: generation, card: card, cursor: current};
+  }
+  function rememberStart(data, selected) {
+    if (!data || typeof data !== 'object') return null;
+    var key = context(), start = starts.get(data);
+    // Native playlist switches can destroy the previous player before start.
+    var previous = data.continue_play && (playing || previousEpisode);
+    if (previous && previous.generation !== generation) return null;
+    if (start && !selected) {
+      if (start.generation === generation && previous && previous.card === start.card) start.cursor = previous.cursor;
+      return start;
+    }
+    var movie = data.card;
+    var card = movie && (movie.name || movie.original_name ? 'tv_' : 'movie_') + movie.id;
+    if (!selected) selected = data.homelab_cursor;
+    if (!selected && resumeIntent && resumeIntent.launched && resumeIntent.card === card) selected = resumeIntent.cursor;
+    // After a profile change, an unowned automatic step cannot establish
+    // a new save session. A deliberate start may do so.
+    if (data.continue_play && generation > 1 && !selected && !previous) return null;
+    if (selected && (selected.generation !== generation || selected.card !== card)) return null;
+    var cursor = previous && previous.card === card ? previous.cursor : selected && selected.cursor;
+    var cold = !cursor && !loadedOnce && data.homelab_resume_at == null && !data.continue_play &&
+      !(data.timeline && data.timeline.time > 1) && !items.some(function (item) { return item.card === card; });
+    start = {scope: key, generation: generation, card: card, cold: cold, url: sync.url('/homelab-sync/resume/v2'), cursor: cursor || cursorFor(card)};
+    starts.set(data, start);
+    if (cold && card) Promise.resolve().then(function () {
+      if (start.generation === generation && start.cold && !loadedOnce && !reading && (!playing || playing.data === data)) load();
+    });
+    return start;
+  }
+  function playback(data) {
+    var start = rememberStart(data);
+    if (!start || start.generation !== generation) return null;
+    return Object.assign({data: data, saved: -Infinity}, start);
+  }
+  function enqueue(key, url, record, cursor) {
+    if (!url || cursor.stale) return false;
+    var id = writeKey(key, record.card), write = pending[id];
+    if (write) {
+      if (write.cursor !== cursor) return false;
+      // Retain the exact request until acknowledged, even on a timeout.
+      if (write.body) write.next = record;
+      else write.item = record;
+    } else {
+      pending[id] = {scope: key, url: url, item: record, cursor: cursor, attempt: 0, readyAt: 0};
+    }
+    showProgress();
+    return true;
+  }
+  function completeWrite(id, write, result) {
+    var key = write.scope, card = write.item.card;
+    delete pending[id];
+    // A GET may have already observed this commit and a subsequent edit.
+    // These are both server stamps, monotone for this card since v2.
+    var current = confirmed[key].find(function (item) { return item.card === card; });
+    if (result && !result.stale && current && current.revision && current.revision !== write.cursor.revision &&
+        current.revision !== result.revision && current.observed > result.observed) result = {stale: true};
+    if (result && !result.stale) {
+      var saved = Object.assign({}, write.item, {revision: result.revision, observed: result.observed});
+      write.cursor.revision = saved.revision;
+      confirmed[key] = [saved].concat(confirmed[key].filter(function (item) { return item.card !== card; })).slice(0, 50);
+      if (write.next) enqueue(key, write.url, write.next, write.cursor);
+      if (scope === key && reading) reading.changed[card] = saved.observed;
+    } else if (result) {
+      // Drop dependent edits too. Only a new action may use the winner's version.
+      write.cursor.stale = true;
+      if (playing && playing.cursor === write.cursor && sync.scope() === key)
+        L.Noty.show('Позиция изменилась на другом устройстве. Чтобы сохранять дальше, откройте видео заново.');
+    } else if (write.next) enqueue(key, write.url, write.next, write.cursor);
+    if (context() !== key) return;
+    writeError = !result;
+    readAt = -Infinity;
+    showProgress(); persist();
+    if (result && result.stale) {
+      var previous = reading;
+      if (previous) { reading = null; previous.abort.abort(); }
+      load(function () { if (previous) previous.callbacks.forEach(function (callback) { callback(); }); });
+    }
+  }
   function drain() {
     if (sending) return;
     clearTimeout(writeTimer);
     var keys = Object.keys(pending).sort(function (a, b) { return pending[a].readyAt - pending[b].readyAt; });
     if (!keys.length) return;
-    var wait = pending[keys[0]].readyAt - Date.now();
-    if (wait > 0) { if (Number.isFinite(wait)) writeTimer = setTimeout(drain, wait); return; }
-    var queued = pending[keys[0]]; delete pending[keys[0]];
-    if (context() !== queued.scope) return drain();
-    var job = sending = {abort: new AbortController(), queued: queued}, timer = setTimeout(function () { job.abort.abort(); }, 10000);
-    fetch(queued.url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(queued.item),
-      signal: job.abort.signal, keepalive: true}).then(function (r) {
+    var id = keys[0], write = pending[id], wait = write.readyAt - Date.now();
+    if (wait > 0) { writeTimer = setTimeout(drain, wait); return; }
+    var abort = new AbortController(), timer = setTimeout(function () { abort.abort(); }, 10000);
+    sending = write;
+    if (!write.body) write.body = JSON.stringify(Object.assign({}, write.item, {revision: undefined, baseRevision: write.cursor.revision}));
+    fetch(write.url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: write.body,
+      signal: abort.signal, keepalive: true}).then(function (r) {
       if (!r.ok) { var error = new Error('save'); error.retryable = r.status === 429 || r.status >= 500; throw error; }
-      return typeof r.json === 'function' ? r.json().catch(function () { return {}; }) : {};
+      return r.json();
     }).then(function (body) {
-      if (context() !== queued.scope) return;
-      body = body || {};
-      // The server may clamp a skewed device clock; adopt its stamp. A
-      // rejected older write leaves the newer server record in place.
-      if (!body.stale) {
-        var saved = Number.isFinite(body.observed) ? Object.assign({}, queued.item, {observed: body.observed}) : queued.item;
-        var newer = items.find(function (item) { return item.card === saved.card && item.observed > saved.observed; });
-        if (!newer) { items = items.filter(function (item) { return item.card !== saved.card; }); items.unshift(saved); items = items.slice(0, 50); }
-      }
-      writeError = false;
-      readAt = -Infinity;
+      if (!body || !body.success || !body.stale && (!body.revision || !Number.isFinite(body.observed))) throw new Error('contract');
+      completeWrite(id, write, body);
     }).catch(function (error) {
-      if (context() !== queued.scope) return;
-      var newer = pending[queued.item.card];
-      if (error.retryable === false) {
-        // A permanently rejected write is dropped and no longer shown as saved.
-        items = items.filter(function (item) { return item.card !== queued.item.card || item.observed !== queued.item.observed; });
-        readAt = -Infinity; persist();
-      } else if (!newer || newer.item.observed < queued.item.observed) {
-        queued.attempt++;
-        queued.readyAt = Date.now() + ([5000, 15000, 60000][queued.attempt - 1] || 300000);
-        pending[queued.item.card] = queued;
+      if (error.retryable === false) completeWrite(id, write, null);
+      else {
+        write.attempt++;
+        write.readyAt = Date.now() + ([5000, 15000, 60000][write.attempt - 1] || 300000);
+        if (context() === write.scope) writeError = true;
       }
-      writeError = true;
-    }).then(function () { clearTimeout(timer); if (sending === job) sending = null; publish(); drain(); });
+    }).then(function () { clearTimeout(timer); sending = null; publish(); drain(); });
   }
   function queue(state) {
-    if (!state.last || context() !== state.scope) return;
-    if (state.queuedObserved >= state.last.observed) return;
+    if (!state.last || state.queuedObserved >= state.last.observed) return;
     state.queuedObserved = state.last.observed;
-    pending[state.last.card] = {scope: state.scope, url: state.url, item: Object.assign({}, state.last), attempt: 0, readyAt: 0};
-    Object.keys(pending).slice(0, -50).forEach(function (key) { delete pending[key]; });
-    var newer = items.find(function (item) { return item.card === state.last.card && item.observed > state.last.observed; });
-    if (!newer) { items = items.filter(function (item) { return item.card !== state.last.card; }); items.unshift(state.last); items = items.slice(0, 50); }
+    enqueue(state.scope, state.url, state.last, state.cursor);
     state.saved = Date.now(); drain();
   }
   // A user action stamped after the captured record and any native row, so
-  // it wins locally at once and on the server.
+  // it wins locally at once. Server writes are ordered by revision.
   function stampFor(cardKey) {
     var previous = items.find(function (item) { return item.card === cardKey; });
     var native = sync.rows().reduce(function (max, row) { return sync.extra(row).card === cardKey && row.watched_at > max ? row.watched_at : max; }, 0);
     return Math.max(Date.now(), previous ? previous.observed + 1 : 0, native + 1);
   }
   function save(record) {
-    var key = context(), url = sync.url('/homelab-sync/resume');
-    if (!url) return false;
-    items = items.filter(function (item) { return item.card !== record.card; }); items.unshift(record); items = items.slice(0, 50);
-    pending[record.card] = {scope: key, url: url, item: record, attempt: 0, readyAt: 0};
-    persist(); return true;
+    return enqueue(context(), sync.url('/homelab-sync/resume/v2'), record, cursorFor(record.card));
   }
   // Dismissal is a server tombstone; a later viewing brings the card back.
   function dismiss(cardKey) {
@@ -503,7 +609,7 @@
   function watchedRecord(entry) {
     context();
     var base = entry && items.find(function (item) { return item.card === entry.card && !item.deleted; });
-    if (!base || entry.deleted || base.timeline == null || String(entry.timeline) !== String(base.timeline) || !(base.duration > 0)) return null;
+    if (!base || entry.deleted || entry.revision !== base.revision || base.timeline == null || String(entry.timeline) !== String(base.timeline) || !(base.duration > 0)) return null;
     var online = base.kind === 'online';
     if (online ? !base.online || !base.online.provider : !/^[a-f0-9]{40}$/i.test(base.torrent || '') || !(base.index > 0)) return null;
     // The captured online season index belongs to the captured season; the
@@ -563,6 +669,12 @@
       torrent: online ? null : hash.toLowerCase(), index: online ? 0 : index, original: String(movie.original_title || movie.original_name || ''), date: movie.first_air_date || movie.release_date || null, timeline: String(data.timeline.hash), season: data.season || 0, episode: data.episode || 0,
       position: Math.max(0, measured.position), duration: measured.duration,
       tracks: L.HomelabGstAudio && L.HomelabGstAudio.preferences ? L.HomelabGstAudio.preferences(data) : data.homelab_track_preferences || {}};
+    // A cold hand start can learn the initial predecessor only before
+    // measuring anything. Resumes and retries always keep the selected one.
+    if (state.cold) {
+      state.cold = false; starts.get(data).cold = false;
+      if (loadedOnce && !readError) state.cursor = starts.get(data).cursor = cursorFor(next.card);
+    }
     var stamp = JSON.stringify(next);
     if (stamp !== state.stamp) {
       // An episode started by hand is the one being watched, even an earlier one than the record
@@ -618,22 +730,30 @@
   // the timeline before 'external'; the inner player gets it from bindResume.
   L.Player.listener.follow('create', function (event) {
     var data = event && event.data;
-    if (!data || data.homelab_resume_at == null || !data.timeline) return;
+    var start = rememberStart(data);
+    if (!start || start.generation !== generation) return;
+    // A hand launch after destroy is distinct from duplicate ready and
+    // automatic playlist events, even when the provider reuses a work.
+    if (!data.continue_play && data.homelab_resume_at == null && previousEpisode &&
+        previousEpisode.cursor === start.cursor && start.cursor.stale) rememberStart(data, sourceCursor(start.card));
+    if (data.homelab_resume_at == null || !data.timeline) return;
     data.homelab_external_start = true;
     var duration = data.homelab_resume_from_duration || data.timeline.duration;
     data.timeline.time = data.homelab_resume_at;
     if (duration > 0) data.timeline.percent = Math.min(100, data.homelab_resume_at / duration * 100);
   });
   L.Player.listener.follow('start', function (data) {
+    rememberStart(data);
     if (!data || !data.homelab_external_start || !data.timeline) return;
     delete data.homelab_external_start; data.timeline.time = 0; data.timeline.percent = 0;
   });
   L.Player.listener.follow('external', function (data) {
+    var state = playback(data);
+    if (!state) return;
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
     if (playing) { clearTimeout(playing.pause); queue(playing); playing = null; }
-    if (!data) return;
     delete data.homelab_external_start;
-    external = {data: data, scope: context(), url: sync.url('/homelab-sync/resume'), saved: -Infinity, external: true, at: Date.now()};
+    external = state; external.external = true; external.at = Date.now();
     snapshot(external, true);
   });
   // Returning from an external player updates the native timeline.
@@ -644,11 +764,13 @@
     snapshot(state, true);
   });
   L.Player.listener.follow('ready', function (data) {
+    var state = playback(data);
+    if (!state) return;
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
     external = null;
     if (playing) { if (playing.data !== data) unresume(playing); queue(playing); }
     // Playlist steps (the next episode, also automatic ones) carry continue_play; a start by hand does not.
-    playing = {data: data, scope: context(), url: sync.url('/homelab-sync/resume'), saved: -Infinity, launch: !!data && !data.continue_play && data.homelab_resume_at == null};
+    previousEpisode = null; playing = state; playing.launch = !!data && !data.continue_play && data.homelab_resume_at == null;
     bindResume(playing);
     if (playing.launch) snapshot(playing, true, true);
   });
@@ -659,7 +781,10 @@
     clearTimeout(state.pause); state.pause = setTimeout(function () { snapshot(state, true); }, 500);
   });
   L.Player.listener.follow('destroy', function () {
-    if (playing) { clearTimeout(playing.pause); unresume(playing); queue(playing); }
+    if (playing) {
+      clearTimeout(playing.pause); unresume(playing); queue(playing);
+      previousEpisode = {generation: generation, card: playing.card, cursor: playing.cursor};
+    }
     playing = null; detachRestore(); publish();
   });
   sync.subscribe(function () { context(); if (!L.Player.opened()) load(); });
@@ -863,6 +988,7 @@
     // tombstone semantics; focus moves to a neighbour only when the card leaves.
     function menu(item) {
       if (!L.Select || typeof L.Select.show !== 'function') return;
+      var owner = context(), revision = cursorFor(item.card).revision;
       var previous = L.Controller.enabled().name, tv = item.card.indexOf('tv_') === 0, shown = hasEpisode(item) ? episodeLabel(item.season, item.episode) : '';
       function back() { L.Controller.toggle(previous); }
       var options = [{title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true}];
@@ -872,7 +998,7 @@
         onBack: back,
         onSelect: function (choice) {
           back();
-          if (!choice || destroyed) return;
+          if (!choice || destroyed || context() !== owner || cursorFor(item.card).revision !== revision) return;
           var index = orderList.indexOf(item.card), neighbour = orderList[index + 1] || orderList[index - 1] || '';
           if (choice.action === 'source') return resume(item, {choose: true});
           focus.moved = true;
@@ -1012,7 +1138,7 @@
       resolve({title: 'Продолжить просмотр', results: [{}], params: {createInstance: function () { return new ResumeRow(params && params.activity && params.activity.component); }}});
       sync.pull(function () { load(); });
     }; }});
-  window.homelabContinue = {list: list, resume: resume, load: load, dismiss: dismiss,
+  window.homelabContinue = {list: list, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {

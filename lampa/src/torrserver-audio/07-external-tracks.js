@@ -64,6 +64,7 @@
         // Counted from the first frame: a slow torrent start keeps the window open.
         autoUntil: Infinity
       };
+      watchAudioVideo(state, Lampa.PlayerVideo.video());
       report('play-start', {audio: Number(url.searchParams.get('audio') || 0)}, work);
       var stored = Lampa.Storage.get(preferenceKey, {});
       state.preferences = work.homelab_track_preferences || stored && stored[String(work.homelab_torrent_hash || work.torrent_hash)] || {};
@@ -109,7 +110,7 @@
         work.voiceovers = arrangeMenu(state);
         Lampa.PlayerPanel.setTracks(state.menu);
         var preferred = matchingTrack(state.tracks, state.preferences.audio);
-        if (!preferred || preferred === current) return;
+        if (!preferred || preferred === current || !state.autoUntil) return;
         // A late lookup must not reload a video the viewer is already watching.
         if (Date.now() < state.autoUntil) {
           state.autoNotice = preferred;

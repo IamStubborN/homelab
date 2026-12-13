@@ -331,17 +331,29 @@
           }, retryDelay(retries));
           return true;
         }
+        // Lampa may keep this instance after a terminal error. Neither a
+        // queued restart nor the outage deadline should fire again.
+        function finishFailure() {
+          terminated = true;
+          clearTimeout(timer);
+          timer = null;
+          // Only announce the end of a recovery we actually started.
+          var recovering = retries > 0;
+          settle();
+          if (recovering && Lampa.Player.playdata() === work) phase('failed', work);
+        }
         function expire() {
-          deadline = null;
           if (disposed || terminated || Lampa.Player.playdata() !== work) return;
-          terminated = true; clearTimeout(timer); timer = null; hls.stopLoad();
-          hls.trigger(BaseHls.Events.ERROR, Object.assign({}, lastError || {type: BaseHls.ErrorTypes.NETWORK_ERROR, details: 'fragLoadTimeOut'}, {fatal: true}));
+          var error = Object.assign({}, lastError, {fatal: true});
+          finishFailure();
+          hls.stopLoad();
+          hls.trigger(BaseHls.Events.ERROR, error);
         }
         hls.on = function (event, callback, context) {
           if (event !== BaseHls.Events.ERROR) return listen(event, callback, context);
           return listen(event, function (name, data) {
             if (recover(data)) return;
-            if (data.fatal && (retries || terminated) && Lampa.Player.playdata() === work) phase('failed', work);
+            if (data.fatal && !terminated && !disposed) finishFailure();
             callback.call(context || hls, name, data);
           }, context);
         };

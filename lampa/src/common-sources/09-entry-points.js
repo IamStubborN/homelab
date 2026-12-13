@@ -45,12 +45,28 @@
     }
     return /^(неизвестно|оригинал|по умолчанию|дублированный|озвучка источника)$/i.test(voice) || ITEM_TAG.test(voice) ? '' : voice;
   }
-  function resumeSource(item, movie) {
+  // Lampa copies the active movie with Arrays.extend before rendering each
+  // torrent file. Attach the selection to the finished work and its playlist
+  // copy here, keeping it out of torrent metadata and history.
+  var torrentSelection = null;
+  L.Listener.follow('torrent_file', function (event) {
+    var selection = torrentSelection;
+    if (!selection || !selection.cursor || !event || event.type !== 'render' || L.Activity.active() !== selection.owner) return;
+    var element = event.element, list = element && element.playlist;
+    [element, list && list[list.length - 1]].forEach(function (work) {
+      if (work) Object.defineProperty(work, 'homelab_cursor', {value: selection.cursor, configurable: true});
+    });
+  });
+  function progressCursor(card, revision, work) {
+    var api = window.homelabContinue;
+    return api && typeof api.cursor === 'function' ? api.cursor(card, revision, work) : undefined;
+  }
+  function resumeSource(item, movie, cursor) {
     if (!item || !movie || !Number.isInteger(movie.id) || item.card !== (movie.name ? 'tv_' : 'movie_') + movie.id || L.Player.opened()) return false;
     if (movie.name && (!Number.isInteger(item.season) || item.season < 0 || !Number.isInteger(item.episode) || item.episode <= 0)) return false;
     var voice = sourceVoice(item.online, movie);
     L.Activity.push({component: COMPONENT, title: 'Выбор источника', movie: movie, homelab_recovery: {
-      scope: sync.scope(), season: movie.name ? item.season : 0, episode: item.episode || 1, voice: voice, excludeProvider: '',
+      scope: sync.scope(), cursor: cursor || progressCursor(item.card, item.revision), season: movie.name ? item.season : 0, episode: item.episode || 1, voice: voice, excludeProvider: '',
       position: Number.isFinite(item.position) ? Math.max(0, item.position) : 0,
       duration: Number.isFinite(item.duration) ? item.duration : 0, quality: preferences().quality
     }});
@@ -62,7 +78,8 @@
     var scope = sync.scope(), activity = L.Activity.active(), source = work.homelab_online, movie = Object.assign({}, work.card), pref = preferences();
     var tracks = L.HomelabGstAudio && L.HomelabGstAudio.preferences ? L.HomelabGstAudio.preferences(work) : work.homelab_track_preferences;
     var voice = sourceVoice(source, work.card) || sourceVoice({voice: tracks && tracks.audio && tracks.audio.title}, work.card);
-    var context = {scope: scope, season: work.card.name ? work.season : 0, episode: +work.episode || 1, voice: voice, excludeProvider: source && source.provider || '',
+    var cursor = progressCursor((movie.name ? 'tv_' : 'movie_') + movie.id, null, work);
+    var context = {scope: scope, cursor: cursor, season: work.card.name ? work.season : 0, episode: +work.episode || 1, voice: voice, excludeProvider: source && source.provider || '',
       position: Number.isFinite(snapshot.position) ? Math.max(0, snapshot.position) : 0, duration: Number.isFinite(snapshot.duration) ? snapshot.duration : 0, quality: qualityHeight(Object.keys(work.quality || {}).length === 1 ? Object.keys(work.quality)[0] : '') || pref.quality};
     var modal = L.Modal, torrentModal = modal && modal.opened && modal.opened() && modal.render && modal.render().find('.torrent-files').length ? modal.render()[0] : null;
     L.Player.close();
@@ -72,7 +89,7 @@
       var adapter = window.HomelabOnlineResume;
       if (sameProvider && source && adapter && adapter.valid(source)) {
         if (!adapter.resume({card: (movie.name ? 'tv_' : 'movie_') + movie.id, online: Object.assign({}, source), season: context.season, episode: context.episode, position: context.position}, movie,
-          function () { L.Noty.show('Источник не ответил. Выберите другой вариант'); }, {quality: context.quality, fromDuration: context.duration})) L.Noty.show('Откройте источник заново');
+          function () { L.Noty.show('Источник не ответил. Выберите другой вариант'); }, {quality: context.quality, fromDuration: context.duration, cursor: cursor})) L.Noty.show('Откройте источник заново');
       } else L.Activity.push({component: COMPONENT, title: 'Другой источник', movie: movie, homelab_recovery: context});
     }, 0);
     return true;

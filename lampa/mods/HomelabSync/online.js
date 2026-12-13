@@ -107,7 +107,7 @@
           return result;
         };
       }
-      var specials = null, disposed = false, requestId = 0, drawn = null, rows = [], lastPlayed = null;
+      var selection = null, specials = null, disposed = false, requestId = 0, drawn = null, rows = [], lastPlayed = null;
       // Lampac's Back lands on the row last focused (the one started), even after the player went
       // on through the playlist: point it at the episode that played last instead.
       function played(work) {
@@ -196,9 +196,12 @@
         };
       }
       function refreshed() {
-        if (disposed || L.Activity.active() !== object || L.Player.opened()) return;
-        if (sync.scope() !== seenScope) { seenScope = sync.scope(); seen = 0; place = ''; manual = false; }
-        if (manual) return;
+        if (disposed) return;
+        if (sync.scope() !== seenScope) {
+          seenScope = sync.scope(); seen = 0; place = ''; manual = false; selection = null;
+          if (intent) { intent.cancelled = true; intent.armed = false; clearTimeout(intent.timer); }
+        }
+        if (manual || L.Activity.active() !== object || L.Player.opened()) return;
         // Leave the list alone while a menu or filter is over it; the next pull retries.
         if (!L.Controller.enabled || L.Controller.enabled().name !== 'content') return;
         var last = newest(); if (!last || last.at <= seen) return;
@@ -326,17 +329,22 @@
         if (position >= 0) identity.match = {index: position, count: drawn.length, text: movieText(file, movie).slice(0, 200), translate: clean(file.translate).slice(0, 200), voice_name: clean(file.voice_name).slice(0, 200)};
         if (movie && Number.isInteger(movie.id) && ['tmdb', 'cub'].indexOf(movie.source || 'tmdb') >= 0 && valid(identity)) {
           work.card = movie; work.homelab_online = identity;
+          // Lampac builds the whole playlist after resolving the chosen row.
+          if (selection && selection.cursor) hide(work, 'homelab_cursor', selection.cursor);
           // The quality the provider page names for this row: the quality log keys rows by it.
           work.homelab_claimed = listedQualities(file)[0] || 0;
           if (specialSupport && movie.name && special(file) && specials && specials.files.indexOf(file) >= 0) {
             work.timeline = specialRoad(file); rememberSpecial(work, file, specials);
           }
-          if (intent && Number.isFinite(intent.item.position) && !intent.positionApplied && sameFile(intent.item, file) && intent.chosen === file &&
+          if (intent && !intent.positionApplied && sameFile(intent.item, file) && intent.chosen === file &&
             (intent.opening && live(intent, object) || intent.armed && sync.scope() === intent.scope && L.Activity.active() === object)) {
             intent.positionApplied = true;
-            work.homelab_resume_at = intent.item.position;
-            if (intent.fromDuration > 0) work.homelab_resume_from_duration = intent.fromDuration;
-            if (work.timeline) { work.timeline.percent = 0; work.timeline.time = 0; }
+            if (intent.cursor) hide(work, 'homelab_cursor', intent.cursor);
+            if (Number.isFinite(intent.item.position)) {
+              work.homelab_resume_at = intent.item.position;
+              if (intent.fromDuration > 0) work.homelab_resume_from_duration = intent.fromDuration;
+              if (work.timeline) { work.timeline.percent = 0; work.timeline.time = 0; }
+            }
           }
         }
         // A resolver row keeps its source so the next episode can be fetched ahead (see prefetch below).
@@ -351,8 +359,13 @@
       };
       comp.getFileUrl = function (file, callback) {
         requestId++;
-        var args = Array.prototype.slice.call(arguments), guarded = intent && intent.opening && !intent.finished;
-        if (guarded) args[1] = function () { if (live(intent, object)) callback.apply(this, arguments); };
+        var args = Array.prototype.slice.call(arguments), guarded = intent && !intent.cancelled && intent.opening && !intent.finished;
+        var chosen = selection && selection.file === file ? selection : null;
+        if (guarded || chosen) args[1] = function () {
+          if (guarded && !live(intent, object)) return;
+          if (chosen && (disposed || selection !== chosen || chosen.scope !== sync.scope() || L.Activity.active() !== object)) return;
+          callback.apply(this, arguments);
+        };
         return resolve.apply(comp, args);
       };
       if (typeof comp.setDefaultQuality === 'function') {
@@ -361,6 +374,9 @@
           defaultQuality.apply(comp, arguments);
           if (intent && intent.quality && work.quality) Object.keys(work.quality).some(function (key) {
             if (qualityHeight(key) !== intent.quality) return false;
+            // Preserve the choice and original maximum before reducing the native map.
+            work.homelab_selected = intent.quality;
+            work.homelab_offered = Math.max(work.homelab_offered || 0, listedQualities({quality: work.quality})[0] || 0);
             work.url = work.quality[key];
             // Native Player.play applies the global default again for multi-quality maps.
             var chosen = {}; chosen[key] = work.quality[key]; work.quality = chosen; return true;
@@ -384,15 +400,19 @@
         };
         var args = Array.prototype.slice.call(arguments); args[1] = params;
         var batch = specials = specialSupport && object.movie.name && items.some(special) ? {files: items.filter(special), scope: sync.scope(), provider: provider, playlist: null} : null;
-        if (!batch && (!intent || intent.finished || intent.cancelled)) return draw.apply(comp, args);
-        params = Object.assign({}, params || {});
-        var rendered = params.onRender, round = null, entered = params.onEnter;
-        // A Continue landing keeps the saved point only for the focused row:
-        // Enter on another row builds a playlist that also holds that row.
+        // A manual selection (including a retry after auto-resume failed)
+        // owns its version from Enter, before the provider resolves the URL.
+        var entered = params.onEnter;
         if (typeof entered === 'function') params.onEnter = function (file) {
           if (intent && intent.armed && file !== intent.chosen) intent.armed = false;
+          var movie = object.movie, api = window.homelabContinue;
+          var cursor = intent && !intent.cancelled && !intent.positionApplied && intent.chosen === file && (intent.armed || intent.opening && !intent.finished) && intent.cursor;
+          if (!cursor && movie && api && typeof api.cursor === 'function') cursor = api.cursor((movie.name ? 'tv_' : 'movie_') + movie.id);
+          selection = {scope: sync.scope(), file: file, cursor: cursor};
           return entered.apply(this, arguments);
         };
+        if (!batch && (!intent || intent.finished || intent.cancelled)) return draw.apply(comp, args);
+        var rendered = params.onRender, round = null;
         // Native rendering is one synchronous loop per draw; decide after it,
         // so a saved voice that is not the first row (movies) still matches.
         params.onRender = function (file, html, data) {
@@ -490,7 +510,9 @@
     movie = Object.assign({}, movie);
     if (movie.name) movie.title = movie.name;
     item = Object.assign({}, item, {online: Object.assign({}, item.online, {season_index: item.online.season_index === undefined ? 0 : item.online.season_index})});
-    var intent = pending = {id: ++sequence, item: item, scope: sync.scope(), cancelled: false, failed: failed, quality: options && options.quality, fromDuration: options && options.fromDuration, focus: !!(options && options.focus), created: Date.now()};
+    var api = window.homelabContinue;
+    var cursor = options && options.cursor || api && typeof api.cursor === 'function' && api.cursor(item.card, item.revision);
+    var intent = pending = {id: ++sequence, cursor: cursor, item: item, scope: sync.scope(), cancelled: false, failed: failed, quality: options && options.quality, fromDuration: options && options.fromDuration, focus: !!(options && options.focus), created: Date.now()};
     intent.timer = setTimeout(function () { fail(intent, 'timeout'); }, 60000);
     var activity = intent.activity = {component: 'lampac', movie: movie, title: 'Онлайн', url: '', search: movie.title || movie.name,
       search_one: movie.title || movie.name, search_two: movie.original_title || movie.original_name, page: 1,
@@ -503,7 +525,7 @@
     var item = {card: (movie.name ? 'tv_' : 'movie_') + movie.id, season: selection.season, episode: selection.episode, position: recovery ? recovery.position : null,
       online: {provider: row.provider, voice: row.identityVoice, season_index: row.seasonIndex}};
     if (!movie.name && row.match && validMatch(row.match)) item.online.match = row.match;
-    return resume(item, movie, function (reason) { L.Noty.show(reason === 'changed' ? 'Вариант изменился. Выберите озвучку в источнике' : reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в источнике' : 'Источник не ответил. Выберите другой вариант'); }, {quality: quality, fromDuration: recovery && recovery.duration});
+    return resume(item, movie, function (reason) { L.Noty.show(reason === 'changed' ? 'Вариант изменился. Выберите озвучку в источнике' : reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в источнике' : 'Источник не ответил. Выберите другой вариант'); }, {quality: quality, fromDuration: recovery && recovery.duration, cursor: recovery && recovery.cursor});
   }
   function hide(target, name, value) {
     try { Object.defineProperty(target, name, {value: value, writable: true, configurable: true, enumerable: false}); } catch (_) { target[name] = value; }

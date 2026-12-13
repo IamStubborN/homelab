@@ -5,7 +5,7 @@
   if (!L || !$ || window.homelabPlaybackStatus || !L.Player || !L.Player.listener || !L.PlayerVideo || !L.PlayerVideo.listener || !L.PlayerPanel || !L.Noty) return;
   if (![L.Player.playdata, L.Player.listener.follow, L.PlayerVideo.video,
     L.PlayerVideo.listener.follow, L.PlayerPanel.render, L.Noty.show, L.Player.opened].every(function (fn) { return typeof fn === 'function'; })) return;
-  window.homelabPlaybackStatus = {version: 12};
+  window.homelabPlaybackStatus = {version: 13};
   // Buffering mid-play stays invisible for 5 s (Lampa's spinner too), other short blips for 0.7 s; Lampa's own loader covers a fast
   // start; a long start suggests another source.
   var DEBOUNCE = 700, BUFFER_DELAY = 5000, FROZEN = 3000, HUNG = 10000, START_DELAY = 2500, ESCALATE = 20000, STATS_EVERY = 2000, CTRL = 'homelab_playback_card';
@@ -165,25 +165,29 @@
   // TorrServer reads ahead on its own, whether or not the player consumes: the bar shows it, the stall check ignores it.
   function noteBuffer(s, ahead) { s.buffer = ahead; }
   // Lampa's own TorrServer cache request; only while a card is on screen.
+  function stopStats(s) {
+    clearTimeout(card.statTimer); card.statTimer = null;
+    if (s) { s.statAsked = null; s.stats = ''; s.buffer = -1; }
+  }
   function pollStats(s) {
     var ts = L.Torserver;
     if (!card || card.statTimer || !s.hash || !ts || typeof ts.cache !== 'function' || typeof ts.url === 'function' && !ts.url()) return;
     (function poll() {
+      if (!valid(s) || !card.visible || s.phase === 'failed') return stopStats(s);
       card.statTimer = setTimeout(poll, STATS_EVERY);
       // Lampa's shared TorrServer request can be aborted without callbacks.
-      if (s.statAsked && Date.now() - s.statAsked < 6000) return;
-      var asked = s.statAsked = Date.now();
-      function done(data) { if (s.statAsked !== asked) return; s.statAsked = 0; if (state !== s || !card.visible) return; s.stats = statsText(data); noteBuffer(s, bufferOf(data)); render(); }
-      try { ts.cache(s.hash, done, function () { if (s.statAsked === asked) s.statAsked = 0; }); } catch (error) { s.statAsked = 0; }
+      if (s.statAsked && Date.now() - s.statAsked.at < 6000) return;
+      var asked = s.statAsked = {at: Date.now()};
+      function done(data) { if (s.statAsked !== asked) return; s.statAsked = null; if (!valid(s) || !card.visible || s.phase === 'failed') return; s.stats = statsText(data); noteBuffer(s, bufferOf(data)); render(); }
+      try { ts.cache(s.hash, done, function () { if (s.statAsked === asked) s.statAsked = null; }); } catch (error) { s.statAsked = null; }
     })();
   }
   function hideCard() {
     if (!card) return;
     clearTimeout(card.timer); card.timer = null;
-    clearTimeout(card.statTimer); card.statTimer = null;
+    stopStats(state);
     if (card.visible) { card.visible = false; card.root.addClass('hide'); }
     card.player.removeClass('homelab-card-wait');
-    if (state) { state.stats = ''; state.buffer = -1; }
     release();
   }
   function kindOf(s) {
@@ -200,7 +204,7 @@
     if (kind === 'buffering') return {title: 'Буферизация… ' + elapsedText(elapsed), detail: s.stats, hint: ''};
     if (kind === 'recovering') return {title: 'Восстановление… ' + elapsedText(elapsed), detail: s.stats || 'Поток перезапускается автоматически', hint: ''};
     var title = kind === 'failed' ? 'Не удалось воспроизвести' : s.seekStuck ? 'Перемотка не завершилась' : s.playedOnce ? 'Воспроизведение остановилось' : 'Видео не загружается';
-    return {title: title, detail: kind === 'stall' ? s.stats || 'Нет данных больше 30 с' : '',
+    return {title: title, detail: kind === 'stall' ? s.stats || (s.seekStuck ? 'Плеер не перешёл к выбранной позиции' : 'Нет прогресса за 30 с') : '',
       hint: retry && source ? 'Повторите или выберите другой источник' : retry ? 'Попробуйте повторить' : source ? 'Выберите другой источник' : 'Закройте и откройте видео заново'};
   }
   // The player's state when an alert first shows, for `docker logs lampa-media`: no URL, no title.
@@ -261,7 +265,7 @@
     // One spinner: while the card is up, it alone marks the wait (its own icon, or the alert).
     c.player.addClass('homelab-card-wait');
     if (waiting) c.timer = setTimeout(render, 1000 - elapsed % 1000);
-    if (kind !== 'failed') pollStats(s);
+    if (kind === 'failed') stopStats(s); else pollStats(s);
     var name = controller();
     if (!retry && !source) { if (name === CTRL) L.Controller.toggle('player'); return; }
     if (name === CTRL) { if (changed) L.Controller.toggle(CTRL); return; }
@@ -293,7 +297,7 @@
   function reload(s, at) {
     var V = L.PlayerVideo, url = s.work.url, P = L.Platform, old = V.video();
     if (typeof url !== 'string' || !url || typeof V.destroy !== 'function' || typeof V.url !== 'function') return false;
-    if (/^https?:\/\/[^\/]+\/proxy\//.test(absolute(url))) return false;
+    if (/^(?:https?:\/\/[^\/]+)?\/proxy\//i.test(absolute(url))) return false;
     // TV players swap their own video objects; they keep the full lookup.
     if (P && typeof P.is === 'function' && (P.is('webos') || P.is('tizen') || P.is('orsay'))) return false;
     // After a fallback to url_reserve the work still names the primary that already failed.
@@ -301,18 +305,23 @@
     if (playing && playing.indexOf('blob:') !== 0 && absolute(playing) !== absolute(url)) return false;
     // The point is restored here; Lampa's own continue would seek a second time.
     if (s.work.timeline) s.work.timeline.continued = true;
-    try { V.destroy(true); V.url(url, true); } catch (error) { return false; }
+    s.reloaded = true;
+    try { V.destroy(true); V.url(url, true); } catch (error) {
+      // destroy(true) may already have moved the card to 'preparing'.
+      if (valid(s)) set('failed');
+      return false;
+    }
     var video = V.video(), done = false;
     if (!video || typeof video.addEventListener !== 'function') return true;
     function seek() {
       if (done) return; done = true;
-      if (at > 0) try { video.currentTime = at; } catch (error) {}
       if (typeof video.removeEventListener === 'function') video.removeEventListener('loadedmetadata', seek);
+      if (at > 0 && valid(s) && V.video() === video && s.phase !== 'failed') try { video.currentTime = at; } catch (error) {}
     }
     video.addEventListener('loadedmetadata', seek);
     return true;
   }
-  function recover(same) {
+  function recover(same, automatic) {
     // Before a stall, only a slow start may offer another source.
     var s = state; if (!s || !valid(s) || !s.actionable && !(s.escalated && !same)) return;
     if (Date.now() - s.retryAt < 5000) { L.Noty.show('Перезапуск уже выполняется, подождите'); return; }
@@ -320,8 +329,10 @@
     var at = s.observed ? s.position : resumeAt(s);
     // First Retry of an online stream stays in the player; a second one looks the episode up again.
     if (same && s.work.homelab_online && !s.reloaded && reload(s, at)) {
-      s.reloaded = true; s.attempts++; s.stuck = true; bind(s); set('preparing'); arm(s); return;
+      s.attempts++; s.stuck = true; bind(s); set('preparing'); arm(s); return;
     }
+    // A full lookup can close the player. Only the user's buttons may request it.
+    if (automatic) { s.retryAt = -Infinity; return; }
     if ((!same || s.work.homelab_online) && canChoose(s)) {
       if (same) s.attempts++;
       if (!window.HomelabSources.recover(s.work, {position: at, duration: s.duration}, same)) { s.retryAt = -Infinity; L.Noty.show('Откройте источник заново'); }
@@ -333,6 +344,7 @@
   }
   function set(phase, stalled) {
     var s = state; if (!s || !valid(s)) return;
+    if (phase === 'failed') { cancelStall(s); clearTimeout(s.frozen); clearTimeout(s.rebind); }
     s.phase = phase; s.actionable = phase === 'failed' || !!stalled;
     if (s.actionable) s.mark = s.video ? s.video.currentTime : 0;
     if (phase === 'playing' || phase === 'ready') { s.stuck = false; s.seekStuck = false; }
@@ -340,7 +352,7 @@
     render();
   }
   function arm(s) {
-    if (!currentVideo(s) || s.stall) return;
+    if (!currentVideo(s) || s.stall || s.phase === 'failed') return;
     var video = s.video, at = video.currentTime;
     s.stall = setTimeout(function () {
       s.stall = null;
@@ -368,7 +380,7 @@
     unbind(s); s.video = video;
     // A replacement's initial zero is not a playback observation from the old video.
     s.started = false; s.userPaused = false; s.playedOnce = false; s.reserve = !!s.work.url_reserve; s.buffer = -1; s.seekSince = 0;
-    function waiting() { if (currentVideo(s)) { if (!s.stuck) { s.stuck = true; s.stuckAt = video.currentTime; } set(s.phase === 'recovering' ? 'recovering' : 'buffering', s.actionable); arm(s); } }
+    function waiting() { if (currentVideo(s) && s.phase !== 'failed') { if (!s.stuck) { s.stuck = true; s.stuckAt = video.currentTime; } set(s.phase === 'recovering' ? 'recovering' : 'buffering', s.actionable); arm(s); } }
     // WebKit can freeze after a seek or a resume with data buffered and no waiting event:
     // the clock stands still while the player shows playback. Nudge it once, then treat it as buffering.
     function inBuffer(at) {
@@ -376,14 +388,15 @@
       for (var i = 0; ranges && i < ranges.length; i++) if (ranges.start(i) <= at && at < ranges.end(i) - .5) return true;
       return false;
     }
-    function hungSeek(asked) {
+    function hungSeek() {
+      if (s.phase === 'failed' || !inBuffer(video.currentTime) || video.ended || window.document && window.document.hidden) return;
       waiting(); s.seekStuck = true;
       set(s.phase === 'recovering' ? 'recovering' : 'buffering', true);
       // Only the first, in-player reload of an online stream is automatic; later ones are the user's call.
-      if (s.work.homelab_online && (asked || !s.attempts) && retryShown(s) && Date.now() - s.retryAt >= 5000) recover(true);
+      if (s.work.homelab_online && !s.reloaded && !s.attempts && retryShown(s) && Date.now() - s.retryAt >= 5000) recover(true, true);
     }
     function watch(nudged) {
-      if (s.video !== video) return;
+      if (s.video !== video || s.phase === 'failed') return;
       if (!nudged) s.nudging = false;
       clearTimeout(s.frozen);
       var at = video.currentTime;
@@ -391,7 +404,7 @@
         s.frozen = null;
         if (!currentVideo(s) || s.video !== video || window.document && window.document.hidden || video.paused || video.ended) return;
         // A seek inside the buffer that never ends: WebKit does not recover by itself, even from
-        // another seek, so reopen the stream at this point as Retry does (once a minute at most).
+        // another seek, so reopen the stream at this point once, if safe.
         if (video.seeking) {
           if (!inBuffer(video.currentTime)) return;
           if (!s.seekSince) s.seekSince = Date.now();
@@ -408,10 +421,10 @@
     s.resumeHungSeek = function () {
       // A fresh script seek may queue its event behind play; only an observed old seek counts.
       if (!currentVideo(s) || !video.seeking || !s.seekSince || !inBuffer(video.currentTime) || Date.now() - s.seekSince < HUNG) return false;
-      s.userPaused = false; hungSeek(true); return true;
+      s.userPaused = false; hungSeek(); return true;
     };
     function ready(phase) { if (currentVideo(s)) { cancelStall(s); capture(s); if (phase === 'playing') s.playedOnce = true; set(phase); } }
-    s.events = {waiting: waiting, stalled: waiting, playing: function () { ready('playing'); }, canplay: function () { ready('ready'); },
+    s.events = {waiting: waiting, stalled: waiting, playing: function () { ready('playing'); }, canplay: function () { if (s.phase !== 'failed') ready('ready'); },
       pause: function () { if (!video.ended) s.userPaused = true; cancelStall(s); if (currentVideo(s)) render(); },
       play: function () {
         s.userPaused = false;
@@ -454,8 +467,18 @@
     if (card) card.player.removeClass('homelab-played homelab-card-wait');
     hideCard();
   }
+  var boundSync, unsubscribeSync;
+  function bindSync() {
+    var sync = window.HomelabSync;
+    if (!sync || boundSync === sync || typeof sync.subscribe !== 'function') return;
+    if (typeof unsubscribeSync === 'function') unsubscribeSync();
+    boundSync = sync;
+    unsubscribeSync = sync.subscribe(function () {
+      if (sync === boundSync && state && scope() !== state.scope) clear();
+    });
+  }
   function start(work) {
-    clear();
+    clear(); bindSync();
     if (!work || !work.homelab_online && !/^[a-f0-9]{40}$/i.test(work.homelab_torrent_hash || work.torrent_hash || '')) return;
     panel(); cardView();
     state = {work: work, scope: scope(), phase: 'preparing', retryAt: -Infinity, position: 0, observed: false, duration: 0, started: false, userPaused: false,
@@ -487,7 +510,7 @@
     if (!state || !currentVideo(state) || !event || event.fatal === false || event.fatal !== true && !state.video.error) return;
     capture(state); cancelStall(state); set('failed');
   });
-  if (window.HomelabSync && window.HomelabSync.subscribe) window.HomelabSync.subscribe(function () { if (state && scope() !== state.scope) clear(); });
+  bindSync();
   audioReady(); window.addEventListener('homelab:audio-ready', audioReady);
   // Lampa hides the panel after 3 s only while its buttons are not focused: once the remote went
   // down to them it stays over the picture. Like Plex, hide it after IDLE without a key, a click or

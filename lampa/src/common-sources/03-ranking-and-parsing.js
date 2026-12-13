@@ -16,10 +16,21 @@
     return match || String(a.providerName).localeCompare(String(b.providerName)) || a.key.localeCompare(b.key);
   }
   // @include shared/quality.js
-  function hlsQuality(text) {
-    var best = 0;
-    String(text).replace(/RESOLUTION=(\d+)x(\d+)/gi, function (all, width, height) { best = Math.max(best, pictureHeight(+width, +height)); return all; });
-    return best;
+  function heights(list) {
+    return list.filter(function (q, i) { return q && list.indexOf(q) === i; }).sort(function (a, b) { return b - a; });
+  }
+  function hlsQualities(text) {
+    var list = [];
+    String(text).replace(/RESOLUTION=(\d+)x(\d+)/gi, function (all, width, height) { list.push(pictureHeight(+width, +height)); return all; });
+    return heights(list);
+  }
+  // Measuring the top stream caps inflated claims, but says nothing against lower options.
+  function withLowerQualities(list, previous) {
+    return heights(list.concat((previous || []).filter(function (q) { return q < list[0]; })));
+  }
+  function measuredQualities(row, list, source) {
+    row.qualities = withLowerQualities(list, row.qualities);
+    row.measured = true; row.verified = source; row.doubtful = false;
   }
   function covers(release, selection) {
     var seasons = release.info && release.info.seasons;

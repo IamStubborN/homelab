@@ -96,10 +96,11 @@ test('timeout cancels automatic playback even if a native resolver eventually re
 test('online and torrent observations replace the same card without retaining previous-source fields', async t => {
   const h = setup(t); h.run('mods/HomelabSync/continue.js');
   h.start({card: h.movie, season: 2, episode: 3, timeline: {hash: '123'}, homelab_torrent_hash: 'a'.repeat(40), homelab_file_index: 3});
-  h.video().currentTime = 20; h.videoEvent('timeupdate'); h.calls[0].finish({success: true}); await flush();
+  h.video().currentTime = 20; h.videoEvent('timeupdate'); h.calls[0].finish({success: true, observed: 1000, revision: 'r1'}); await flush();
   h.start({card: h.movie, season: 2, episode: 4, timeline: {hash: '456'}, homelab_online: h.item.online});
   h.video().currentTime = 30; h.videoEvent('timeupdate');
   const online = JSON.parse(h.calls.at(-1).options.body); assert.equal(online.kind, 'online'); assert.equal(online.torrent, null); assert.equal(online.index, 0); assert.equal(online.original, "Original's series");
+  assert.equal(online.baseRevision, 'r1');
   assert.equal(h.window.homelabContinue.list()[0].episode, 4); assert.equal(h.window.homelabContinue.list()[0].kind, 'online');
 });
 
@@ -135,6 +136,24 @@ test('common source selection uses exact provider/voice/episode without overwrit
   const next = c.toPlayElement(file(4)); assert.equal(next.homelab_online.provider, 'kinobase');
 });
 
+
+for (const selected of [1080, 2160]) {
+  test('quality reporting respects the ' + selected + 'p choice after native map narrowing', async t => {
+    const h = setup(t);
+    h.run('mods/HomelabSync/quality.js');
+    h.window.HomelabOnlineResume.select({provider: 'kinobase', identityVoice: 'Preferred', seasonIndex: 1}, h.movie, {season: 2, episode: 3}, selected);
+    const c = h.component(); await c.startSource();
+    const quality = {'2160p': '/uhd', '1080p': '/hd'};
+    const work = {...c.toPlayElement({...file(), qualitys: quality}), quality};
+    c.setDefaultQuality(work);
+    assert.equal(work.homelab_claimed, 2160);
+    Object.assign(h.video(), {videoWidth: 1920, videoHeight: 1080, paused: false});
+    h.start(work);
+    for (let i = 0; i < 18; i++) h.tick(5000);
+    const reports = h.calls.filter(call => call.options.method === 'POST' && call.url.includes('/quality'));
+    assert.equal(reports.length, selected === 2160 ? 1 : 0);
+  });
+}
 
 test('recovery selection resolves a fresh exact source and attaches position plus original duration once', async t => {
   const h = setup(t);
@@ -579,4 +598,75 @@ test('the season is placed once per list and left alone when unsure, for episode
   assert.equal(h.parsed.at(-1), 0, 'a season picked in this list stays');
   const resumed = await h.open(); h.choices.kinobase.season = 1; resumed.parse(seasons([1], [2], [3]));
   assert.equal(h.parsed.at(-1), 1, 'Continue brings its own season');
+});
+
+for (const withCursor of [false, true]) test('source selection keeps its position and predecessor across resolver delay ' +
+  (withCursor ? 'with picker context' : 'without picker context'), async t => {
+  const h = setup(t); h.run('mods/HomelabSync/continue.js');
+  const api = h.window.homelabContinue;
+  const saved = {...h.item, duration: 120, observed: 1000, revision: 'r1', kind: 'online', timeline: '123'};
+  api.load(); h.calls[0].finish({version: 1, items: [saved]}); await flush();
+  h.tick(15001);
+  const old = api.list()[0];
+  const recovery = {scope: h.sync.scope(), position: old.position, duration: old.duration};
+  if (withCursor) recovery.cursor = api.cursor(old.card, old.revision);
+  const refresh = async () => {
+    api.load();
+    h.calls.at(-1).finish({version: 1, items: [{...saved, position: 95, observed: 2000, revision: 'r2'}]}); await flush();
+  };
+  if (withCursor) await refresh();
+  h.window.HomelabOnlineResume.select({provider: 'kinobase', identityVoice: 'Preferred', seasonIndex: 1}, h.movie,
+    {season: 2, episode: 3}, 1080, recovery);
+  await h.component().startSource(); h.draw([file()]); h.render(); h.tick(0);
+  if (!withCursor) await refresh();
+  assert.equal(api.list()[0].position, 95);
+  h.resolve(); h.videoEvent('timeupdate');
+  const sent = JSON.parse(h.calls.at(-1).options.body);
+  assert.equal(sent.position, 71);
+  assert.equal(sent.baseRevision, 'r1');
+});
+
+for (const changeProfile of [true, false]) test('ordinary Lampac selection keeps its click owner and version, profile changed ' + changeProfile, async t => {
+  const h = setup(t); h.run('mods/HomelabSync/continue.js');
+  const api = h.window.homelabContinue;
+  const saved = {...h.item, duration: 120, observed: 1000, revision: 'r1', kind: 'online', timeline: '123'};
+  api.load(); h.calls[0].finish({version: 1, items: [saved]}); await flush();
+  h.tick(15001);
+  const c = h.plain(); await c.startSource();
+  const f = file(); let params;
+  c.draw([f], {onRender() { params = this; }, onEnter(chosen) {
+    c.getFileUrl(chosen, () => h.L.Player.play(c.toPlayElement(chosen)));
+  }});
+  h.render(); params.onEnter(f);
+  if (changeProfile) h.profile('b'); else api.load();
+  h.calls.at(-1).finish({version: 1, items: [{...saved, position: 95, observed: 2000, revision: 'r2'}]}); await flush();
+  h.resolve(); h.video().currentTime = 55; h.videoEvent('timeupdate');
+  if (changeProfile) {
+    assert.equal(h.work(), null);
+    assert.equal(h.calls.some(call => call.options.method === 'POST'), false);
+  } else assert.equal(JSON.parse(h.calls.at(-1).options.body).baseRevision, 'r1');
+});
+
+test('after an automatic mismatch, manual Lampac Enter is reusable and ignores an A to B to A resolver', async t => {
+  const h = setup(t); h.run('mods/HomelabSync/continue.js');
+  const api = h.window.homelabContinue;
+  const saved = {...h.item, duration: 120, observed: 1000, revision: 'r1', kind: 'online', timeline: '123'};
+  api.load(); h.calls[0].finish({version: 1, items: [saved]}); await flush();
+  const c = await h.open(saved), other = file(3, 'Other'); let params;
+  c.draw([other], {onRender() { params = this; }, onEnter(chosen) {
+    c.getFileUrl(chosen, () => h.L.Player.play(c.toPlayElement(chosen)));
+  }});
+  h.render(); h.tick(0);
+  assert.deepEqual(h.starts, ['timeout'], 'the mismatch callback ran');
+  params.onEnter(other);
+  h.profile('b'); h.profile('a'); h.resolve();
+  assert.equal(h.work(), null);
+  h.calls.at(-1).finish({version: 1, items: [saved]}); await flush();
+  for (const [position, predecessor, revision] of [[37, 'r1', 'r2'], [65, 'r2', 'r3']]) {
+    params.onEnter(other); h.resolve();
+    h.video().currentTime = position; h.videoEvent('timeupdate');
+    assert.equal(JSON.parse(h.calls.at(-1).options.body).baseRevision, predecessor);
+    h.destroy();
+    h.calls.at(-1).finish({success: true, observed: 2100 + position, revision}); await flush();
+  }
 });

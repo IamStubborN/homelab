@@ -9,7 +9,8 @@ its incremental `/timecode/changelog?since=` (including tombstones; truncated
 pages continue in the same pull). A full dump is repeated every six hours and on
 profile change; a Lampac without the changelog (no rows, or a client error such as
 404 on that route) falls back to dumps. The owned
-Continue Watching row additionally reads/writes `/homelab-sync/resume`, using
+Continue Watching row reads `GET /homelab-sync/resume` and writes
+`POST /homelab-sync/resume/v2`, using
 Lampac’s existing identity and profile namespace. It introduces no account system
 or direct connection to the native SQLite database.
 
@@ -37,6 +38,9 @@ URLs are not automatically converted to token routes. Never commit tokens.
   public Category maker for mobile layouts, TV navigation and pagination.
   Combine Lampac progress with CUB's event history; refetch CUB events on refresh,
   including rewatches. The open owned panel updates without a PWA reload.
+  A profile switch hides the entire old list immediately, closes its panel and
+  invalidates late callbacks. Server isolation still depends on the configured
+  Lampac identity and profile routing.
   Equivalent polls keep the same panel and focus. **Продолжить** always uses
   the latest resume position, even when its label stays the same.
   Background polls repaint the progress line of shown cards in place, so TV
@@ -92,7 +96,7 @@ episode and position, or the card when the picker is unavailable). Focus moves
 to a neighbour only when the card leaves the row. `window.homelabContinue` also
 exposes `watched(item)` and `resume(item, {choose: true})`.
 
-Records distinguish torrent and online sources. A newer observation replaces the
+Records distinguish torrent and online sources. An accepted save replaces the
 whole source for the same card, so switching from a torrent to online cannot leave
 the old torrent active. Legacy records without `kind` retain torrent semantics.
 Only clients with this extension can capture the source; progress without source
@@ -153,16 +157,30 @@ method contracts.
 
 The client observes progress every 15 seconds, on pause/preferences changes and
 player close. Unchanged paused playback keeps its original observation time.
-Writes share one request and retry after 5, 15 and 60 seconds; a visible warning
-marks failures. Foreground and profile changes refresh the owned row. The server
-reports older observations as `stale` (the client then keeps the server record),
-clamps a client stamp more than five minutes from its clock to its own time and
-returns the stored stamp, and rejects invalid identities and oversized requests
-(16 KiB, including chunked bodies). An unreadable store file is set aside as
+Transient errors retry after 5, 15 and 60 seconds, then every five minutes.
+Queued writes retain their original scope across navigation and profile switches.
+The queue lives in memory and is lost on app shutdown.
+
+For each card, send the last known `revision` as `baseRevision`, or `"0"` for
+a new record. The store checks this under the write lock for progress and
+dismissals alike. An exact replay of the current write returns the same
+revision even after clock correction. A conflicting save returns HTTP 200
+with `stale: true`. The client rereads the row and suspends automatic writes
+for that play until the user explicitly reopens playback. A new play can
+intentionally rewind. Timestamps outside five minutes of server time are
+clamped and no longer decide which version wins.
+
+The legacy POST route accepts only in-window progress for absent records or
+strictly newer observations of legacy records. Old clients cannot dismiss cards
+or replace v2 records. Update the server before loading new clients and reload
+older sessions. Both endpoints reject invalid identities and requests over
+16 KiB, including chunked bodies. An unreadable store file is set aside as
 `*.corrupt-<time>` and replaced, and at most 500 user/profile files are created (a new one beyond that is answered
 507, which clients retry; rejected writes are dropped and not shown as saved). Atomic JSON files under the existing writable
 `database/homelab-sync-resume/` bind retain at most 50 entries per hashed user/profile.
-The updater’s database snapshot therefore includes this state.
+Dismissals count toward this cap. After eviction a first-create request with
+`baseRevision: "0"` can recreate the card. The updater’s database snapshot
+includes this state.
 
 Captured records keep their source for their own episode. Native TimeCode can
 assign a new time to a stale paused player’s close, so:
@@ -206,6 +224,7 @@ updater's mount or config-hash checks.
 
 ```bash
 node --test lampa/tests/
+dotnet run --project lampa/tests/continue-store/ContinueStore.csproj --artifacts-path "$(mktemp -d)"
 python3 tests/lampac-optional-module-test.py
 # Against a separately started, isolated synthetic canary only:
 python3 tests/lampac-resume-api-test.py --container homelab-ux-check

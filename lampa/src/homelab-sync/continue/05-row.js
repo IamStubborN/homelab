@@ -198,6 +198,7 @@
     // tombstone semantics; focus moves to a neighbour only when the card leaves.
     function menu(item) {
       if (!L.Select || typeof L.Select.show !== 'function') return;
+      var owner = context(), revision = cursorFor(item.card).revision;
       var previous = L.Controller.enabled().name, tv = item.card.indexOf('tv_') === 0, shown = hasEpisode(item) ? episodeLabel(item.season, item.episode) : '';
       function back() { L.Controller.toggle(previous); }
       var options = [{title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true}];
@@ -207,7 +208,7 @@
         onBack: back,
         onSelect: function (choice) {
           back();
-          if (!choice || destroyed) return;
+          if (!choice || destroyed || context() !== owner || cursorFor(item.card).revision !== revision) return;
           var index = orderList.indexOf(item.card), neighbour = orderList[index + 1] || orderList[index - 1] || '';
           if (choice.action === 'source') return resume(item, {choose: true});
           focus.moved = true;
@@ -347,7 +348,7 @@
       resolve({title: 'Продолжить просмотр', results: [{}], params: {createInstance: function () { return new ResumeRow(params && params.activity && params.activity.component); }}});
       sync.pull(function () { load(); });
     }; }});
-  window.homelabContinue = {list: list, resume: resume, load: load, dismiss: dismiss,
+  window.homelabContinue = {list: list, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {

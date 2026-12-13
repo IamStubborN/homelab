@@ -15,7 +15,7 @@ function harness({ screen = false, missingApi = false } = {}) {
   let totalPages = 1, events = [], cubCards = [{ id: 42, name: 'Test', original_name: 'Test', watch_history: { watched_at: 1000 } }];
   const requests = [], timers = new Map(), storage = {}, components = {};
   const timelineEvents = bus(), activityEvents = bus(), changes = bus(), selectEvents = bus();
-  const account = { Permit: { sync: true, account: { profile: { id: 1, main: true } } }, Api: {
+  const account = { Permit: { access: true, sync: true, account: { id: 33, profile: { id: 1, main: true } } }, Api: {
     watchHistory(params, done) { done({ results: cubCards, total_pages: totalPages }); },
     watchHistoryCard(key, done) { historyCalls++; done(events.slice()); }
   } };
@@ -30,13 +30,22 @@ function harness({ screen = false, missingApi = false } = {}) {
       this.clear = () => {};
       this.silent = (url, done, fail) => requests.push({ url, done, fail });
     },
-    Timeline: { filename: () => 'file_view_' + account.Permit.account.profile.id, listener: timelineEvents,
+    Timeline: { filename: () => 'file_view' + (account.Permit.sync ? '_' + account.Permit.account.profile.id : ''), listener: timelineEvents,
       read() { readCount++; timelineEvents.emit('read', {}); }, update() { assert.fail('received progress must not echo writes'); } },
     Player: { opened: () => false, listener: bus() }, PlayerVideo: { listener: bus() }, Listener: activityEvents,
     Component: { add(name, value) { components[name] = value; } },
-    Maker: { make() { comp = { use(hooks) { this.hooks = hooks; }, build(data) { built = data; }, empty() { built = { results: [] }; } }; return comp; } },
+    Maker: { make() {
+      const body = {style: {}, children: []};
+      const component = {
+        body, html: {style: {}}, render() { return this.html; },
+        use(hooks) { this.hooks = hooks; },
+        build(data) { built = data; },
+        empty() { body.children.push('empty'); }
+      };
+      return comp = component;
+    } },
     Menu: { addButton(svg, name, action) { menu = action; return label(); } },
-    Activity: { own: () => true, refresh() { refreshCount++; }, push() {} }, Controller: { toggle() {} },
+    Activity: { own: () => true, refresh() { assert.fail('global refresh may affect another slide'); }, push() {} }, Controller: { toggle() {} },
     Select: { listener: selectEvents, opened: () => Boolean(selection), closeAll() { selection = null; }, show(value) { selection = value; selectEvents.emit('fullshow', { active: value }); } },
     Background: { change() {} }, Router: { call() {} },
     Api: { sources: { tmdb: { get(method, params, done) { done({ id: 43, name: 'Metadata', original_name: 'Metadata' }); } } } }
@@ -55,7 +64,14 @@ function harness({ screen = false, missingApi = false } = {}) {
     advance(n) { now += n; }, get cacheReads() { return cacheReads; },
     flush() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); },
     pull(done) { now += 10001; context.window.HomelabSync.pull(done); }, historyEvents(value) { events = value; }, cards(value) { cubCards = value; },
-    start() { new components.homelab_history({}); comp.hooks.onCreate.call(comp); return comp; },
+    start(configure) {
+      const component = new components.homelab_history({});
+      // Lampa attaches ActivitySlide after the component constructor returns.
+      component.activity = {refresh() { this.waiting = true; if (L.Activity.own(component)) refreshCount++; }};
+      if (configure) configure(component);
+      component.hooks.onCreate.call(component);
+      return component;
+    },
     open(card) { now += 10001; let hooks; comp.hooks.onInstance({ use(value) { hooks = value; } }, card); hooks.onEnter(); },
     resolve(rows, index = requests.length - 1, extra = {}) { requests[index].done({ rows, ...extra }); }
   };
@@ -139,14 +155,144 @@ test('a stable history selector resumes from the latest position, even if the la
   assert.equal(resumed.position, 234);
 });
 
-test('switching profiles immediately closes the old history panel', () => {
-  const h = harness({ screen: true }); h.start(); h.resolve([row(1)]);
+for (const sync of [true, false]) test('profile switch hides history with CUB sync ' + sync, () => {
+  const h = harness({ screen: true });
+  h.L.Account.Permit.sync = sync;
+  const comp = h.start(); h.resolve([row(1)]);
+  const url = h.sync.url('/homelab-sync/resume/v2'), scope = h.sync.scope();
   h.open(h.built.results[0]); h.resolve([row(1)]);
   assert.ok(h.selection);
   h.L.Account.Permit.account.profile = { id: 2, main: false };
   h.changes.emit('change', { name: 'account' });
   assert.equal(h.sync.rows().length, 0);
   assert.equal(h.selection, null);
+  assert.notEqual(h.sync.scope(), scope);
+  if (!sync) assert.equal(h.sync.url('/homelab-sync/resume/v2'), url, 'Lampac routing stays unchanged');
+  assert.equal(comp.body.style.display, 'none');
+  assert.equal(h.refreshes, 1);
+});
+
+function switchProfile(h, id) {
+  h.L.Account.Permit.account.profile = {id, main: id === 1};
+  h.changes.emit('change', {name: 'account'});
+}
+
+for (const missing of ['body', 'style', 'activity', 'refresh', 'throwing refresh']) {
+  test('incompatible history ' + missing + ' cannot leak cards or interrupt profile notifications', () => {
+    const h = harness({screen: true});
+    const comp = h.start(component => {
+      if (missing === 'body') delete component.body;
+      if (missing === 'style') delete component.body.style;
+      if (missing === 'activity') delete component.activity;
+      if (missing === 'refresh') delete component.activity.refresh;
+      if (missing === 'throwing refresh') component.activity.refresh = () => { throw Error('unsupported'); };
+    });
+    h.resolve([row(1)]);
+    let notified = 0;
+    h.sync.subscribe(() => notified++);
+    switchProfile(h, 2);
+    assert.equal(notified, 1);
+    assert.equal((comp.body?.style || comp.html.style).display, 'none');
+  });
+}
+
+test('a read-only category style falls back to hiding the rendered root', () => {
+  const h = harness({screen: true});
+  const comp = h.start(); h.resolve([row(1)]);
+  Object.freeze(comp.body.style);
+  let notified = 0;
+  h.sync.subscribe(() => notified++);
+  switchProfile(h, 2);
+  assert.equal(notified, 1);
+  assert.equal(comp.html.style.display, 'none');
+  assert.equal(h.refreshes, 1);
+});
+
+test('history never loads private data when no hideable container is available', () => {
+  const h = harness({screen: true});
+  h.start(component => { delete component.body; delete component.render; delete component.html; });
+  assert.equal(h.requests.length, 0);
+  switchProfile(h, 2);
+});
+
+test('returning to a profile cannot revive a previous dump or subscribe to its pending request', () => {
+  const h = harness({screen: true}); h.start();
+  switchProfile(h, 2); switchProfile(h, 1);
+  h.start(); h.resolve([row(1)], 0);
+  assert.equal(h.sync.rows().length, 0);
+  assert.equal(h.requests.length, 2);
+  h.resolve([row(2)], 1);
+  assert.equal(h.sync.rows()[0].hash, '2');
+});
+
+test('a retained inactive history drops stale pagination and card actions even after switching back', () => {
+  const h = harness({screen: true}); h.pages(2);
+  const comp = h.start(); h.resolve([row(1)]);
+  let actions, late;
+  const node = {};
+  comp.hooks.onInstance({use(value) { actions = value; }}, h.built.results[0]);
+  actions.onCreate.call({render: () => node});
+  h.L.Account.Api.watchHistory = (_, done) => { late = done; };
+  comp.hooks.onNext(() => assert.fail('obsolete page'), () => {});
+  h.L.Activity.own = () => false;
+  switchProfile(h, 2);
+  assert.equal(comp.activity.waiting, true, 'this slide refreshes on its next start');
+  assert.equal(comp.body.style.display, 'none');
+  assert.equal(h.refreshes, 0, 'unrelated activity stays open');
+  switchProfile(h, 1); late({results: [{id: 111, watch_history: {}}]});
+  actions.onEnter();
+  assert.equal(h.requests.length, 1);
+});
+
+test('queued and virtualized cards appended after a switch stay hidden in the old category', () => {
+  const h = harness({screen: true});
+  const comp = h.start(); h.resolve([row(1)]);
+  const old = h.built.results[0];
+  switchProfile(h, 2);
+  // Native Next drains chunks after scrolling. Creation precedes fragment insertion.
+  for (let i = 0; i < 6; i++) {
+    let actions;
+    const node = {};
+    comp.hooks.onInstance({use(value) { actions = value; }}, old);
+    actions.onCreate.call({render: () => node});
+    comp.body.children.push(node);
+  }
+  comp.body.children.push({poster: old.name}); // A virtual page is reattached.
+  assert.equal(comp.body.style.display, 'none');
+});
+
+test('same profile id in another CUB account invalidates history even with fixed Lampac routing', () => {
+  const h = harness({screen: true});
+  h.storage.lampac_profile_id = 'fixed';
+  const comp = h.start(); h.resolve([row(1)]);
+  const url = h.sync.url('/homelab-sync/resume/v2');
+  h.L.Account.Permit.account.id = 44;
+  switchProfile(h, 1);
+  assert.equal(h.sync.url('/homelab-sync/resume/v2'), url);
+  assert.equal(h.sync.rows().length, 0);
+  assert.equal(comp.body.style.display, 'none');
+});
+
+test('destroying a retained history cannot close the next profile’s panel', () => {
+  const h = harness({screen: true});
+  const old = h.start(); h.resolve([row(1)]);
+  switchProfile(h, 2);
+  h.start(); h.resolve([row(2)]);
+  h.open(h.built.results[0]); h.resolve([row(2)]);
+  assert.ok(h.selection);
+  old.hooks.onDestroy();
+  assert.ok(h.selection);
+});
+
+test('a stale metadata response cannot start more requests or rebuild a new history', () => {
+  const h = harness({screen: true}), pending = [];
+  h.L.Account.Api.watchHistory = (_, done) => done({results: Array.from({length: 6}, (_, i) => ({id: i + 1}))});
+  h.L.Api.sources.tmdb.get = (_, params, done) => pending.push(done);
+  h.start(); h.resolve([]);
+  assert.equal(pending.length, 4);
+  switchProfile(h, 2); switchProfile(h, 1);
+  pending[0]({title: 'old'});
+  assert.equal(pending.length, 4);
 });
 
 test('CUB-only episodes contribute to the card and panel count without duplicating rewatches', () => {
@@ -306,6 +452,23 @@ test('playback progress is saved on a lasting pause, when hidden and every 30 s 
   assert.deepEqual(saves.at(-1), [10, 300, 1000], 'saved as the app goes to the background');
   timeline.time = 400; timeline.waiting_for_user = true; h.flush(); assert.equal(saves.length, 4, 'not while Lampa asks where to continue');
   timeline.waiting_for_user = false; timeline.duration = Infinity; h.flush(); assert.equal(saves.length, 4, 'not a live stream');
+});
+
+for (const sync of [true, false]) test('pause, pagehide and periodic saves stop at the profile boundary with CUB sync ' + sync, () => {
+  const h = harness(), files = [];
+  h.L.Account.Permit.sync = sync;
+  const timeline = {time: 10, duration: 1000, handler() { files.push(h.L.Timeline.filename()); }};
+  h.L.Player.listener.emit('start', {timeline});
+  timeline.time = 80;
+  h.L.PlayerVideo.listener.emit('pause');
+  switchProfile(h, 2);
+  h.flush();
+  timeline.time = 110; h.events.emit('pagehide');
+  switchProfile(h, 1); h.flush();
+  assert.deepEqual(files, []);
+  h.L.Player.listener.emit('start', {timeline});
+  timeline.time = 180; h.flush();
+  assert.deepEqual(files, [h.L.Timeline.filename()]);
 });
 
 test('a pause just before the next episode starts does not write the next one', () => {

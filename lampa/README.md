@@ -65,6 +65,9 @@ Torrent selection passes the original parser result and full movie card to
 returning keeps collected results with Refresh. Native-frontend compatibility
 needs rechecking after upstream updates.
 
+A measured maximum preserves listed lower resolutions in the filters. Playing a
+lower rendition by choice does not reduce a known higher maximum.
+
 Rows without a quality are probed once the live discovery and every catalog page
 are done, two at a time, own-Lampac requests paced like catalog pages. Only the
 leading source of each card on screen is probed (at most 12 per search); the other
@@ -100,12 +103,14 @@ loader covers until then, and mid-play buffering after 700 ms, so short blips
 never flash; the card hides while a Lampa menu is open; GST recovery shows only while the picture is actually stuck. For
 torrents the card adds peers, download speed and read-ahead from Lampa's own
 TorrServer `/cache` request ("Торрент: 12 пиров · 3,4 МБ/с · буфер 40%"),
-polled at most every 2 seconds and only while the card is visible. The card
+polled at most every 2 seconds while the card is visible. Terminal failure
+stops polling and invalidates pending replies. The card
 hides as soon as playback progresses, also without a `playing` event.
 
 Retry and Other source appear on the card and in the player panel only after a
 fatal error or 30 seconds of stalled loading, including a start that never
 receives data and a seek that never completes; a user pause is not a stall.
+A stalled seek leaves the player open until the user chooses an action.
 After 20 seconds of preparation the card also suggests Other source. Retry is
 shown only when the current source can be retried and GST is not already
 recovering on its own, and Lampa's own switch to a reserve URL is not a failure.
@@ -119,9 +124,11 @@ the actions. Phase changes never produce notifications or raw error text,
 and recovery never switches automatically. Online play/pause and clicks on the
 video can also resume a buffered seek stuck
 for at least ten seconds while paused, even when Lampa's loading gate suppresses
-the native play event; this uses the same recovery and saved position. Fresh seeks
-and targets outside the buffer keep Lampa's normal controls. Online retry resolves a fresh
-URL from the same provider. Other source opens concrete online variants for the
+the native play event. Automatic recovery can reload a compatible stream once
+inside the player, keeping the saved position. A direct proxy URL or unsupported
+player waits for an explicit choice. Fresh seeks and targets outside the buffer
+keep Lampa's normal controls. A full online retry resolves a fresh URL from the
+same provider. Other source opens concrete online variants for the
 same episode and known voice. Exact voice labels rank first; whole-label aliases
 for a small set of known studios appear as clearly marked similar voices. They
 require explicit selection and do not promise equivalent cuts. Unknown or mixed
@@ -129,7 +136,8 @@ studio labels are never guessed. When no exact match exists, a direct Other voic
 button shows the number of concrete alternatives without discarding the episode
 or saved position. The existing voice menu remains available as well. Native protected
 provider fallbacks cannot guarantee that identity and are excluded from recovery.
-The old player is fully closed before resolution, including owned GST cleanup.
+For a user-requested lookup, the old player closes before resolution, including
+owned GST cleanup.
 Recovery transfers absolute seconds once; substantially different durations warn,
 and a version shorter than that position starts at zero. This does not align
 edits/cuts or add recovery controls to external Android players.
@@ -232,6 +240,10 @@ minute first. A remembered voice is applied automatically only in the first 45
 seconds after the first frame (90 seconds while an external rendition is being prepared); one found
 later is announced and left in the menu instead of reloading the video.
 
+When a switch reloads the video, readiness events restore the position and
+playback settings even after a load of more than a minute. A manual retry can
+reuse the original snapshot if the replacement failed before metadata arrived.
+
 ### Track menus
 
 The plugin draws Lampa's audio and subtitle menu items itself (Select's
@@ -266,7 +278,9 @@ allows only its own site (CORS). Lampa reads segments only when an episode
 starts, so a fresh start in the built-in player with nothing cached is held for
 at most 1.5 s (Back cancels it); torrents, an episode switch inside the player
 and external players are never held and only fill the cache, and the next
-episode is looked up 20 s into the current one. Only the TMDB/IMDb/MAL id,
+episode is looked up 20 s into the current one. A new play supersedes any
+pending start. Closing the player or reaching a terminal error cancels the
+next-episode timer and any pending prefetch. Only the TMDB/IMDb/MAL id,
 season and episode leave the device. Answers are kept 12 h, misses 6 h.
 Lampa's player setting «Интро и другое» decides between skipping
 automatically and showing the button.
@@ -274,7 +288,10 @@ automatically and showing the button.
 ## Torrent voices from audio tracks
 
 When a seeded torrent card (3 or more seeds) in «Общий» names no voice in its
-title or parser data, dwelling on it for 1.2 s asks
+title, parser data or session cache, press Right or long-press the card and choose
+**Определить озвучки**. The menu explains that TorrServer will connect to the
+swarm. Focus, hovering and opening the menu send no request. Selecting the
+action shows progress and calls
 `GET /homelab-media/voices?link=<magnet>&title=…`. The sidecar accepts only
 `magnet:` links and the plugin's `X-Homelab-Voices: 1` header (a foreign page
 cannot send it without a CORS preflight), hands TorrServer a magnet rebuilt from
@@ -282,8 +299,8 @@ the hash and its http/udp trackers only (no web seeds or exact sources), adds
 the release without saving it to its database, waits up to 30 s for the file list, probes the largest video's audio
 tags and takes the folder names of its external audio files. The card then shows
 those voices and the track languages. One release at a time (429 otherwise);
-503 while TorrServer still looks for peers, asked again on a later focus;
-answers are kept a day, failures 10 minutes. The release appears in TorrServer's
+503 while TorrServer still looks for peers. Retry requires another explicit action.
+Sidecar answers are kept a day, failures 10 minutes. The release appears in TorrServer's
 list until TorrServer drops it as inactive.
 
 ## Provider statistics

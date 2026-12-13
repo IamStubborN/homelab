@@ -7,7 +7,7 @@
     var probeQueue = [], probing = 0, probes = 0, leaders = 0, probeUrls = {}, probed = {}, PROBE_TTL = 30 * 60000;
     function probeApply(row, value) {
       if (value.unavailable) row.unavailable = true;
-      else { row.qualities = value.qualities.slice(); row.measured = true; row.verified = 'probe'; }
+      else measuredQualities(row, value.qualities, 'probe');
     }
     function probeCached(key) {
       var entry = probeCache.values[key];
@@ -17,8 +17,13 @@
     function probeable(row, raw) {
       // Without a native AbortController a hung or media response could not be stopped: skip probing entirely.
       // A claimed quality is checked too: sources name heights their stream does not have.
-      if (row.native || row.measured || typeof raw !== 'string' || !raw || !window.AbortController) return;
+      if (row.native || typeof raw !== 'string' || !raw || !window.AbortController) return;
       var key = scope + '\n' + row.provider + '\n' + raw, cached = probeCached(key);
+      // An earlier household fact supplies the maximum only. Keep the resolver's lower options.
+      if (row.measured) {
+        if (cached && cached.qualities) row.qualities = withLowerQualities(row.qualities, cached.qualities);
+        return;
+      }
       if (cached) return probeApply(row, cached);
       probeUrls[row.key] = {url: raw, key: key};
     }
@@ -84,7 +89,8 @@
     function probeJob(job, raw, hop, declared) {
       var row = job.row;
       function settle(list) {
-        probeRemember(job.key, {qualities: list}); row.qualities = list; row.measured = true; row.verified = 'probe'; row.doubtful = false;
+        var value = {qualities: withLowerQualities(list, declared)};
+        probeRemember(job.key, value); probeApply(row, value);
         if (Q && row.kind === 'online' && !row.native) Q.report(movie, row.provider, factSeason(), row.factVoice || '', row.claimed || 0, list[0], 'probe');
         notify();
       }
@@ -93,7 +99,7 @@
       function asDeclared(list) {
         list = list || declared; if (!live() || !list || !list.length || row.measured) return;
         if (!row.claimed) return settle(list);
-        row.qualities = list.slice(); notify();
+        row.qualities = withLowerQualities(list, row.qualities); notify();
       }
       return probeFetch(raw, row.provider).then(function (result) {
         if (!live()) return;
@@ -116,8 +122,8 @@
           if (!json.accsdb && /not\s*found|не\s*найден|удал[её]н|removed|deleted|нет\s+видео|no\s+video/i.test(typeof json.error === 'string' ? json.error : '')) { row.unavailable = true; notify(); }
           return;
         }
-        var best = /^\s*#EXTM3U/.test(result.text) ? hlsQuality(result.text) : 0;
-        if (best) settle([best]); else asDeclared();
+        var variants = /^\s*#EXTM3U/.test(result.text) ? hlsQualities(result.text) : [];
+        if (variants.length) settle(variants); else asDeclared();
       });
     }
     // A row is probed as soon as its own provider has no catalog page left, not after the whole search.

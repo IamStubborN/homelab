@@ -233,6 +233,7 @@
       if (!state.preparing) return;
       state.preparing.abort.abort();
       clearTimeout(state.preparing.timer);
+      clearTimeout(state.preparing.timeout);
       var track = state.preparing.track;
       state.preparing = null;
       clearTimeout(state.prepareTick);
@@ -245,40 +246,54 @@
     function prepareExternal(state, track, automatic) {
       if (state.preparing && state.preparing.track === track) return;
       cancelPreparation(state);
-      var preparing = state.preparing = {track: track, abort: new AbortController(), timer: null, started: Date.now(), deadline: Date.now() + 120000};
+      var limit = 120000;
+      var video = Lampa.PlayerVideo.video();
+      if (!video) return;
+      watchAudioVideo(state, video);
+      var preparing = state.preparing = {track: track, abort: new AbortController(), timer: null, started: Date.now()};
       track.prepareFailed = false;
       if (!automatic) notify('Готовлю озвучку «' + audioName(track) + '»…');
-      function attempt() {
+      function fail(error) {
         if (state.preparing !== preparing) return;
+        track.prepareFailed = true;
+        // The panel marked the chosen item; the previous track still plays.
+        markSelected(state);
+        cancelPreparation(state);
+        console.warn('Homelab external audio:', error.message);
+        report('audio-external-failed', {track: track.label, reason: error.message}, state.work);
+        notify('Не удалось подготовить озвучку «' + audioName(track) + '»');
+      }
+      function expire() { fail(new Error('Preparation timed out')); }
+      // A suspended tab can receive a response or retry before its overdue timeout.
+      function inTime() {
+        if (state.preparing !== preparing) return false;
+        if (active !== state || Lampa.Player.playdata() !== state.work || Lampa.PlayerVideo.video() !== video || video.error) {
+          stopAudioSwitch(state);
+          return false;
+        }
+        if (Date.now() < preparing.started + limit) return true;
+        expire();
+        return false;
+      }
+      function attempt() {
+        if (!inTime()) return;
         paintTrack(state, track);
         window.fetch(new URL(externalUrl(track), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
-          if (state.preparing !== preparing) return;
+          if (!inTime()) return;
           if (response.ok) {
-            state.preparing = null;
-            clearTimeout(state.prepareTick);
             track.ready = true;
-            paintTrack(state, track);
+            cancelPreparation(state);
             if (automatic && Date.now() >= state.autoUntil + AUTO_PREPARE_MS - AUTO_APPLY_MS) return lateTrack(state, track);
             return selectTrack(state, track, true);
           }
-          if ((response.status === 503 || response.status === 429) && Date.now() < preparing.deadline) {
+          if (response.status === 503 || response.status === 429) {
             preparing.timer = setTimeout(attempt, response.status === 429 ? 10000 : 2000);
             return;
           }
           throw new Error('HTTP ' + response.status);
-        }).catch(function (error) {
-          if (error.name === 'AbortError' || state.preparing !== preparing) return;
-          state.preparing = null;
-          clearTimeout(state.prepareTick);
-          track.prepareFailed = true;
-          console.warn('Homelab external audio:', error.message);
-          report('audio-external-failed', {track: track.label, reason: error.message}, state.work);
-          // The panel marked the chosen item; the previous track still plays.
-          markSelected(state);
-          paintTrack(state, track);
-          notify('Не удалось подготовить озвучку «' + audioName(track) + '»');
-        });
+        }).catch(fail);
       }
+      preparing.timeout = setTimeout(expire, limit);
       attempt();
     }
 

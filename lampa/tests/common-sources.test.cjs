@@ -416,7 +416,7 @@ test('rows without quality learn the real height from the source once the catalo
   assert.equal(row('Studio B').unavailable, true);
   // HLS master: a cinema crop still counts as 1080p.
   await h.finish('/proxy/c.m3u8', '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x534\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=1920x800\nhigh.m3u8\n');
-  assert.deepEqual(Array.from(row('Studio C').qualities), [1080]);
+  assert.deepEqual(Array.from(row('Studio C').qualities), [1080, 720]);
   // A direct file is never downloaded and stays unknown.
   await h.finish('/proxy/d.mp4', {__type: 'video/mp4'});
   assert.deepEqual(Array.from(row('Studio D').qualities), []); assert.ok(!row('Studio D').unavailable);
@@ -538,16 +538,21 @@ test('probes start once their provider has no catalog pages left and share its p
 
 test('measured results are cached for the session, so a reopened picker does not probe again', async t => {
   const h = setup(t), row = await probeFixture(h, [['Studio A', '/lite/one/video?f=a']]);
-  await h.finish('/lite/one/video', {quality: {'1080p': '/x'}});
+  await h.finish('/lite/one/video', {url: '/proxy/top.m3u8', quality: {'2160p': '/proxy/top.m3u8', '1080p': '/lower'}});
+  await h.finish('/proxy/top.m3u8', '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=3840x2160\ntop.m3u8\n');
+  assert.deepEqual(Array.from(row('Studio A').qualities), [2160, 1080]);
   assert.equal(row('Studio A').measured, true); h.search.cancel();
-  const again = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
-  again.start(); await flush();
-  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'probe');
-  h.tick(5000); await flush();
-  assert.equal(h.requests.filter(r => r.url.pathname === '/lite/one/video').length, 1, 'no second probe');
-  const cached = again.rows.find(r => r.voice === 'Studio A');
-  assert.deepEqual(Array.from(cached.qualities), [1080]); assert.equal(cached.measured, true);
-  again.cancel();
+  for (const height of [0, 2160, 1440]) {
+    if (height) h.window.HomelabQuality = {load: async () => ({}), fact: () => ({height, source: 'probe'})};
+    const again = new h.window.HomelabSources.Search(h.movie, h.selection, () => {}, {fresh: true});
+    again.start(); await flush();
+    await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'probe');
+    again.probe(again.rows); h.tick(5000); await flush();
+    assert.equal(h.requests.filter(r => r.url.pathname === '/lite/one/video').length, 1, 'no second probe');
+    const cached = again.rows.find(r => r.voice === 'Studio A');
+    assert.deepEqual(Array.from(cached.qualities), [height || 2160, 1080]); assert.equal(cached.measured, true);
+    again.cancel();
+  }
 });
 
 test('a probe whose address cannot be built still releases its slot', async t => {
@@ -669,15 +674,17 @@ test('a seeded torrent without a named voice learns it from its audio tracks onc
   again.cancel();
 });
 
-test('a release still looking for peers is asked again on a later focus', async t => {
+test('a release still looking for peers is retried only by explicit request', async t => {
   const h = setup(t); await h.start();
   h.parser[0].done({Results: [{Title: 'Series S02 1080p', MagnetUri: 'magnet:?xt=urn:btih:' + 'd'.repeat(40), Seeders: 9}]});
   const row = h.search.rows[0];
   h.search.voices(row);
   h.requests.find(r => r.url.pathname === '/homelab-media/voices').finish({__status: 503, error: 'preparing'}); await flush(); await flush();
-  assert.equal(row.voiceProbe, '');
-  h.tick(15000); await flush();
-  assert.equal(h.requests.filter(r => r.url.pathname === '/homelab-media/voices').length, 2, 'asked again by itself after 15 s');
+  h.tick(30000); await flush();
+  assert.equal(h.requests.filter(r => r.url.pathname === '/homelab-media/voices').length, 1);
+  assert.equal(row.voiceProbe, 'failed');
+  assert.equal(h.search.voices(row), true);
+  assert.equal(h.requests.filter(r => r.url.pathname === '/homelab-media/voices').length, 2);
   assert.equal(row.voiceProbe, 'pending');
   h.search.cancel();
 });
@@ -739,4 +746,27 @@ test('releases name their subtitles from ffprobe streams or the title', t => {
 test('one subtitle label may name several languages', t => {
   const h = setup(t), describe = h.window.HomelabSources.describeRelease;
   assert.equal(describe({Title: 'Show', ffprobe: [{codec_type: 'subtitle', tags: {title: 'Russian, English'}}]}).subtitles.langs, 'RU · EN');
+});
+
+test('cancellation and timeout release manual track checks even when the TV ignores abort', async t => {
+  const h = setup(t, {noAbort: true}); await h.start();
+  h.parser[0].done({Results: [{Title: 'Series S02', MagnetUri: 'magnet:?xt=urn:btih:' + 'd'.repeat(40), Seeders: 9}]});
+  await h.finish('/lite/events', []);
+  const row = h.search.rows[0];
+  assert.ok(h.search.voices(row));
+  const pending = h.requests.at(-1);
+  h.search.cancel();
+  const next = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
+  next.start();
+  assert.ok(next.cachedAt);
+  assert.ok(next.voices(next.rows[0]), 'the cached row is not stuck pending');
+  pending.finish({voices: ['Obsolete'], languages: []}); await flush();
+  assert.equal(next.rows[0].voiceProbe, 'pending');
+  h.tick(90000); await flush();
+  assert.equal(next.rows[0].voiceProbe, 'failed');
+  h.requests.at(-1).finish({voices: ['Late'], languages: []}); await flush();
+  assert.equal(next.rows[0].voice, 'Озвучка не указана');
+  assert.ok(next.voices(next.rows[0]));
+  assert.equal(next.rows[0].voiceProbe, 'pending', 'neither obsolete result entered the cache');
+  next.cancel();
 });

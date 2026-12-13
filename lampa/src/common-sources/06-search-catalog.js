@@ -148,42 +148,41 @@
     }
     this.cancel = function () {
       if (alive && started && (self.onlinePending || self.torrentPending)) self.interrupted = true;
+      voiceEnabled = false;
       alive = false; timers.forEach(clearTimeout); clearTimeout(parserTimer); requests.forEach(function (abort) { abort.abort(); }); queue = []; voiceQueue = []; probeQueue = [];
       if (parserOwner === self && parserPending) L.Parser.clear();
       if (parserOwner === self) parserOwner = null;
       parserPending = false;
       self.onlinePending = false; self.torrentPending = false;
     };
-    // A focused torrent whose title and tracker name no voice: the lampa-media sidecar adds the release
-    // to TorrServer and reads its audio tracks. Only on request, one release at a time, seeded ones.
-    var voiceBusy = false, lastVoiceRow = null;
+    // Returning from playback leaves a cancelled catalog on screen. Enable manual checks
+    // on those rows without waking its old requests, timers or probes.
+    var voiceBusy = false, voiceEnabled = true;
+    this.resumeVoices = function () { voiceEnabled = true; };
     this.voices = function (row) {
-      var release = row && row.release, link = release && release.MagnetUri, key = magnetKey(link);
-      if (!live() || !release || !key || voiceBusy || row.voiceProbe || row.described && row.described.voices.length || (Number(release.Seeders) || 0) < MIN_SEEDS) return false;
-      if (releaseVoiceCache[key]) { applyReleaseVoices(row, releaseVoiceCache[key]); notify(); return true; }
+      if (!voiceEnabled || scope !== sync.scope() || self.rows.indexOf(row) < 0 || voiceBusy || !canReadVoices(row)) return false;
+      var release = row.release, link = release.MagnetUri, key = magnetKey(link);
+      if (releaseVoiceCache[key]) { applyReleaseVoices(row, releaseVoiceCache[key]); changed(self); return true; }
       var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, 90000), url = new URL('/homelab-media/voices', window.location.href);
       url.searchParams.set('link', link); url.searchParams.set('title', String(release.Title).slice(0, 150));
-      voiceBusy = true; row.voiceProbe = 'pending'; lastVoiceRow = row; requests.push(abort); notify();
+      voiceBusy = true; row.voiceProbe = 'pending'; requests.push(abort); changed(self);
       function strings(list) { return Array.isArray(list) ? list.filter(function (item) { return typeof item === 'string' && item.trim(); }).slice(0, 12) : []; }
-      always(fetch(url.href, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: {'X-Homelab-Voices': '1'}}).then(function (response) {
-        // 503: TorrServer is still looking for peers; a later focus asks again.
-        if (response.status === 503 || response.status === 429) return null;
+      function finish(data) {
+        voiceBusy = false; clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
+        if (!voiceEnabled || scope !== sync.scope()) { row.voiceProbe = ''; return; }
+        if (data && Array.isArray(data.voices) && Array.isArray(data.languages)) {
+          var value = {voices: strings(data.voices), languages: strings(data.languages)};
+          releaseVoiceCache[key] = value;
+          applyReleaseVoices(row, value);
+        } else row.voiceProbe = 'failed';
+        changed(self);
+      }
+      // Old TV fetch implementations ignore abort, so settle synchronously and ignore late answers.
+      abort.signal.addEventListener('abort', function () { finish(null); }, {once: true});
+      fetch(url.href, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: {'X-Homelab-Voices': '1'}}).then(function (response) {
         if (!response.ok) throw new Error('voices');
         return response.text().then(function (text) { return JSON.parse(text); });
-      }).then(function (data) {
-        if (!data) {
-          // Still preparing: TorrServer keeps fetching, so ask again while this card stays the last asked.
-          row.voiceProbe = ''; row.voiceAttempts = (row.voiceAttempts || 0) + 1;
-          if (row.voiceAttempts < 3) { var again = setTimeout(function () { if (lastVoiceRow === row) self.voices(row); }, 15000); timers.push(again); }
-          return;
-        }
-        var value = {voices: strings(data.voices), languages: strings(data.languages)};
-        releaseVoiceCache[key] = value;
-        applyReleaseVoices(row, value);
-      }, function () { row.voiceProbe = 'failed'; }), function () {
-        voiceBusy = false; clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
-        if (live()) { remember(); notify(); }
-      });
+      }).catch(function () { return null; }).then(function (data) { if (!abort.signal.aborted) finish(data); });
       return true;
     };
     this.start = function () {

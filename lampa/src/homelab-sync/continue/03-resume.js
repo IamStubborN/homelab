@@ -63,7 +63,7 @@
   // instead of the captured source.
   function resume(item, options) {
     cancelResume();
-    var key = context();
+    var key = context(), selected = sourceCursor(item.card, item.revision);
     if (L.Player.opened()) return L.Noty.show('Сначала закройте текущий просмотр');
     var owner = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null;
     function owned(intent) { return resumeIntent === intent && context() === key && !L.Player.opened() && (!L.Activity || typeof L.Activity.active !== 'function' || L.Activity.active() === owner); }
@@ -81,7 +81,7 @@
         if (notice) L.Noty.show(notice);
         var movie = value || card(item), picker = window.HomelabSources;
         delete movie.params;
-        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie)) return;
+        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie, selected)) return;
         L.Router.call('full', movie);
       }
       intent.timer = setTimeout(function () { open(null); }, 5000);
@@ -95,11 +95,12 @@
     if (options && options.choose) return chooseSource('');
     if (item.kind === 'online' && item.online) {
       var onlineIntent = intentNew(), settled = false;
+      onlineIntent.card = item.card; onlineIntent.cursor = selected;
       var unavailable = function (value) {
         if (!owned(onlineIntent)) return;
         cancelResume();
         var movie = value || card(item), picker = window.HomelabSources;
-        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie)) return;
+        if (picker && typeof picker.resume === 'function' && picker.resume(item, movie, selected)) return;
         L.Router.call('full', movie);
       };
       var launchOnline = function (value) {
@@ -108,7 +109,7 @@
         var adapter = window.HomelabOnlineResume, launched = false;
         // Once the native component is shown the user stays there: a failure
         // only explains what to choose instead of navigating away.
-        try { launched = adapter && adapter.resume(item, value || card(item), function (reason) { if (resumeIntent === onlineIntent) cancelResume(); onlineFailed(reason); }); } catch (_) {}
+        try { launched = adapter && adapter.resume(item, value || card(item), function (reason) { if (resumeIntent === onlineIntent) cancelResume(); onlineFailed(reason); }, {cursor: selected}); } catch (_) {}
         if (L.Activity && typeof L.Activity.active === 'function') owner = L.Activity.active();
         if (!launched) unavailable(value);
       };
@@ -152,7 +153,10 @@
       }
       // The saved file (or the next episode) is what the user means: play it,
       // with the release's other files as the player playlist.
-      function offer(playlist, chosen) { L.Player.play(chosen); L.Player.playlist(playlist); }
+      function offer(playlist, chosen) {
+        playlist.forEach(function (work) { rememberStart(work, selected); });
+        L.Player.play(chosen); L.Player.playlist(playlist);
+      }
       var stored = data.data;
       try { if (typeof stored === 'string') stored = JSON.parse(stored); } catch (_) { stored = null; }
       var value = fullCard(item, stored && stored.movie);

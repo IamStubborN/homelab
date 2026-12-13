@@ -42,7 +42,7 @@ public class HomelabSyncController : BaseController
         catch { return ""; }
     }
 
-        [HttpGet, Route("homelab-sync/resume")]
+    [HttpGet, Route("homelab-sync/resume")]
     public ActionResult Resume()
     {
         Response.Headers["Cache-Control"] = "no-store";
@@ -51,7 +51,13 @@ public class HomelabSyncController : BaseController
     }
 
     [HttpPost, Route("homelab-sync/resume")]
-    public async Task<ActionResult> SaveResume()
+    public Task<ActionResult> SaveResume() => StoreResume(true);
+
+    // A separate route prevents an old server silently ignoring the precondition.
+    [HttpPost, Route("homelab-sync/resume/v2")]
+    public Task<ActionResult> SaveVersionedResume() => StoreResume(false);
+
+    async Task<ActionResult> StoreResume(bool legacy)
     {
         Response.Headers["Cache-Control"] = "no-store";
         if (requestInfo.user_uid == null) return Unauthorized();
@@ -68,10 +74,10 @@ public class HomelabSyncController : BaseController
         ResumeItem item;
         try { item = JsonSerializer.Deserialize<ResumeItem>(buffer.AsSpan(0, count)); }
         catch (JsonException) { return BadRequest(); }
-        var result = ResumeStore.Save(DataArea.Compose(requestInfo.user_uid, Request.Query["profile_id"]), item);
+        var result = ResumeStore.Save(DataArea.Compose(requestInfo.user_uid, Request.Query["profile_id"]), item, legacy);
         if (result == null) return BadRequest();
         if (result.full) return StatusCode(507);
-        return Json(new { success = true, stale = result.stale, result.observed });
+        return Json(new { success = true, stale = result.stale, result.observed, result.revision });
     }
 
     [HttpGet, Route("homelab-sync/quality")]

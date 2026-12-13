@@ -13,7 +13,7 @@
   if (!sync || window.homelabHistoryInstalled) return;
   if (!L.Maker || !L.Maker.make || !L.Component || !L.Component.add || !L.Menu ||
       !L.Menu.addButton || !L.Select || !L.Select.listener || !L.Select.opened || !L.Select.closeAll ||
-      !L.Controller || !L.Controller.toggle || !L.Background || !L.Utils.cardImgBackground || !L.Utils.secondsToTimeHuman || !L.Noty || !L.Activity || !L.Activity.own || !L.Activity.refresh || !L.Account.Api ||
+      !L.Controller || !L.Controller.toggle || !L.Background || !L.Utils.cardImgBackground || !L.Utils.secondsToTimeHuman || !L.Noty || !L.Activity || !L.Activity.own || !L.Account.Api ||
       !L.Account.Api.watchHistory || !L.Account.Api.watchHistoryCard || !L.Api || !L.Api.sources || !L.Api.sources.tmdb ||
       !L.Api.sources.tmdb.get || !L.Router || !L.Router.call || !window.$) {
     console.warn('Homelab history screen disabled: incompatible extension API');
@@ -127,10 +127,9 @@
     if (scope !== cacheScope) { cachedPages = {}; metadata = {}; cacheScope = scope; closePanel(); }
     return scope;
   }
-  function loadPage(page, done) {
-    var scope = resetScope();
+  function loadPage(page, current, done) {
     function build(data) {
-      if (sync.scope() !== scope) return done(new Error('profile'));
+      if (!current()) return;
       var cards = (data.results || []).map(function (card) {
         var copy = Object.assign({}, card); copy.homelab_key = cardKey(copy); return copy;
       });
@@ -150,30 +149,31 @@
       var pending = cards.filter(function (card) { return !card.watch_history && !metadata[card.homelab_key]; });
       var next = 0, running = 0;
       function finish() {
-        if (sync.scope() !== scope) return done(new Error('profile'));
+        if (!current()) return;
         cards = cards.map(function (card) { return Object.assign({}, card, metadata[card.homelab_key] || {}, { homelab_key: card.homelab_key, watch_history: card.watch_history }); });
         cards.forEach(function (card) { card.homelab_last = Math.max(newest(snapshot(card.homelab_key)), card.watch_history && card.watch_history.watched_at || 0); card.homelab_summary = summary(card); card.homelab_line = latest(card); });
         cards.sort(function (a, b) { return b.homelab_last - a.homelab_last; });
-        done(null, { results: cards, page: page, total_pages: data.total_pages || 1 });
+        done({ results: cards, page: page, total_pages: data.total_pages || 1 });
       }
       function worker() {
+        if (!current()) return;
         if (next === pending.length && !running) return finish();
         while (running < 4 && next < pending.length) {
           var card = pending[next++]; running++;
           (function (item) {
-            function complete(value) { if (value && sync.scope() === scope) metadata[item.homelab_key] = value; running--; worker(); }
+            function complete(value) { if (value && current()) metadata[item.homelab_key] = value; running--; worker(); }
             L.Api.sources.tmdb.get(item.homelab_key.replace('_', '/'), {}, complete, function () { complete(); });
           })(card);
         }
       }
       worker();
     }
-    L.Account.Api.watchHistory({ page: page, group: 'card' }, function (data) { if (sync.scope() === scope) cachedPages[page] = data; build(data); }, function () { build(cachedPages[page] || { results: [] }); });
+    L.Account.Api.watchHistory({ page: page, group: 'card' }, function (data) { if (current()) cachedPages[page] = data; build(data); }, function () { build(cachedPages[page] || { results: [] }); });
   }
   function closePanel() { if (panel) { panel.closed = true; if (panel.visible) L.Select.closeAll(); panel = null; } generation++; }
-  function showPanel(card) {
+  function showPanel(card, owner) {
     closePanel();
-    panel = { card: card, events: [], selection: null, visible: false, scope: sync.scope(), id: generation };
+    panel = { owner: owner, card: card, events: [], selection: null, visible: false, scope: sync.scope(), id: generation };
     refreshPanel(panel);
   }
   function refreshPanel(state, fresh) {
@@ -229,8 +229,9 @@
         });
         if (state.visible) L.Select.closeAll();
         state.selection = { title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
-          onBack: function () { closePanel(); L.Controller.toggle('content'); },
+          onBack: function () { if (panel === state) { closePanel(); L.Controller.toggle('content'); } },
           onSelect: function (item) {
+            if (panel !== state || state.scope !== sync.scope()) return;
             closePanel(); L.Controller.toggle('content');
             if (item.resume) window.homelabContinue.resume(state.resume); else if (item.open) L.Router.call('full', state.card);
           }
@@ -246,20 +247,38 @@
   function History(object) {
     var comp = L.Maker.make('Category', object, function (helper) { return helper.toggle(helper.MASK.base, 'Pagination'); });
     var destroyed = false, loading = false, page = 1, shown = {}, labels = {};
+    var scope = resetScope(), obsolete = false, containerStyle;
+    function current() { return !destroyed && !obsolete && scope === sync.scope(); }
     function read(done) {
       loading = true;
-      loadPage(page, function (error, data) {
+      loadPage(page, current, function (data) {
         loading = false;
-        if (destroyed) return;
-        if (error) return done(error);
-        done(null, data);
+        done(data);
       });
     }
     // Background polls repaint visible progress in place; rebuilding the
     // activity would reset TV focus, scroll and pagination.
     var unsubscribe = sync.subscribe(function () {
-      resetScope();
-      if (destroyed || loading || !L.Activity.own(comp)) return;
+      if (destroyed || obsolete) return;
+      if (resetScope() !== scope) {
+        // Category may still append queued chunks and reattach virtual pages.
+        // Hide their container until this slide is rebuilt, even if it is paused.
+        obsolete = true;
+        labels = {}; shown = {};
+        unsubscribe();
+        try {
+          if (containerStyle) containerStyle.display = 'none';
+        } catch (error) {
+          try { comp.render(true).style.display = 'none'; }
+          catch (ignored) { console.warn('Homelab history container could not be hidden'); }
+        }
+        // Some clients lack slide refresh. Leave the old screen hidden until reopened.
+        try {
+          if (comp.activity && typeof comp.activity.refresh === 'function') comp.activity.refresh();
+        } catch (error) { console.warn('Homelab history slide refresh failed'); }
+        return;
+      }
+      if (loading || !L.Activity.own(comp)) return;
       if (panel) { if (panel.visible) refreshPanel(panel, true); return; }
       Object.keys(labels).forEach(function (key) {
         var entry = labels[key], text = summary(entry.card), line = latest(entry.card);
@@ -271,22 +290,33 @@
     });
     comp.use({
       onCreate: function () {
-        var self = this; loading = true;
+        if (!current()) return;
+        // Lampa attaches the slide after construction. Capture a hideable container
+        // now, before requesting personal data, even if a later teardown drops body.
+        var self = this, container = comp.body;
+        if ((!container || !container.style) && typeof comp.render === 'function') container = comp.render(true);
+        containerStyle = container && container.style;
+        if (!containerStyle) {
+          obsolete = true; unsubscribe();
+          self.empty();
+          console.warn('Homelab history disabled: missing category container');
+          return;
+        }
+        loading = true;
         sync.pull(function (error) {
-          if (destroyed) return;
+          if (!current()) return;
           if (error && sync.rows().length) L.Noty.show('История не обновлена: показаны последние полученные данные');
           if (error && !sync.rows().length) { loading = false; self.empty(); L.Noty.show('История дома временно недоступна'); return; }
-          read(function (failure, data) {
-            if (failure) return self.empty();
+          read(function (data) {
             data.results.forEach(function (card) { shown[card.homelab_key] = true; });
             if (data.results.length) self.build(data); else self.empty();
           });
         });
       },
       onNext: function (resolve, reject) {
+        if (!current()) return reject();
         page++;
-        read(function (error, data) {
-          if (error) return reject();
+        read(function (data) {
           data.results = data.results.filter(function (card) { if (shown[card.homelab_key]) return false; shown[card.homelab_key] = true; return true; });
           resolve(data);
         });
@@ -294,17 +324,18 @@
       onInstance: function (item, card) {
         item.use({
           onCreate: function () {
+            if (!current()) return;
             var root = $(this.render()), entry = {card: card, line: label('').addClass('homelab-history-progress'), when: label('').addClass('homelab-history-when'),
               bar: $('<div class="homelab-history-bar"><div></div></div>')};
             entry.stamp = JSON.stringify([card.homelab_summary, card.homelab_line || latest(card), ago(card.homelab_last)]);
             labels[card.homelab_key] = entry; paintCard(entry);
             root.append(entry.line).append(entry.when); root.find('.card__view').append(entry.bar);
           },
-          onEnter: function () { showPanel(card); },
-          onFocus: function () { L.Background.change(L.Utils.cardImgBackground(card)); }
+          onEnter: function () { if (current()) showPanel(card, comp); },
+          onFocus: function () { if (current()) L.Background.change(L.Utils.cardImgBackground(card)); }
         });
       },
-      onDestroy: function () { destroyed = true; labels = {}; closePanel(); unsubscribe(); }
+      onDestroy: function () { destroyed = true; labels = {}; if (panel && panel.owner === comp) closePanel(); unsubscribe(); }
     });
     return comp;
   }

@@ -60,9 +60,32 @@
       phase('preferences', state.work);
     }
 
+    // A fatal event can arrive before the first track probe, while preparing
+    // external audio, or after replacing the video but before metadata.
+    function stopAudioSwitch(state) {
+      state.autoUntil = 0;
+      if (state.preparing) {
+        markSelected(state);
+        cancelPreparation(state);
+      }
+      if (state.cancelRestore) state.cancelRestore();
+    }
+
+    function watchAudioVideo(state, video) {
+      if (state.audioVideo === video) return;
+      if (state.audioVideo) state.audioVideo.removeEventListener('error', state.audioError);
+      state.audioVideo = video;
+      if (!video) return;
+      state.audioError = function () {
+        if (state === active && state.audioVideo === video) stopAudioSwitch(state);
+      };
+      video.addEventListener('error', state.audioError);
+    }
+
     function clear() {
       generation++;
       if (!active) return;
+      watchAudioVideo(active, null);
       hideAss(active, 'clear');
       // The panel may keep this list into the next episode: it keeps only
       // the stream's own tracks, without the drawn items, «Выкл.» or menu hooks.
@@ -294,24 +317,27 @@
     }
 
     function replaceVideo(state, url, saved) {
+      // A failure before metadata clears the active state. A manual retry
+      // still needs the position from before the track change.
+      state.work.homelab_retry_playback = saved;
+      retryWork = state.work;
       Lampa.PlayerVideo.destroy(true);
       Lampa.PlayerVideo.url(url.href, true);
       ownStream(state, url);
       var video = Lampa.PlayerVideo.video();
-      var timer;
+      watchAudioVideo(state, video);
       var pauseTimer;
       var restored = false;
-      function valid() { return active === state && Lampa.PlayerVideo.video() === video; }
+      function valid() { return active === state && Lampa.Player.playdata() === state.work && Lampa.PlayerVideo.video() === video; }
       function cleanup(keepSnapshot) {
-        clearTimeout(timer);
         clearTimeout(pauseTimer);
-        video.muted = saved.muted;
+        // Lampa may reuse this element for another work before teardown.
+        if (valid() || !Lampa.Player.playdata()) video.muted = saved.muted;
         if (keepSnapshot !== true && state.pendingPlayback === saved) state.pendingPlayback = null;
         if (restored && keepSnapshot !== true) delete state.work.homelab_retry_playback;
         video.removeEventListener('loadedmetadata', restoreTime);
         video.removeEventListener('canplay', finish);
         video.removeEventListener('playing', keepPaused);
-        video.removeEventListener('error', cleanup);
         if (state.cancelRestore === cleanup) state.cancelRestore = null;
       }
       function keepPaused() {
@@ -345,9 +371,8 @@
       video.addEventListener('loadedmetadata', restoreTime);
       video.addEventListener('canplay', finish);
       video.addEventListener('playing', keepPaused);
-      video.addEventListener('error', cleanup);
-      timer = setTimeout(cleanup, 60000);
-      // Restore playback after a manual choice or a remembered episode preference.
+      // The HLS loading deadline owns failure via clear(). A shorter timer
+      // here would discard the saved position while the manifest can still load.
       restoreTime();
       if (state.tracks) Lampa.PlayerPanel.setTracks(state.menu || state.tracks);
       // Lampa reports subtitles again only when the stream has embedded ones;

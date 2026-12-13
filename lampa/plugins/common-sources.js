@@ -1353,18 +1353,23 @@
       if (right) addKey('→', right);
       addKey('↑↓', 'Выбор');
     }
-    function showDetail(item) {
+    function showDetail(item, state) {
       var row = item.best, model = view(item, false);
+      var said = verdict(item), langs = subtitleLanguagesOf(item.rows);
+      var subs = langs !== null || item.rows.some(function (entry) { return entry.canon && entry.canon.subs; }) ? langs || 'есть' : '';
+      var kindLabel = item.source ? (row.canon && row.canon.label || row.identityVoice) : 'Онлайн · ' + plural(item.rows.length, SOURCES);
+      var stamp = JSON.stringify([model.qcls, model.quality, model.voice, kindLabel, said, subs, row.key,
+        item.rows.map(function (entry) { return [entry.key, sourceName(entry), sourceValue(entry)]; })]);
+      if (state.stamp === stamp) return null;
+      state.stamp = stamp;
       detail.empty().removeClass('hide');
       var top = $('<div class="homelab-common-detail-top"></div>'), named = $('<div class="homelab-common-detail-name"></div>');
       top.append($('<div class="homelab-common-ring ' + model.qcls + '"></div>').text(model.quality || '—'));
       named.append($('<div class="homelab-common-detail-voice"></div>').text(model.voice));
-      named.append($('<div class="homelab-common-detail-kind"></div>').text(item.source ? (row.canon && row.canon.label || row.identityVoice) : 'Онлайн · ' + plural(item.rows.length, SOURCES)));
+      named.append($('<div class="homelab-common-detail-kind"></div>').text(kindLabel));
       detail.append(top.append(named));
-      var said = verdict(item);
       detail.append($('<div class="homelab-common-verdict ' + said[0] + '"></div>').text(said[1]));
-      var langs = subtitleLanguagesOf(item.rows);
-      if (langs !== null || item.rows.some(function (entry) { return entry.canon && entry.canon.subs; })) detail.append($('<div class="homelab-common-detail-subs"></div>').text('Субтитры: ' + (langs || 'есть')));
+      if (subs) detail.append($('<div class="homelab-common-detail-subs"></div>').text('Субтитры: ' + subs));
       detail.append($('<div class="homelab-common-detail-label"></div>').text('Источники'));
       var list = $('<div class="homelab-common-sources"></div>');
       detail.append(list).append($('<div class="homelab-common-keys"></div>').text('ОК — смотреть этот источник · ← назад'));
@@ -1381,10 +1386,22 @@
       if (!item || item.section) return false;
       touch(); locked = true;
       if (item.best.release || item.best.native) { sourceMenu(item); return true; }
-      var list = showDetail(item);
+      var state = {key: key, index: 0};
+      renderPick(state, item);
       if (detail[0].offsetParent === null) { detail.addClass('hide'); sourceMenu(item); return true; }
+      picking = state;
+      detail.addClass('is-picking'); root.addClass('is-picking');
+      L.Controller.toggle(PICK);
+      return true;
+    }
+    function renderPick(state, item) {
+      var previous = state.item && state.item.rows[state.index];
+      state.item = item;
+      var list = showDetail(item, state);
+      if (!list) return false;
       if (search) search.probe(item.rows, true);
-      var state = picking = {key: key, nodes: [], index: 0};
+      state.nodes = [];
+      state.index = item.rows.indexOf(item.best);
       item.rows.forEach(function (entry, index) {
         var line = sourceLine(entry, entry === item.best).addClass('selector');
         line.on('hover:focus', function () {
@@ -1392,12 +1409,10 @@
           // The list clips its overflow: keep the focused source in view.
           var box = list[0], top = this.offsetTop - box.offsetTop, bottom = top + this.offsetHeight;
           if (top < box.scrollTop) box.scrollTop = top; else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
-        }).on('hover:enter', function () { touch(); stopPick(); open(entry, item); });
-        if (entry === item.best) state.index = index;
+        }).on('hover:enter', function () { touch(); stopPick(); open(state.item.rows[index], state.item); });
+        if (previous && entry.key === previous.key) state.index = index;
         state.nodes.push(line[0]); list.append(line);
       });
-      detail.addClass('is-picking'); root.addClass('is-picking');
-      L.Controller.toggle(PICK);
       return true;
     }
     function focusPick() {
@@ -1575,6 +1590,7 @@
       var firstCard = keys.filter(function (key) { return key.indexOf('section:') !== 0 && key.indexOf('label:') !== 0; })[0], top = firstCard && tiles[firstCard] ? tiles[firstCard][0] : null;
       // The card being chosen from was regrouped away: leave the panel for the list.
       if (picking && !models[picking.key]) stopPick();
+      if (picking && renderPick(picking, models[picking.key]) && active() && L.Controller.enabled().name === PICK) focusPick();
       if (ownList()) {
         var before = last;
         if (untouched && top) last = top;

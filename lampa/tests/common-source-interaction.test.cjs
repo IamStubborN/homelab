@@ -402,6 +402,24 @@ test('results that arrive while a source is being chosen leave the keys and focu
   assert.ok(!h.component.render()[0].querySelectorAll('.homelab-common-source').some(node => node.classes.has('selector')), 'panel lines stop being focusable');
 });
 
+test('a late better source appears in the open drawer without changing the OK target', async t => {
+  const h = setup(t), c = h.L.Controller.controllers, picked = [];
+  h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders);
+  h.pages.set('one', episodePage('Studio A'));
+  h.pages.set('two', episodePage('Studio A', {method: 'play', quality: {'1080p': '/media'}}));
+  await h.finish('/lite/one', 'one'); c.content.right();
+  const lines = () => h.detail().querySelectorAll('.homelab-common-source');
+  assert.equal(lines().length, 1);
+  await h.finish('/lite/two', 'two');
+  assert.deepEqual(h.detail().querySelectorAll('.homelab-common-source-name').map(node => node.text()), ['Two', 'One']);
+  assert.equal(h.focused(), lines()[1]);
+  c.homelab_common_pick.up(); assert.equal(h.focused(), lines()[0]);
+  c.homelab_common_pick.down(); h.fire(h.focused(), 'hover:enter');
+  assert.deepEqual(picked, ['one']);
+});
+
 test('where the detail panel is hidden, Right opens the sources as Lampa menu', async t => {
   const h = await grouped(t);
   Object.defineProperty(h.detail(), 'offsetParent', {get: () => null});

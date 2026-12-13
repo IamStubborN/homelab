@@ -180,8 +180,8 @@
     var seq = state.sequence = (state.sequence || 0) + 1;
     function fetched() {
       if (panel !== state || state.scope !== sync.scope()) return;
-      L.Account.Api.watchHistoryCard(state.card.homelab_key, function (events) { state.cubError = false; render(events); }, function () { state.cubError = true; render(state.events); });
-      function render(events) {
+      L.Account.Api.watchHistoryCard(state.card.homelab_key, function (events) { render(events, false); }, function () { render(state.events, true); });
+      function render(events, cubError) {
         if (panel !== state || state.closed || state.sequence !== seq || state.scope !== sync.scope()) return;
         state.events = events;
         var seen = {}, list = events.slice();
@@ -192,36 +192,47 @@
           list.push({ season: extra.season, episode: extra.episode, watched_at: row.watched_at }); seen[key] = true;
         });
         list.sort(function (a, b) { return b.watched_at - a.watched_at; });
-        var items = [{ html: label(summary(state.card, events)).addClass('homelab-history-summary'), noenter: true }];
         var resumable = window.homelabContinue && typeof window.homelabContinue.list === 'function' ? window.homelabContinue.list().filter(function (entry) { return entry.card === state.card.homelab_key; })[0] : null;
-        if (resumable) items.push({ title: 'Продолжить', subtitle: resumable.episode > 0 ? episodeLabel(resumable.season, resumable.episode) : '', resume: resumable });
-        items.push({ title: 'Открыть', open: true });
         var saved = positions(state.card.homelab_key), described = {}, day = '';
-        if (sync.error()) items.unshift({html: label('Прогресс не обновлён: показаны последние полученные данные'), noenter: true});
-        else if (state.cubError) items.unshift({html: label('История CUB не обновлена: показаны последние полученные события'), noenter: true});
+        var title = summary(state.card, events), warning = sync.error() ? 'Прогресс не обновлён: показаны последние полученные данные' : cubError ? 'История CUB не обновлена: показаны последние полученные события' : '';
+        var subtitle = resumable && resumable.episode > 0 ? episodeLabel(resumable.season, resumable.episode) : '';
         // Events grouped under day headers; the newest event of an episode
         // also shows its saved progress, like the Continue row.
-        list.forEach(function (event) {
+        var lines = list.map(function (event) {
           var episode = event.season != null && event.episode != null, name = episode ? event.season + ':' + event.episode : 'movie', heading = dayTitle(event.watched_at);
-          if (heading !== day) { day = heading; items.push({ title: heading, separator: true }); }
-          var row = !described[name] ? saved[name] : null, node = $('<div class="homelab-history-event selector"></div>');
+          var row = !described[name] ? saved[name] : null;
           described[name] = true;
-          var head = $('<div class="homelab-history-event__head"></div>');
-          head.append(label(episode ? episodeLabel(event.season, event.episode) : 'Просмотр').addClass('homelab-history-event__title'));
-          head.append(label(clock(event.watched_at)).addClass('homelab-history-event__time'));
-          node.append(head).append(label(row ? capital(stateText(row)) : '').addClass('homelab-history-event__state'));
-          if (row && percentOf(row) >= 90) node.addClass('homelab-history-event--watched');
-          else if (row && percentOf(row) > 1) { var bar = $('<div class="homelab-history-track"><div></div></div>'); bar.find('div').css('width', percentOf(row) + '%'); node.append(bar); }
-          items.push({ html: node, noenter: true });
+          return {day: heading, title: episode ? episodeLabel(event.season, event.episode) : 'Просмотр', time: clock(event.watched_at),
+            text: row ? capital(stateText(row)) : '', percent: row ? percentOf(row) : 0};
         });
+        // Keep Lampa's selector, focus and scroll intact on equivalent polls.
+        var stamp = JSON.stringify([title, warning, !!resumable, subtitle, lines]);
+        state.resume = resumable;
+        if (state.visible && state.stamp === stamp) return;
         if (!state.selection && L.Select.opened()) return;
         if (state.selection && !state.visible) return; // Another selector owns the screen.
+        state.stamp = stamp;
+        var items = [{html: label(title).addClass('homelab-history-summary'), noenter: true}];
+        if (warning) items.unshift({html: label(warning), noenter: true});
+        if (resumable) items.push({title: 'Продолжить', subtitle: subtitle, resume: true});
+        items.push({title: 'Открыть', open: true});
+        lines.forEach(function (line) {
+          if (line.day !== day) { day = line.day; items.push({title: day, separator: true}); }
+          var node = $('<div class="homelab-history-event selector"></div>');
+          var head = $('<div class="homelab-history-event__head"></div>');
+          head.append(label(line.title).addClass('homelab-history-event__title'));
+          head.append(label(line.time).addClass('homelab-history-event__time'));
+          node.append(head).append(label(line.text).addClass('homelab-history-event__state'));
+          if (line.percent >= 90) node.addClass('homelab-history-event--watched');
+          else if (line.percent > 1) { var bar = $('<div class="homelab-history-track"><div></div></div>'); bar.find('div').css('width', line.percent + '%'); node.append(bar); }
+          items.push({ html: node, noenter: true });
+        });
         if (state.visible) L.Select.closeAll();
         state.selection = { title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
           onBack: function () { closePanel(); L.Controller.toggle('content'); },
           onSelect: function (item) {
             closePanel(); L.Controller.toggle('content');
-            if (item.resume) window.homelabContinue.resume(item.resume); else if (item.open) L.Router.call('full', state.card);
+            if (item.resume) window.homelabContinue.resume(state.resume); else if (item.open) L.Router.call('full', state.card);
           }
         };
         L.Select.show(state.selection);

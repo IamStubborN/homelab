@@ -129,11 +129,22 @@
       L.Player.listener.follow('destroy', returned);
       // Lampac scrolls the list to the episode last started on this device (its local choice).
       // Household progress knows the newest one from any device: open the list there, and move a
-      // list left open (a TV in standby) when newer progress arrives.
+      // list left open (a TV in standby) until the viewer navigates it.
       // seen: newest progress time handled; place: the episode the list was last put on (opened,
       // played or moved to). A list moves only to a different episode, so saves from a TV that is
       // still playing the same episode, or this TV's own progress after Back, never pull focus again.
       var seen = 0, place = '', seenScope = sync.scope(), unsubscribe = typeof sync.subscribe === 'function' ? sync.subscribe(refreshed) : null;
+      var manual = false, keypad = L.Keypad && L.Keypad.listener;
+      function takeControl() {
+        if (manual || disposed || !rows.length || L.Activity.active() !== object || L.Player.opened()) return;
+        var controller = L.Controller.enabled && L.Controller.enabled();
+        if (controller && controller.name === 'content') manual = true;
+      }
+      function navigate(event) {
+        // Arrows and page keys, including the Samsung and LG codes handled by Lampa.
+        if (event.enabled !== false && [37, 38, 39, 40, 33, 34, 4, 5, 29460, 29461, 427, 428].indexOf(event.code) >= 0) takeControl();
+      }
+      if (keypad && keypad.follow && keypad.remove) keypad.follow('keydown', navigate);
       function newest(regular) {
         var movie = object.movie, key = movie && movie.name && Number.isInteger(movie.id) ? 'tv_' + movie.id : '', best = null;
         if (!key || typeof sync.rows !== 'function') return null;
@@ -186,7 +197,8 @@
       }
       function refreshed() {
         if (disposed || L.Activity.active() !== object || L.Player.opened()) return;
-        if (sync.scope() !== seenScope) { seenScope = sync.scope(); seen = 0; place = ''; }
+        if (sync.scope() !== seenScope) { seenScope = sync.scope(); seen = 0; place = ''; manual = false; }
+        if (manual) return;
         // Leave the list alone while a menu or filter is over it; the next pull retries.
         if (!L.Controller.enabled || L.Controller.enabled().name !== 'content') return;
         var last = newest(); if (!last || last.at <= seen) return;
@@ -357,11 +369,14 @@
       }
       comp.draw = function (items, params) {
         requestId++; drawn = Array.isArray(items) ? items : null; rows = [];
-        try { openAtNewest(); } catch (_) {}
+        if (!manual) try { openAtNewest(); } catch (_) {}
         params = Object.assign({}, params || {});
         var shown = params.onRender;
         params.onRender = function (file, html) {
-          if (file && html) rows.push({file: file, html: html});
+          if (file && html) {
+            rows.push({file: file, html: html});
+            if (file.episode && typeof html.on === 'function') html.on('mousemove mousedown touchstart wheel', takeControl);
+          }
           var result = shown ? shown.apply(this, arguments) : undefined;
           // Rows whose real quality is known show it instead of the source's claim.
           if (file && html && window.HomelabQuality) try { window.HomelabQuality.decorate(object.movie, provider, comp.getChoice(provider), file, html); } catch (_) {}
@@ -449,6 +464,7 @@
       };
       comp.destroy = function () {
         disposed = true; requestId++; rows = []; lastPlayed = null;
+        if (keypad && keypad.follow && keypad.remove) keypad.remove('keydown', navigate);
         if (typeof unsubscribe === 'function') unsubscribe();
         if (typeof L.Player.listener.remove === 'function') { L.Player.listener.remove('start', played); L.Player.listener.remove('destroy', returned); }
         if (intent && !intent.finished) { intent.cancelled = true; clearTimeout(intent.timer); }

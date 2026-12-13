@@ -114,6 +114,31 @@ test('own history screen updates a still-open panel and refetches CUB rewatches 
   assert.equal(h.selection.items[2].separator, true); assert.equal(h.selection.items[2].title, 'Сегодня');
 });
 
+test('unchanged history keeps the open selector, including on an equivalent CUB response', () => {
+  const h = harness({ screen: true }); h.start(); h.resolve([row(1)]);
+  h.historyEvents([{season: 1, episode: 1, watched_at: 3000}]);
+  h.open(h.built.results[0]); h.resolve([row(1)]);
+  const original = h.selection, calls = h.historyCalls;
+  h.historyEvents([{episode: 1, season: 1, watched_at: 3000, ignored: true}]);
+  h.pull(); h.resolve([row(1)]);
+  assert.ok(h.historyCalls > calls);
+  assert.ok(h.selection === original, 'same panel and focused nodes');
+  h.pull(); h.resolve([row(1, {position: 400, percent: 40, watched_at: 6000})]);
+  assert.ok(h.selection !== original, 'progress still updates on the same episode');
+});
+
+test('a stable history selector resumes from the latest position, even if the label is unchanged', () => {
+  const h = harness({ screen: true });
+  let position = 123, resumed;
+  h.context.window.homelabContinue = {list: () => [{card: 'tv_42', season: 1, episode: 1, position}], resume: item => { resumed = item; }};
+  h.start(); h.resolve([row(1)]); h.open(h.built.results[0]); h.resolve([row(1)]);
+  const original = h.selection;
+  position = 234; h.pull(); h.resolve([row(1)]);
+  assert.ok(h.selection === original);
+  original.onSelect(original.items.find(item => item.resume));
+  assert.equal(resumed.position, 234);
+});
+
 test('switching profiles immediately closes the old history panel', () => {
   const h = harness({ screen: true }); h.start(); h.resolve([row(1)]);
   h.open(h.built.results[0]); h.resolve([row(1)]);

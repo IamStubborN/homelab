@@ -37,6 +37,8 @@ URLs are not automatically converted to token routes. Never commit tokens.
   public Category maker for mobile layouts, TV navigation and pagination.
   Combine Lampac progress with CUB's event history; refetch CUB events on refresh,
   including rewatches. The open owned panel updates without a PWA reload.
+  Equivalent polls keep the same panel and focus. **Продолжить** always uses
+  the latest resume position, even when its label stays the same.
   Background polls repaint the progress line of shown cards in place, so TV
   focus, scroll and loaded pages are kept; new cards appear on the next visit.
   Cards show the newest position in Continue wording («С1 · Е20 · осталось
@@ -113,6 +115,10 @@ RCH and subtitles. Media/resolver URLs, headers, tokens and credentials are neve
 stored in resume records. Missing or different providers/voices never autoplay an
 alternative. Cancellation, profile changes and departed activities block late
 responses; successful manual playback retires an earlier automatic intent.
+
+An idle episode list follows newer household progress. Once the viewer navigates
+with the remote, keyboard, mouse or touch, background updates leave the selection
+alone until the list is reopened.
 
 Online continuation accepts the MVC wire representation of a first-season source:
 `season_index: 0` can be omitted by Lampac's default-value serializer. Only a

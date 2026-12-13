@@ -512,6 +512,29 @@ test('a list left open moves to newer progress from another device, and only the
   assert.deepEqual(log, [5], 'a closed list is left alone');
 });
 
+test('manual navigation keeps the chosen episode until the list is reopened', t => {
+  const log = [], rows = {}, h = setup(t, {html: f => rows[f.episode] = focusLog(h, log)(f)});
+  h.syncRows([progress(3, 100)]);
+  const c = h.plain(), files = [file(3), file(4), file(5)];
+  c.draw(files, {}); h.render(); h.L.Controller.toggle('content');
+  h.L.Keypad.listener.send('keydown', {code: 40}); rows[4].trigger('hover:focus');
+  h.syncRows([progress(5, 400)]); h.syncPublish();
+  h.tick(60000); h.syncRows([progress(5, 500)]); h.syncPublish();
+  assert.deepEqual(log, [4]);
+  c.destroy(); h.plain().draw(files, {}); h.render();
+  assert.equal(h.choices.kinobase.episodes_view[2], 5);
+});
+
+test('pointer navigation protects the list while menu keys do not pin it', t => {
+  const log = [], rows = {}, h = setup(t, {html: f => rows[f.episode] = focusLog(h, log)(f)});
+  h.plain().draw([file(3), file(4), file(5)], {}); h.render();
+  h.L.Controller.toggle('select'); h.L.Keypad.listener.send('keydown', {code: 40});
+  h.L.Controller.toggle('content'); h.syncRows([progress(3, 100)]); h.syncPublish();
+  rows[4].trigger('mousemove').trigger('hover:focus');
+  h.syncRows([progress(5, 200)]); h.syncPublish();
+  assert.deepEqual(log, [3, 4]);
+});
+
 test('the episode just played here is not focused again by its own progress', async t => {
   const log = [], h = setup(t, {html: file => focusLog(h, log)(file)}), c = await h.open();
   h.syncRows([progress(3, 100)]);

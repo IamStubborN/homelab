@@ -1313,6 +1313,25 @@ class HttpTests(unittest.TestCase):
             with error:
                 return error.code, error.headers, error.read()
 
+    def test_voices_require_header_and_paired_selection(self):
+        path = "/homelab-media/voices?link=" + urllib.parse.quote(ReleaseVoiceTests.MAGNET)
+        self.assertEqual(self.get(path)[0], 403)
+        with mock.patch.object(app, "torrent_files", return_value=[{"id": 3, "path": "Show.S00E01.mkv"}]) as files, \
+                mock.patch.object(app, "probe_voice_tags", return_value=[{"tags": {"title": "Studio"}}]):
+            for params in ("&season=1", "&episode=1", "&season=&episode=", "&season=1&episode=0",
+                           "&season=1&season=2&episode=1", "&season=1&episode=abc"):
+                request = urllib.request.Request(self.base + path + params, headers={"X-Homelab-Voices": "1"})
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    urllib.request.urlopen(request, timeout=5)
+                raised.exception.close()
+                self.assertEqual(raised.exception.code, 400)
+            files.assert_not_called()
+            request = urllib.request.Request(self.base + path + "&season=0&episode=1", headers={"X-Homelab-Voices": "1"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                file_id = json.load(response)["file_id"]
+                self.assertIs(type(file_id), int)
+                self.assertEqual(file_id, 3)
+
     def test_rejects_paths_outside_the_rendition(self):
         for path in (
             f"/homelab-media/{HASH}/1/0/aac/..%2F..%2Fetc%2Fpasswd",
@@ -1615,7 +1634,11 @@ class ReleaseVoiceTests(unittest.TestCase):
     MAGNET = "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Fictional"
 
     def setUp(self):
-        app._voices_cache.clear()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = directory.name
+        self.enterContext(mock.patch.object(app, "CACHE_DIR", self.directory))
+        self.enterContext(mock.patch.object(app, "_voice_failures", {}))
 
     def test_magnet_hash_accepts_hex_and_base32_only(self):
         self.assertEqual(app.magnet_hash(self.MAGNET), "a" * 40)
@@ -1623,9 +1646,9 @@ class ReleaseVoiceTests(unittest.TestCase):
         self.assertIsNone(app.magnet_hash("http://tracker.example/file.torrent"))
         self.assertIsNone(app.magnet_hash("magnet:?xt=urn:sha1:abc"))
 
-    def test_unknown_release_is_added_then_its_largest_video_and_audio_folders_name_the_voices(self):
+    def test_unknown_release_is_added_then_its_selected_video_and_audio_folders_name_the_voices(self):
         files = [
-            {"id": 1, "path": "Show/Show.S01E01.mkv", "length": 900},
+            {"id": 1, "path": "Show/Show.S01E01.mkv", "length": 2000},
             {"id": 2, "path": "Show/Show.S01E02.mkv", "length": 1000},
             {"id": 3, "path": "Show/Sound/Studio One/Show.S01E02.mka", "length": 10},
         ]
@@ -1640,15 +1663,31 @@ class ReleaseVoiceTests(unittest.TestCase):
         streams = [{"tags": {"title": "Studio Two", "language": "rus"}}, {"tags": {"title": "SoundHandler", "language": "eng"}}]
         with mock.patch.object(app, "torrent_files", side_effect=torrent_files), \
                 mock.patch.object(app, "add_torrent") as add, mock.patch.object(app.time, "sleep"), \
-                mock.patch.object(app, "probe_audio", return_value=streams) as probe:
-            value = app.release_voices(self.MAGNET, "Fictional")
+                mock.patch.object(app, "probe_voice_tags", return_value=streams) as probe:
+            value = app.release_voices(self.MAGNET, "Fictional", selection=(1, 2))
         add.assert_called_once_with(self.MAGNET, "Fictional")
         self.assertEqual(probe.call_args[0][:2], ("a" * 40, 2))
         self.assertEqual(value["voices"], ["Studio Two", "Studio One"])
         self.assertEqual(value["languages"], ["rus", "eng"])
+        self.assertEqual(value["tracks"], [{"title": "Studio Two", "language": "rus"},
+                                           {"title": "", "language": "eng"},
+                                           {"title": "Studio One", "language": ""}])
         with mock.patch.object(app, "torrent_files") as again:
-            self.assertEqual(app.release_voices(self.MAGNET, ""), value)
+            self.assertEqual(app.release_voices(self.MAGNET, "", selection=(1, 2)), value)
         again.assert_not_called()
+
+    def test_paired_tags_keep_duplicates_by_language_but_skip_paths_and_links(self):
+        streams = [{"tags": {"title": name, "language": language}} for name, language in (
+            ("Studio", "ukr"), ("Studio", "rus"), ("https://example.test", "eng"),
+            ("path/to/file", "magnet:?xt=invalid"), ("bad\nlabel", "eng"),
+        )]
+        value = app.voice_names(streams, [])
+        self.assertEqual(value["voices"], ["Studio"])
+        self.assertEqual(value["languages"], ["ukr", "rus", "eng", "", "eng"])
+        self.assertEqual(value["tracks"], [
+            {"title": "Studio", "language": "ukr"}, {"title": "Studio", "language": "rus"},
+            {"title": "", "language": "eng"}, {"title": "", "language": ""}, {"title": "", "language": "eng"},
+        ])
 
     def test_torrserver_gets_only_the_hash_and_tracker_announces(self):
         link = ("magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Name&tr=udp%3A%2F%2Ftracker.example%3A80"
@@ -1657,19 +1696,117 @@ class ReleaseVoiceTests(unittest.TestCase):
                          "magnet:?xt=urn:btih:" + "a" * 40 + "&tr=udp%3A%2F%2Ftracker.example%3A80")
 
     def test_a_probe_that_times_out_is_not_ready_and_not_remembered(self):
-        files = [{"id": 1, "path": "Show/Show.S01E01.mkv", "length": 900}]
+        files = [{"id": 1, "path": "Movie.mkv", "length": 900}]
         with mock.patch.object(app, "torrent_files", return_value=files), \
-                mock.patch.object(app, "probe_audio", side_effect=subprocess.TimeoutExpired("ffprobe", 30)):
+                mock.patch.object(app, "probe_voice_tags", side_effect=subprocess.TimeoutExpired("ffprobe", 30)):
             with self.assertRaises(app.NotReady):
                 app.release_voices(self.MAGNET, "")
-        self.assertNotIn("a" * 40, app._voices_cache)
+        self.assertFalse(app._voice_failures)
+        self.assertIsNone(app.voice_cache(("a" * 40, -1, -1)))
 
     def test_release_without_metadata_in_time_is_not_ready_and_not_remembered(self):
         clock = iter(range(0, 1000, 10))
         with mock.patch.object(app, "torrent_files", return_value=[]), mock.patch.object(app.time, "sleep"):
             with self.assertRaises(app.NotReady):
                 app.release_voices(self.MAGNET, "", now=lambda: next(clock))
-        self.assertNotIn("a" * 40, app._voices_cache)
+        self.assertFalse(app._voice_failures)
+        self.assertIsNone(app.voice_cache(("a" * 40, -1, -1)))
+
+    def test_persistent_distinct_files_skip_torrserver_until_expiry(self):
+        files = [{"id": 1, "path": "Show/Season 1/02.mkv"},
+                 {"id": 2, "path": "Show/2x02.mkv"}]
+        with mock.patch.object(app, "torrent_files", return_value=files) as fetch, \
+                mock.patch.object(app, "probe_voice_tags", side_effect=[
+                    [{"tags": {"title": name}}] for name in ("One", "Two", "New")
+                ]) as probe, mock.patch.object(app.time, "time", return_value=100) as clock:
+            first = app.release_voices(self.MAGNET, "Fictional", selection=(1, 2))
+            second = app.release_voices(self.MAGNET, "Fictional", selection=(2, 2))
+            self.assertEqual((first["file_id"], second["file_id"]), (1, 2))
+            self.assertEqual(second["voices"], ["Two"])
+            clock.return_value += 30 * 86400 - 1
+            app.evict(now=clock.return_value)
+            with app._voices_lookups:
+                self.assertEqual(app.release_voices(self.MAGNET, "", selection=(1, 2)), first)
+                with self.assertRaises(app.Busy):
+                    app.release_voices(self.MAGNET, "", selection=(1, 3))
+            self.assertEqual(fetch.call_count, 2)
+            clock.return_value += 1
+            self.assertEqual(app.release_voices(self.MAGNET, "", selection=(1, 2))["voices"], ["New"])
+            self.assertEqual(probe.call_count, 3)
+        with open(os.path.join(self.directory, "voices.sqlite"), "rb") as db:
+            data = db.read()
+        for private in (b"Fictional", b"magnet:", b"Show/", b".mkv"):
+            self.assertNotIn(private, data)
+
+    def test_cache_size_bound(self):
+        with mock.patch.object(app, "MAX_VOICE_FILES", 1):
+            for i in (1, 2):
+                app.voice_cache((HASH, 1, i), {"file_id": i, "voices": [], "languages": ["eng"],
+                                             "tracks": [{"title": "", "language": "eng"}]})
+            self.assertIsNone(app.voice_cache((HASH, 1, 1)))
+            self.assertEqual(app.voice_cache((HASH, 1, 2))["file_id"], 2)
+
+    def test_nested_studio_and_video_use_nearest_season_folder(self):
+        files = [{"id": 1, "path": "Show/Season 1/02.mkv"},
+                 {"id": 2, "path": "Show/Season 1/Studio A/02.mka"},
+                 {"id": 3, "path": "Show/Season 2/Studio B/02.mka"}]
+        with mock.patch.object(app, "torrent_files", return_value=files), \
+                mock.patch.object(app, "probe_voice_tags", return_value=[]):
+            value = app.release_voices(self.MAGNET, "", selection=(1, 2))
+        self.assertEqual(value, {"file_id": 1, "voices": ["Studio A"], "languages": [],
+                                 "tracks": [{"title": "Studio A", "language": ""}]})
+        self.assertTrue(app.matches_episode("Season 2/Season 1/Video/02.mkv", (1, 2)))
+        self.assertIsNone(app.voice_video([{"id": True, "path": "Movie.mkv"}], None))
+
+    def test_unmatched_and_ambiguous_never_probe(self):
+        files = [{"id": 1, "path": "Show.S01E01.mkv"}, {"id": 2, "path": "Show.S01E01.720p.mkv"}]
+        with mock.patch.object(app, "torrent_files", return_value=files) as fetch, \
+                mock.patch.object(app, "probe_voice_tags") as probe:
+            for selection in (None, (1, 1)):
+                self.assertIsNone(app.release_voices(self.MAGNET, "", selection=selection)["file_id"])
+            for path in ("Show.S01E02.sample.mp4", "Extras/Show.S01E02.mkv", "02.mkv", "Show.S01E020.mkv",
+                         "Show.S02E02.mkv", "Season 2/Show.S01E02.mkv", "S01E02-03.mkv", "S01E02.E03.mkv",
+                         "Season 2/Video/Show.S01E02.mkv", "Show.S01E02–03.mkv", "Show.S01E02—03.mkv",
+                         "Show.S01E02+E03.mkv", "Show.S01E02 + 03.mkv"):
+                with self.subTest(path=path):
+                    fetch.return_value = [{"id": 1, "path": path}]
+                    self.assertIsNone(app.release_voices(self.MAGNET, "", selection=(1, 2))["file_id"])
+        probe.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
+    def test_only_voice_tags_from_local_audio(self):
+        path = os.path.join(self.directory, "sample.mka")
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=d=1",
+                        "-metadata:s:a:0", "title=Studio", "-metadata:s:a:0", "language=eng",
+                        "-metadata:s:a:0", "comment=ignored", "-c:a", "ac3", path], check=True)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), RangeHandler)
+        server.path = path
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(app, "TORRSERVER_BASE", f"http://127.0.0.1:{server.server_address[1]}"):
+            streams = app.probe_voice_tags(HASH, 1, lambda: None)
+        self.assertEqual(streams, [{"tags": {"title": "Studio", "language": "eng"}}])
+
+    def test_disconnect_before_add_does_not_start_torrent(self):
+        missing = urllib.error.HTTPError("u", 404, "missing", {}, io.BytesIO())
+        with mock.patch.object(app, "torrent_files", side_effect=missing), mock.patch.object(app, "add_torrent") as add:
+            with self.assertRaises(app.LookupCancelled):
+                app.release_voices(self.MAGNET, "", check_client=mock.Mock(side_effect=[None, app.LookupCancelled]))
+        add.assert_not_called()
+        self.assertFalse(app._voice_failures)
+
+    def test_disconnect_kills_probe_without_remembering_failure(self):
+        with mock.patch.object(app, "torrent_files", return_value=[{"id": 1, "path": "Movie.mkv"}]), \
+                mock.patch.object(app.subprocess, "Popen") as start:
+            process = start.return_value.__enter__.return_value
+            process.poll.return_value = None
+            process.communicate.side_effect = subprocess.TimeoutExpired("ffprobe", 0.25)
+            with self.assertRaises(app.LookupCancelled):
+                app.release_voices(self.MAGNET, "", check_client=mock.Mock(side_effect=[None] * 3 + [app.LookupCancelled]))
+            process.kill.assert_called_once()
+            self.assertFalse(app._voice_failures)
+            self.assertIsNone(app.voice_cache(("a" * 40, -1, -1)))
 
 
 class OnlineSubtitleTests(unittest.TestCase):

@@ -33,7 +33,13 @@ current episode above it. Longer seasons use pages of 20 episodes, or 10
 on narrow screens. Left and Right cross page boundaries. Moving the focus
 preserves the current search until an episode is selected.
 **Параметры** controls source type,
-quality, subtitles and grouping. The default groups online results by voice.
+quality, subtitles, background torrent checks and grouping. The default groups online results by voice.
+Studio aliases, language, original audio and subtitle qualifiers are normalized separately.
+A country, a video format or a subtitle marker alone cannot identify the dub.
+Unidentified providers stay under **Другие источники**, expanded when there are no named options.
+At equal video quality, sources with a TS audio warning sort lower.
+Series rows keep the original file, voice, translation and listed quality for the
+handoff. Resolver URLs stay in memory. An ambiguous match requires another selection.
 Click, tap, OK or Right on a voice opens its sources, including the
 recommendation and voices with just one provider. On wide screens the
 side panel lists online sources with quality and availability. Narrow
@@ -303,21 +309,32 @@ See [timing source configuration](mods/HomelabSync/README.md).
 
 ## Torrent voices from audio tracks
 
-When a seeded torrent card (3 or more seeds) in «Общий» names no voice in its
-title, parser data or session cache, press Right or long-press the card and choose
-**Определить озвучки**. The menu explains that TorrServer will connect to the
-swarm. Focus, hovering and opening the menu send no request. Selecting the
-action shows progress and calls
-`GET /homelab-media/voices?link=<magnet>&title=…`. The sidecar accepts only
-`magnet:` links and the plugin's `X-Homelab-Voices: 1` header (a foreign page
-cannot send it without a CORS preflight), hands TorrServer a magnet rebuilt from
-the hash and its http/udp trackers only (no web seeds or exact sources), adds
-the release without saving it to its database, waits up to 30 s for the file list, probes the largest video's audio
-tags and takes the folder names of its external audio files. The card then shows
-those voices and the track languages. One release at a time (429 otherwise);
-503 while TorrServer still looks for peers. Retry requires another explicit action.
-Sidecar answers are kept a day, failures 10 minutes. The release appears in TorrServer's
-list until TorrServer drops it as inactive.
+**По озвучкам** lists a release under each identified voice across qualities.
+**По раздачам** lists each release once. An explicit voice choice can select
+a single matching audio track in the torrent player after discovery finishes.
+Conflicting matches, a different torrent or a later manual track choice disable
+this automatic selection.
+
+Expanding the torrent section can connect to peers and read parts of up to
+three seeded releases without identified voices, sequentially. This setting
+is per device in **Параметры**. Ordinary search and hovering do not initiate
+these reads. Closing the section aborts background requests. A manual check
+is available for seeded magnet links (at least three seeds), including releases
+with unverified names.
+
+The client requests `GET /homelab-media/voices` with a magnet link, title,
+the `X-Homelab-Voices: 1` header and, for series, a season and episode.
+TorrServer receives a cleaned magnet with the hash and permitted trackers,
+without saving the torrent to its database. The sidecar waits up to 30 seconds
+for metadata and probes audio tags and external tracks only for a single
+matching video. Ambiguous files give no result. One probe runs at a time.
+TorrServer removes idle releases separately. Cancelling a lookup stops the
+probe, though a pending metadata request may take until its socket timeout.
+
+Successful lookups are shared for 30 days in `/cache/voices.sqlite` on the
+existing media cache mount. The bounded cache records the torrent hash,
+season, episode, file ID, expiry, voice names and languages. It holds up to
+4096 entries. Failed probes back off for 10 minutes. No history migration is needed.
 
 ## Provider statistics
 

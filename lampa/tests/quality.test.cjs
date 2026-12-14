@@ -271,3 +271,20 @@ test('only successful reports invalidate the original read after it finishes', a
   h.calls[3].finish({}, 500); await flush();
   assert.equal(await Q.peek(card), facts);
 });
+
+test('TV quality observations stay with the native studio and its specific translation', async t => {
+  const h = harness(t);
+  play(h, {homelab_online: {provider: 'phantom', voice: 'AniDub', text: 'Дубляж', season_index: 0}});
+  advance(h, 95000);
+  assert.equal(posts(h)[0].voice, 'AniDub · Дубляж');
+  function badgeFor(voice_name) {
+    const row = h.window.$('<div></div>'), badge = h.window.$('<div class="online-prestige__quality"></div>');
+    row.append(badge); badge.text('2160p');
+    h.window.HomelabQuality.decorate(card, 'phantom', {}, {season: 1, voice_name, translate: 'Дубляж', maxquality: '2160p'}, row);
+    return badge;
+  }
+  const picked = badgeFor('AniDub'), other = badgeFor('LostFilm');
+  h.calls.at(-1).finish({version: 1, rows: {'phantom|1|anidub · дубляж|2160': {height: 720}}, providers: {}}); await flush();
+  assert.equal(picked.text(), '720p · заявлено 4K');
+  assert.equal(other.text(), '2160p');
+});

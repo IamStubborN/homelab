@@ -62,11 +62,25 @@
     if (!event || (event.type !== 'init' && event.type !== 'start') || event.component === COMPONENT) return;
     if (event.object !== warmOwner) cancelWarm();
   });
+  // The provider button selects a page, while translate describes a file on it.
+  // Keep the same variant in the catalog, watched marker and recovery picker.
+  function episodeVoice(button, translate) {
+    if (!translate || translate === button) return button;
+    var page = canonVoice(button), file = canonVoice(translate);
+    var useFile = file.studio || !page.studio && (file.key || file.subs || !page.key && !page.subs && file.lang);
+    var name = useFile ? translate : button, selected = useFile ? file : page, other = useFile ? page : file;
+    if (other.lang && other.lang !== 'RU' && !selected.lang && selected.studio) name = other.lang + ' · ' + name;
+    if (other.type && !selected.type) name += ' · ' + other.type;
+    else if (!useFile && file.type && file.type !== page.type) name = file.type + ' · ' + name;
+    if (other.subs && !selected.subs) name += ' · ' + (other.subLang ? other.subLang + ' ' : '') + 'SUB';
+    return name;
+  }
   // Movie rows carry the dub in match.translate/text; their voice_name is often a release tag (WEB-DL) that matches no row.
   function sourceVoice(source, card) {
     var match = source && source.match || {}, pick = function (value) { return typeof value === 'string' ? value.trim() : ''; };
     var voice = pick(source && source.voice);
     if (ITEM_TAG.test(voice)) voice = '';
+    if (card && card.name) voice = episodeVoice(voice, pick(source && source.text));
     if (card && !card.name) {
       var text = pick(match.text) || pick(source && source.text);
       if (text && (text === card.title || text === card.original_title)) text = '';
@@ -78,12 +92,26 @@
   // torrent file. Attach the selection to the finished work and its playlist
   // copy here, keeping it out of torrent metadata and history.
   var torrentSelection = null;
+  // The matcher travels with this playlist only. A later manual choice
+  // disables it for every episode without retaining the picker activity.
+  function torrentVoice(hash, key) {
+    return {hash: hash, matches: function (track) {
+      var title = track.gstTitle;
+      if (track.external && track.location && (!title || title === track.location)) title = track.location.split(' / ').pop();
+      var voice = canonVoice(audioVoice(title, track.language));
+      return !!voice.key && !voice.subs && voice.key === key;
+    }};
+  }
   L.Listener.follow('torrent_file', function (event) {
     var selection = torrentSelection;
-    if (!selection || !selection.cursor || !event || event.type !== 'render' || L.Activity.active() !== selection.owner) return;
+    if (!selection || !event || event.type !== 'render' || L.Activity.active() !== selection.owner) return;
     var element = event.element, list = element && element.playlist;
     [element, list && list[list.length - 1]].forEach(function (work) {
-      if (work) Object.defineProperty(work, 'homelab_cursor', {value: selection.cursor, configurable: true});
+      if (!work) return;
+      if (selection.cursor) Object.defineProperty(work, 'homelab_cursor', {value: selection.cursor, configurable: true});
+      if (!selection.hash || selection.hash !== String(work.torrent_hash).toLowerCase() || !selection.voiceKey || selection.voiceKey.indexOf(':subs:') >= 0) return;
+      if (!selection.voice) selection.voice = torrentVoice(selection.hash, selection.voiceKey);
+      Object.defineProperty(work, 'homelab_torrent_voice', {value: selection.voice, configurable: true});
     });
   });
   function progressCursor(card, revision, work) {

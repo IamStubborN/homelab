@@ -4,6 +4,7 @@
   function seeded(row) { return row.release && (Number(row.release.Seeders) || 0) >= MIN_SEEDS ? 1 : 0; }
   // An unchecked claim of a provider known to inflate its quality ranks as unknown until a probe checks it.
   function rankQuality(row) { return row.doubtful && !row.measured ? 0 : row.qualities[0] || 0; }
+  function soundPenalty(row) { return row.soundWarning || row.canon && row.canon.warning ? 1 : 0; }
   function reliability(row) { return row.rating && !row.rating.neutral ? row.rating.score || 0 : 0; }
   // tie (optional) breaks equal-quality rows before the name order; groups use it for their source count.
   function compareRows(a, b, tie) {
@@ -12,6 +13,7 @@
     match = group(a) - group(b); if (match) return match;
     if (a.release && b.release) { match = seeded(b) - seeded(a); if (match) return match; }
     match = rankQuality(b) - rankQuality(a); if (match) return match;
+    match = soundPenalty(a) - soundPenalty(b); if (match) return match;
     match = reliability(b) - reliability(a); if (match) return match;
     if (a.release && b.release) { match = (Number(b.release.Seeders) || 0) - (Number(a.release.Seeders) || 0); if (match) return match; }
     match = tie ? tie(a, b) : 0;
@@ -51,7 +53,7 @@
       try {
         var data = JSON.parse(node.getAttribute('data-json'));
         if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-        data.text = node.textContent.trim(); data.active = node.classList.contains('active');
+        data.text = node.textContent.trim() || (typeof data.text === 'string' ? data.text.trim() : ''); data.active = node.classList.contains('active');
         if (node.getAttribute('s')) data.season = +node.getAttribute('s');
         if (node.getAttribute('e')) data.episode = +node.getAttribute('e');
         return data;

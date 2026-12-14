@@ -1041,6 +1041,7 @@
       var url = masterUrl(state.work);
       if (!automatic && !retry) {
         state.autoUntil = 0;
+        if (state.voiceChoice) state.voiceChoice.overridden = true;
         remember(state, 'audio', identity(track));
       }
       if (state.switchFailed) retry = true;
@@ -1052,7 +1053,7 @@
       cancelPreparation(state);
       if (automatic && !retry && state.autoNotice === track) {
         state.autoNotice = null;
-        notify('Озвучка: ' + audioName(track) + (seriesPlayback(state.work) ? ' — как в прошлой серии' : ' — как в прошлый раз'));
+        notify('Озвучка: ' + audioName(track) + (state.voiceChoice ? '' : seriesPlayback(state.work) ? ' — как в прошлой серии' : ' — как в прошлый раз'));
       }
       report('audio-switch', {auto: Boolean(automatic), track: track.label, external: Boolean(track.external)}, state.work);
       if (state.rollbackTimer) {
@@ -2585,12 +2586,16 @@
       report('play-start', {audio: Number(url.searchParams.get('audio') || 0)}, work);
       var stored = state.store.get(preferenceKey, {});
       state.preferences = Object.assign({}, work.homelab_track_preferences || stored && stored[String(work.homelab_torrent_hash || work.torrent_hash)]);
+      var choice = work.homelab_torrent_voice;
+      if (choice && !choice.overridden && typeof choice.matches === 'function' && !(work.homelab_track_preferences && work.homelab_track_preferences.audio) &&
+          choice.hash === String(work.homelab_torrent_hash || work.torrent_hash).toLowerCase()) state.voiceChoice = choice;
       work.homelab_track_preferences = state.preferences;
       var probe = new URL(url.href);
       probe.pathname = probe.pathname.replace(/(?:master|start)\.m3u8$/, 'probe');
       probe.searchParams.delete('audio');
       probe.searchParams.delete('seconds');
 
+      var embeddedReady = false, externalReady = !sidecar;
       function publish(list) {
         // Never replace a live choice, preparation or renderer on a partial reply.
         list.forEach(function (track) {
@@ -2606,7 +2611,15 @@
         work.voiceovers = arrangeMenu(state);
         Lampa.PlayerPanel.setTracks(state.menu);
         updateTrackMenu(state);
-        var preferred = matchingTrack(state.tracks, state.preferences.audio);
+        // The same studio can have both an embedded and an external
+        // rendition. A partial response cannot establish a unique match.
+        var preferred;
+        if (state.voiceChoice) {
+          if (!embeddedReady || !externalReady || state.voiceChoice.overridden || !state.autoUntil) return;
+          var matches = state.tracks.filter(state.voiceChoice.matches);
+          if (matches.length !== 1) return;
+          preferred = matches[0];
+        } else preferred = matchingTrack(state.tracks, state.preferences.audio);
         if (!preferred || preferred === current || !state.autoUntil) return;
         if (Date.now() < state.autoUntil) {
           state.autoNotice = preferred;
@@ -2616,6 +2629,7 @@
       lookupTracks(state, 'probe', probe.href, function (data) {
         var tracks = embeddedAudio(data);
         if (!tracks.length) throw new Error('Empty GST audio list');
+        embeddedReady = true;
         publish(tracks);
       });
       ownStream(state, masterUrl(work) || url);
@@ -2623,6 +2637,7 @@
       var base = '/homelab-media/' + encodeURIComponent(work.homelab_torrent_hash) + '/';
       var file = new URL(base + work.homelab_file_index + '/', window.location.href).href;
       lookupTracks(state, 'tracks', file + 'tracks', function (data) {
+        externalReady = !data.pending;
         publish(externalAudio(data, base));
         installAss(state, data);
       });

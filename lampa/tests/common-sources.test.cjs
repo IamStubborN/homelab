@@ -667,7 +667,7 @@ test('a seeded torrent without a named voice learns it from its audio tracks onc
   assert.equal(job.url.searchParams.get('link'), 'magnet:?xt=urn:btih:' + hash);
   assert.equal(job.url.searchParams.get('token'), null, 'no Lampac identity goes to the sidecar');
   assert.equal(job.options.headers['X-Homelab-Voices'], '1');
-  job.finish({voices: ['Studio Fictional', 'Studio Other'], languages: ['rus', 'rus', 'eng']}); await flush(); await flush();
+  job.finish({file_id: 1, voices: ['Studio Fictional', 'Studio Other'], languages: ['rus', 'rus', 'eng']}); await flush(); await flush();
   assert.equal(row.voice, 'Studio Fictional / Studio Other');
   assert.equal(row.described.languages, 'RU×2 · EN');
   h.search.cancel();
@@ -765,11 +765,11 @@ test('cancellation and timeout release manual track checks even when the TV igno
   next.start();
   assert.ok(next.cachedAt);
   assert.ok(next.voices(next.rows[0]), 'the cached row is not stuck pending');
-  pending.finish({voices: ['Obsolete'], languages: []}); await flush();
+  pending.finish({file_id: 1, voices: ['Obsolete'], languages: []}); await flush();
   assert.equal(next.rows[0].voiceProbe, 'pending');
   h.tick(90000); await flush();
   assert.equal(next.rows[0].voiceProbe, 'failed');
-  h.requests.at(-1).finish({voices: ['Late'], languages: []}); await flush();
+  h.requests.at(-1).finish({file_id: 1, voices: ['Late'], languages: []}); await flush();
   assert.equal(next.rows[0].voice, 'Озвучка не указана');
   assert.ok(next.voices(next.rows[0]));
   assert.equal(next.rows[0].voiceProbe, 'pending', 'neither obsolete result entered the cache');
@@ -914,4 +914,287 @@ test('source counters include the parser and stop even if old fetch ignores abor
   for (const request of h.requests) request.finish([]);
   await flush();
   assert.equal(read().requests, 0);
+});
+
+test('release voices use the first useful tier and discard metadata noise', t => {
+  const {describeRelease, canonVoice} = setup(t).window.HomelabSources;
+  const noise = ['Россия', 'США', 'Япония', 'Не требуется', 'Без перевода', 'По умолчанию', '№ 2', 'Audio Track #1', 'Дорожка 2',
+    'SoundHandler', 'WEB-DL 1080p', 'AC-3 5.1', 'RUS E-AC-3 5.1 640 kbps', 'Track01', 'Не требуется (рус.)', 'DTS-HD MA', 'AAC 2.0', 'Русский', 'ENG', 'CC', 'RUS SUB'];
+  for (const name of noise) assert.equal(canonVoice(name).key, '', name);
+  assert.ok(canonVoice('Россия 1').key);
+  const release = {Title: 'Show | LostFilm, ENG, Sub', info: {voices: noise}, ffprobe: {streams: [{codec_type: 'audio', tags: {title: 'Track 1'}}]}};
+  assert.deepEqual(Array.from(describeRelease(release).voices), ['LostFilm']);
+  assert.deepEqual(Array.from(describeRelease({Title: 'Show | AniDub (RUS SUB), LostFilm 1080p, AniDub [оригинал]'}).voices), ['AniDub (RUS SUB)', 'LostFilm 1080p', 'AniDub (оригинал)']);
+  release.info.voices = ['Россия', 'AlexFilm', 'Unknown', 'AniDub'];
+  assert.deepEqual(Array.from(describeRelease(release).voices), ['AlexFilm', 'AniDub']);
+  release.ffprobe.streams.push({codec_type: 'audio', tags: {title: 'Audio', handler_name: 'Jaskier'}},
+    {codec_type: 'audio', tags: {title: 'NewStudio'}}, {codec_type: 'subtitle', tags: {title: 'Third'}});
+  const result = describeRelease(release);
+  assert.equal(result.voiceSource, 'audio');
+  assert.deepEqual(Array.from(result.voices), ['Jaskier', 'NewStudio']);
+});
+
+test('studio names preserve explicit original and subtitle variants without guessing audio from CC', t => {
+  const {canonVoice: canon, voiceMatch} = setup(t).window.HomelabSources;
+  for (const [a,b] of [['АниДаб', 'AniDub'], ['AniLibria.TV', 'Анилибрия'], ['AniStar.org', 'AniStar'], ['AnimeVost.org', 'AnimeVost']]) {
+    assert.equal(canon(a).key, canon(b).key);
+    assert.notEqual(canon(a + ' Plus').key, canon(b).key);
+  }
+  const sub = canon('AniDub (RUS SUB)');
+  assert.equal(sub.studio, 'anidub'); assert.equal(sub.lang, ''); assert.equal(sub.subLang, 'RU');
+  assert.equal(canon('CC').type, ''); assert.equal(canon('CC').subs, true);
+  assert.equal(new Set(['AniDub', 'AniDub (RUS SUB)', 'AniDub [оригинал]', 'AniDub (ENG SUB)'].map(v => canon(v).key)).size, 4);
+  assert.equal(voiceMatch('AniDub', 'АниДаб (RUS SUB)'), 0);
+});
+
+test('voice labels separate video metadata and sound warnings from the studio', t => {
+  const {canonVoice: canon} = setup(t).window.HomelabSources;
+  const lost = canon('LostFilm 1080p'), movie = canon('Дубляж [4K, SDR, Rus, Movie Dubbing]');
+  assert.equal(lost.height, 1080); assert.equal(lost.label, 'LostFilm');
+  assert.equal(movie.height, 2160); assert.equal(movie.format, 'SDR'); assert.equal(movie.lang, 'RU');
+  assert.equal(movie.type, 'Дубляж'); assert.equal(movie.label, 'Movie Dubbing');
+  const ts = canon('LostFilm (звук TS)');
+  assert.equal(ts.warning, 'Звук TS'); assert.equal(ts.key, lost.key);
+});
+
+test('episode translations and separate files survive identical release tags and heights', async t => {
+  const h = setup(t); await h.start();
+  const base = {method: 'call', season: 2, episode: 3, maxquality: '1080p', text: 'Episode 3'};
+  h.pages.set('files', {'.videos__item': [
+    {...base, translate: 'Studio A'}, {...base, translate: 'Studio B'},
+    {...base, translate: 'Studio C', voice_name: 'WEB-DL'}, {...base, translate: 'Studio D', voice_name: 'WEB-DL'},
+    {...base, translate: 'Studio D', voice_name: 'WEB-DL', maxquality: '720p'}, {...base}
+  ].map((file, i) => ({...file, url: '/file/' + i}))});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'files');
+  assert.deepEqual(Array.from(h.search.rows, r => r.identityVoice), ['Studio A', 'Studio B', 'Studio C', 'Studio D', 'Studio D', 'Без названия']);
+  assert.deepEqual(Array.from(h.search.rows, r => r.match.voice_name), ['', '', 'WEB-DL', 'WEB-DL', 'WEB-DL', '']);
+  assert.equal(h.search.rows[4].match.qualities, '720');
+  assert.equal(h.search.rows[4].factVoice, 'WEB-DL · Studio D');
+  h.search.cancel();
+});
+
+test('movie quality labels retain a named studio and require audio evidence for an original', async t => {
+  const h = setup(t);
+  const search = new h.window.HomelabSources.Search({id: 42, title: 'Film', original_language: 'ru', imdb_id: 'tt42', kinopoisk_id: '42'}, h.selection, () => {});
+  search.start(); await flush();
+  h.pages.set('labels', {'.videos__item': [
+    {method: 'call', text: 'LostFilm 1080p'},
+    {method: 'call', text: 'Не требуется', subtitles: [{label: 'RU', url: '/subs'}]},
+    {method: 'call', text: 'Не требуется', audio_language: 'rus'}
+  ]});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'labels');
+  assert.deepEqual(Array.from(search.rows, row => row.canon.label), ['LostFilm', 'Без названия', 'Оригинал · Русский']);
+  assert.equal(search.rows[0].claimed, 1080);
+  assert.equal(search.rows[0].match.text, 'Film');
+  search.cancel();
+});
+
+function voiceFixtures() {
+  return ['1080p', '720p', '2160p', '720p', '2160p'].map((quality, i) => ({
+    Title: 'Example S02 ' + quality, MagnetUri: 'magnet:?xt=urn:btih:' + String(i).repeat(40),
+    info: {voices: [i === 4 ? 'LostFilm' : 'Россия']}, Seeders: 10 + i
+  }));
+}
+function lookups(h) { return h.requests.filter(r => r.url.pathname === '/homelab-media/voices'); }
+
+test('torrent checks start on expansion only, prefer quality, serialize and keep a three-release budget across redraws', async t => {
+  const h = setup(t); await h.start();
+  h.parser[0].done({Results: voiceFixtures()});
+  h.tick(1000); assert.equal(lookups(h).length, 0);
+  for (let i = 0; i < 3; i++) {
+    h.search.autoVoices(true); h.search.autoVoices(true); h.tick(800);
+    const jobs = lookups(h);
+    assert.equal(jobs.length, i + 1);
+    assert.equal(jobs[i].url.searchParams.get('link'), voiceFixtures()[[2,0,3][i]].MagnetUri);
+    assert.equal(jobs[i].url.searchParams.get('season'), '2');
+    assert.equal(jobs[i].url.searchParams.get('episode'), '3');
+    assert.equal(h.search.voiceProgress().done, i);
+    h.tick(1000); assert.equal(lookups(h).length, i + 1);
+    jobs[i].finish(i === 1 ? {__status: 503} : {voices: ['AniDub'], languages: ['rus'], file_id: 7});
+    await flush(); await flush();
+  }
+  h.search.autoVoices(false); h.search.autoVoices(true); h.tick(5000);
+  assert.equal(lookups(h).length, 3); assert.equal(h.search.voiceProgress().done, 3);
+  assert.equal(h.search.voices(h.search.rows[4]), true, 'explicit verification remains available for a known dub');
+  h.search.cancel();
+});
+
+test('closing the section cancels background reading and ignores late replies even without native abort', async t => {
+  const h = setup(t, {noAbort: true}); await h.start();
+  h.parser[0].done({Results: voiceFixtures()}); h.search.autoVoices(true); h.tick(800);
+  const job = lookups(h)[0]; h.search.autoVoices(false);
+  job.finish({file_id: 1, voices: ['Old'], languages: ['rus']}); await flush(); h.tick(1000);
+  assert.equal(lookups(h).length, 1);
+  assert.equal(h.search.rows[2].voice, 'Озвучка не указана');
+  assert.ok(h.search.voices(h.search.rows[2]));
+  h.search.cancel();
+});
+
+test('episode lookup never leaks into the next episode through parser objects or memory cache', async t => {
+  const h = setup(t); await h.start();
+  const item = voiceFixtures()[1]; item.Link = item.MagnetUri; delete item.MagnetUri;
+  h.parser[0].done({Results: [item]}); assert.ok(h.search.voices(h.search.rows[0]));
+  lookups(h)[0].finish({voices: ['Studio A'], languages: ['rus'], file_id: 3}); await flush(); await flush();
+  assert.equal(h.search.rows[0].voice, 'Studio A'); h.search.cancel();
+  const next = new h.window.HomelabSources.Search(h.movie, {season: 2, episode: 4}, () => {});
+  next.start(); await flush(); h.parser.at(-1).done({Results: [item]});
+  assert.equal(next.rows[0].voice, 'Озвучка не указана'); assert.ok(next.voices(next.rows[0]));
+  assert.equal(lookups(h)[1].url.searchParams.get('episode'), '4');
+  lookups(h)[1].finish({voices: [], languages: [], file_id: null}); await flush(); await flush();
+  assert.equal(next.rows[0].voiceProbe, 'failed'); next.cancel();
+});
+
+test('switching episode before cancellation does not poison the previous cached row', async t => {
+  const h = setup(t); await h.start();
+  h.parser[0].done({Results: voiceFixtures()}); await h.finish('/lite/events', []);
+  h.search.autoVoices(true); h.tick(700); assert.equal(lookups(h).length, 1);
+  h.selection.episode = 4;
+  h.search.cancel();
+  assert.equal(h.search.voiceProgress().total, 0);
+  const old = new h.window.HomelabSources.Search(h.movie, {season: 2, episode: 3}, () => {});
+  old.start(); await flush();
+  assert.ok(old.voices(old.rows[2])); old.cancel();
+});
+
+for (const [button, tag] of [['Русский', ''], ['', 'RUS'], ['AniDub', '']]) {
+  test('TV recovery keeps the file variant under ' + (button || tag), async t => {
+    const h = setup(t), api = h.window.HomelabSources, pushes = [];
+    await h.start();
+    const names = ['AniDub', 'AniDub (RUS SUB)', 'AniDub · Оригинал'];
+    h.pages.set('variants', {
+      '.videos__button': button ? [{active: true, text: button}] : [],
+      '.videos__item': names.map((translate, i) => ({method: 'call', ...h.selection, translate, voice_name: tag, url: '/v/' + i, maxquality: i ? '1080p' : '720p'}))
+    });
+    await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'variants');
+    assert.deepEqual(Array.from(h.search.rows, row => row.identityVoice), names);
+    assert.equal(new Set(h.search.rows.map(row => row.canon.key)).size, 3);
+    assert.equal(h.search.rows[1].canon.subLang, 'RU');
+    h.L.Player = {opened: () => false}; h.L.Activity.push = value => pushes.push(value);
+    for (const row of h.search.rows) {
+      assert.equal(row.match.voice_name, button || tag);
+      const online = {provider: 'one', voice: row.match.voice_name, text: row.match.translate};
+      assert.ok(api.resume({card: 'tv_42', ...h.selection, online}, h.movie));
+      assert.equal(pushes.at(-1).homelab_recovery.voice, row.identityVoice);
+    }
+    h.search.cancel();
+  });
+}
+
+test('a subtitle or original qualifier survives when only the page or the file names it', t => {
+  const h = setup(t), pushes = [];
+  h.L.Player = {opened: () => false}; h.L.Activity.push = value => pushes.push(value);
+  for (const [voice, text, expected] of [['AniDub (RUS SUB)', 'AniDub', 'AniDub (RUS SUB)'], ['AniDub', 'RUS SUB', 'AniDub (RUS SUB)'],
+    ['AniDub', 'Оригинал', 'AniDub Оригинал'], ['AniDub Оригинал', 'AniDub', 'AniDub Оригинал']]) {
+    const api = h.window.HomelabSources;
+    assert.ok(api.resume({card: 'tv_42', ...h.selection, online: {provider: 'one', voice, text}}, h.movie));
+    assert.ok(api.voiceMatch(pushes.at(-1).homelab_recovery.voice, expected));
+  }
+});
+
+test('combined country, placeholder and codec labels leave the release title available', t => {
+  const {describeRelease, canonVoice} = setup(t).window.HomelabSources;
+  for (const name of ['Не требуется (США)', 'Россия, США', 'AAC LC 2.0', 'Япония / Южная Корея', 'HE-AAC LC 5.1']) {
+    assert.equal(canonVoice(name).key, '', name);
+    const result = describeRelease({Title: 'Show | LostFilm', info: {voices: [name]}});
+    assert.equal(result.voiceSource, 'title', name);
+    assert.deepEqual(Array.from(result.voices), ['LostFilm']);
+  }
+  for (const name of ['Россия 1', 'США Studio Plus', 'LC']) assert.ok(canonVoice(name).key, name);
+});
+
+test('named studio variants keep explicit translation types and separate audio and subtitle languages', t => {
+  const {canonVoice: canon, voiceMatch} = setup(t).window.HomelabSources;
+  const dub = 'Дубляж HDRezka', mvo = 'HDRezka (MVO)';
+  assert.notEqual(canon(dub).key, canon(mvo).key);
+  assert.notEqual(canon(dub).label, canon(mvo).label);
+  assert.equal(voiceMatch(dub, mvo), 0);
+  assert.equal(canon(mvo).key, canon('Многоголосый Rezka').key);
+  const original = canon('Original ENG + Rus Sub');
+  assert.equal(original.type, 'Оригинал');
+  assert.equal(original.lang, 'EN');
+  assert.equal(original.subLang, 'RU');
+  assert.equal(original.studio, '');
+});
+
+test('indistinguishable episode files require the selected URL even when only one survives', async t => {
+  const h = setup(t); await h.start();
+  h.pages.set('siblings', {'.videos__item': ['720p', '1080p', '720p'].map((maxquality, i) => ({
+    ...h.selection, method: 'call', translate: 'Studio A', maxquality, url: '/file/' + i
+  }))});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'siblings');
+  assert.deepEqual(Array.from(h.search.rows, row => !!row.match.requireUrl), [true, false, true]);
+  h.search.cancel();
+});
+
+test('audio stream language distinguishes tracks with the same studio and qualifies original audio', t => {
+  const {describeRelease, canonVoice} = setup(t).window.HomelabSources;
+  const audio = (title, language) => ({codec_type: 'audio', tags: {title, language}});
+  const ffprobe = [audio('HDRezka', 'rus'), audio('HDRezka', 'ukr'), audio('Original', 'jpn'),
+    audio('LostFilm EN', 'ukr'), audio('Unknown Studio', 'mul')];
+  const result = describeRelease({ffprobe});
+  const keys = names => Array.from(names, name => canonVoice(name).key);
+  assert.deepEqual(keys(result.voices), keys(['HDRezka', 'HDRezka UKR', 'Original JPN']));
+  assert.equal(result.languages, 'RU · UK×2 · JA · MUL');
+});
+
+test('automatic checks respect the visible quality filter and require a matched file', async t => {
+  const h = setup(t); await h.start();
+  h.parser[0].done({Results: voiceFixtures()});
+  h.search.autoVoices(true, [h.search.rows[1]]); h.tick(700);
+  const job = lookups(h)[0];
+  assert.equal(job.url.searchParams.get('link'), voiceFixtures()[1].MagnetUri);
+  job.finish({voices: ['Other episode'], languages: []}); await flush(); await flush();
+  assert.equal(h.search.rows[1].voiceProbe, 'failed');
+  h.tick(1000); assert.equal(lookups(h).length, 1);
+  h.search.cancel();
+});
+
+test('same studio on multiple track languages survives the sidecar response', async t => {
+  const h = setup(t); await h.start();
+  h.parser[0].done({Results: voiceFixtures()});
+  const row = h.search.rows[0];
+  assert.ok(h.search.voices(row));
+  lookups(h)[0].finish({file_id: 2, voices: ['HDRezka'], languages: ['rus', 'ukr'],
+    tracks: ['rus', 'ukr'].map(language => ({title: 'HDRezka', language}))});
+  await flush(); await flush();
+  assert.equal(h.window.HomelabSources.groupRows([row]).length, 2);
+  h.search.cancel();
+});
+
+test('a subtitle qualifier on one studio does not mark the entire release', t => {
+  const {describeRelease, canonVoice} = setup(t).window.HomelabSources;
+  for (const tag of ['[Rus Sub]', '(Rus Sub)']) {
+    const Title = 'Series | LostFilm, HDRezka ' + tag + ' |';
+    const result = describeRelease({Title});
+    assert.equal(result.subtitles, null);
+    assert.deepEqual(Array.from(result.voices, name => canonVoice(name).subs), [false, true]);
+    assert.ok(describeRelease({Title: Title + ' Sub'}).subtitles);
+    assert.equal(describeRelease({Title, ffprobe: [{codec_type: 'subtitle', tags: {language: 'eng'}}]}).subtitles.langs, 'EN');
+  }
+});
+
+test('TV card and recovery retain an audio language provided separately from the studio', async t => {
+  const h = setup(t), api = h.window.HomelabSources, pushes = [];
+  h.L.Player = {opened: () => false}; h.L.Activity.push = value => pushes.push(value);
+  for (const [voice, text] of [['Украинский', 'HDRezka'], ['HDRezka', 'Украинский'], ['HDRezka UK', 'HDRezka']]) {
+    assert.ok(api.resume({card: 'tv_42', ...h.selection, online: {provider: 'one', voice, text}}, h.movie));
+    const key = api.canonVoice(pushes.at(-1).homelab_recovery.voice).key;
+    assert.equal(key, api.canonVoice('HDRezka UK').key);
+    assert.notEqual(key, api.canonVoice('HDRezka').key);
+  }
+});
+
+test('technical labels next to one studio never mark its neighbours', async t => {
+  const h = setup(t); await h.start();
+  h.parser[0].done({Results: ['LostFilm 1080p (RUS SUB)', 'LostFilm (звук TS)'].map((name, i) => ({
+    Title: 'Example | ' + name + ', AniDub', Link: 'magnet:' + i
+  }))});
+  const [subs, ts] = h.search.rows;
+  assert.equal(subs.described.subtitles, null);
+  assert.equal(subs.canon.subs, true);
+  assert.equal(ts.soundWarning, '');
+  assert.ok(ts.canon.warning);
+  const other = h.window.HomelabSources.groupRows(h.search.rows).find(group => group.torrentVoice.label === 'AniDub');
+  assert.equal(other.torrentVoice.subs, false); assert.equal(other.torrentVoice.warning, '');
+  h.search.cancel();
 });

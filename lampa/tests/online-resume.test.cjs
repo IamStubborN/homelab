@@ -671,3 +671,79 @@ test('after an automatic mismatch, manual Lampac Enter is reusable and ignores a
     h.calls.at(-1).finish({success: true, observed: 2100 + position, revision}); await flush();
   }
 });
+
+for (const voice of ['', 'WEB-DL', 'Preferred']) test('picker and resume confirm episode translation with native voice ' + JSON.stringify(voice), async t => {
+  const h = setup(t), api = h.window.HomelabOnlineResume;
+  const rows = ['Dub A', 'Dub B'].map((translate, i) => ({...file(), voice_name: voice || undefined, translate, maxquality: '1080p', url: '/fresh/' + i}));
+  const row = {provider: 'kinobase', identityVoice: 'Dub B', seasonIndex: 1,
+    match: {episode: true, url: '/old', voice_name: voice, translate: 'Dub B', qualities: '1080'}};
+  assert.ok(api.select(row, h.movie, h.item));
+  await h.component().startSource(); h.draw(rows); h.render(); h.tick(0);
+  assert.deepEqual(h.starts, [rows[1]]);
+  const online = h.component().toPlayElement(rows[1]).homelab_online;
+  assert.deepEqual({...online}, {provider: 'kinobase', voice, season_index: 1, text: 'Dub B'});
+  await h.open({...h.item, online}); h.draw(rows); h.render(); h.tick(0);
+  assert.deepEqual(h.starts, [rows[1], rows[1]]);
+});
+
+test('same episode and dub require the chosen file quality or a unique URL, never draw order', async t => {
+  const h = setup(t), api = h.window.HomelabOnlineResume, notices = [];
+  h.L.Noty.show = text => notices.push(text);
+  const rows = ['720p', '1080p', '1080p'].map((quality, i) => ({...file(), qualitys: {[quality]: '/stream'}, url: '/fresh/' + i}));
+  async function select(qualities, url) {
+    const match = {episode: true, url, voice_name: 'Preferred', translate: '', qualities};
+    assert.ok(api.select({provider: 'kinobase', identityVoice: 'Preferred', seasonIndex: 1, match}, h.movie, h.item));
+    await h.component().startSource(); h.draw(rows); h.render(); h.tick(0);
+  }
+  await select('1080', '/fresh/2');
+  await select('720', '/old');
+  await select('1080', '/old');
+  assert.deepEqual(h.starts, [rows[2], rows[0]]);
+  assert.match(notices[0], /несколько/);
+  const failures = [];
+  assert.ok(api.resume(h.item, h.movie, reason => failures.push(reason)));
+  await h.component().startSource(); h.draw(rows); h.render(); h.tick(0);
+  assert.deepEqual(failures, ['ambiguous']);
+});
+
+test('episode history saves the selected translation without resolver URLs and Back restores the exact file', async t => {
+  const log = [];
+  const h = setup(t, {html: row => h.window.$('<div></div>').on('hover:focus', () => log.push(row.translate))});
+  h.run('mods/HomelabSync/continue.js');
+  const c = h.plain();
+  const files = ['Studio A', 'Studio B'].map(translate => ({...file(3, 'WEB-DL'), translate, url: '/resolver?token=fixture'}));
+  c.draw(files, {}); h.render();
+  const work = c.toPlayElement(files[1]);
+  h.start(work); h.video().currentTime = 20; h.videoEvent('timeupdate');
+  const saved = JSON.parse(h.calls.at(-1).options.body);
+  assert.deepEqual(saved.online, {provider: 'kinobase', voice: 'WEB-DL', season_index: 0, text: 'Studio B'});
+  assert.doesNotMatch(JSON.stringify(saved), /resolver|token/);
+  h.L.Player.listener.send('destroy');
+  assert.deepEqual(log, ['Studio B']);
+});
+
+test('a surviving sibling cannot replace the selected identical file after redraw', async t => {
+  const h = setup(t), notices = [];
+  h.L.Noty.show = text => notices.push(text);
+  const match = {episode: true, url: '/b', requireUrl: true, voice_name: 'Preferred', translate: '', qualities: ''};
+  assert.ok(h.window.HomelabOnlineResume.select({provider: 'kinobase', identityVoice: 'Preferred', seasonIndex: 1, match}, h.movie, h.item));
+  await h.component().startSource(); h.draw([{...file(), url: '/a'}]); h.render(); h.tick(0);
+  assert.deepEqual(h.starts, []);
+  assert.match(notices[0], /изменился/);
+});
+
+test('Continue keeps an explicitly blank translation distinct from a legacy missing translation', async t => {
+  const h = setup(t), c = h.plain();
+  h.run('mods/HomelabSync/continue.js');
+  const files = [file(3, 'WEB-DL'), {...file(3, 'WEB-DL'), translate: 'Studio B'}];
+  c.draw(files, {}); h.render();
+  h.start(c.toPlayElement(files[0])); h.video().currentTime = 20; h.videoEvent('timeupdate');
+  const saved = JSON.parse(h.calls.at(-1).options.body);
+  assert.equal(saved.online.text, '');
+  h.destroy();
+  await h.open(saved); h.draw([files[1]]); h.render(); h.tick(0);
+  assert.deepEqual(h.starts, ['timeout']);
+  delete saved.online.text;
+  await h.open(saved); h.draw([files[1]]); h.render(); h.tick(0);
+  assert.equal(h.starts[1], files[1]);
+});

@@ -49,8 +49,9 @@
   function rowText(file) { return String(file && (file.translate || file.text) || '').slice(0, 200); }
   function rowMatches(item, file, provider) {
     var source = item.online;
-    if (provider !== source.provider || file.voice_name !== source.voice) return false;
-    return item.card.indexOf('movie_') !== 0 || !source.text || rowText(file) === source.text;
+    if (provider !== source.provider || clean(file.voice_name) !== clean(source.voice)) return false;
+    if (item.card.indexOf('movie_') === 0) return !source.text || rowText(file) === source.text;
+    return source.text === undefined || source.text === null || clean(file.translate) === source.text;
   }
   function cancel() { if (pending) { pending.cancelled = true; clearTimeout(pending.timer); pending = null; } }
   // Quality labels and picture sizes, the same in every plugin.
@@ -69,6 +70,14 @@
   }
   // 2160 → "4K", 1080 → "1080p", 0 → "".
   function qualityLabel(value) { return value === 2160 ? '4K' : value ? value + 'p' : ''; }
+  // A TV page can name a studio on its button and repeat the same translation
+  // (e.g. "Дубляж") across studios, or carry several translations under one button.
+  function episodeFactVoice(voice, translate) {
+    voice = String(voice || '').trim();
+    translate = String(translate || '').trim();
+    if (!translate || translate === voice) return voice;
+    return (voice ? voice + ' · ' + translate : translate).slice(0, 200);
+  }
   // Heights a provider page names for a file, best first: its quality map, a tag in its text, else maxquality.
   // Lampa's online screen moves the map to "qualitys" and leaves the first label in "quality".
   function listedQualities(file) {
@@ -76,7 +85,11 @@
     var found = Object.keys(map).map(qualityHeight).filter(Boolean);
     var named = qualityHeight(file.text || file.Title || file.title) || qualityHeight(file.info && file.info.quality);
     if (named) found.push(named);
-    if (!found.length && file.maxquality) { named = qualityHeight(file.maxquality); if (named) found.push(named); }
+    if (!found.length) {
+      named = qualityHeight(file.maxquality) || qualityHeight(typeof file.quality === 'string' && file.quality) ||
+        qualityHeight(file.translate) || qualityHeight(file.voice_name);
+      if (named) found.push(named);
+    }
     return found.filter(function (q, i) { return found.indexOf(q) === i; }).sort(function (a, b) { return b - a; });
   }
   // Any key, click or touch in the opened component hands control to the user.
@@ -117,6 +130,7 @@
           return result;
         };
       }
+      var playedFiles = typeof WeakMap === 'function' ? new WeakMap() : null;
       var selection = null, specials = null, disposed = false, requestId = 0, resolveTimer, afterMenu, drawn = null, rows = [], lastPlayed = null;
       var prefetchOwner = {scope: sync.scope(), active: true};
       function retirePlaylist() {
@@ -142,10 +156,12 @@
         var work = lastPlayed; lastPlayed = null;
         if (disposed || !work || L.Activity.active() !== object) return;
         var voice = work.voice_name || work.homelab_online && work.homelab_online.voice || '';
-        var row = rows.filter(function (entry) {
+        var playedFile = playedFiles && playedFiles.get(work);
+        var row = rows.find(function (entry) { return entry.file === playedFile; }) || rows.find(function (entry) {
           var file = entry.file;
-          return file.season === work.season && file.episode === work.episode && (!voice || !file.voice_name || file.voice_name === voice);
-        })[0], html = row && row.html;
+          return file.season === work.season && file.episode === work.episode && (!voice || !file.voice_name || file.voice_name === voice) &&
+            (!work.homelab_online || !work.homelab_online.text || clean(file.translate) === work.homelab_online.text);
+        }), html = row && row.html;
         // Lampac remembers a row as «last» on hover:focus; the player hands focus back right after destroy.
         if (html && typeof html.trigger === 'function') html.trigger('hover:focus');
       }
@@ -370,7 +386,7 @@
             var shown = L.PlayerPlaylist.get();
             if (!Array.isArray(shown) || shown.length !== 1 || shown[0] !== work) return;
             if (!batch.playlist) {
-              var files = batch.files.filter(function (entry) { return entry.voice_name === work.homelab_online.voice; }).slice().sort(function (a, b) { return a.episode - b.episode; });
+              var files = batch.files.filter(function (entry) { return clean(entry.voice_name) === clean(file.voice_name) && clean(entry.translate) === clean(file.translate); }).slice().sort(function (a, b) { return a.episode - b.episode; });
               if (files.length < 2) return;
               batch.files = files;
               batch.playlist = files.map(function (entry) { return entry === file ? work : lazyPeer(entry, batch); });
@@ -386,11 +402,14 @@
         var work = play.apply(comp, arguments), movie = object.movie, choice = comp.getChoice(provider);
         var identity = {provider: provider, voice: String(file.voice_name || choice.voice_name || ''), season_index: choice.season || 0};
         if (movie && !movie.name && rowText(file)) identity.text = rowText(file);
+        // A drawn row with no translation is distinct from a legacy record with no text field.
+        if (movie && movie.name && (drawn || clean(file.translate))) identity.text = clean(file.translate).slice(0, 200);
         // Record the row position for a later resume (never its resolver url).
         var position = movie && !movie.name && drawn ? drawn.indexOf(file) : -1;
         if (position >= 0) identity.match = {index: position, count: drawn.length, text: movieText(file, movie).slice(0, 200), translate: clean(file.translate).slice(0, 200), voice_name: clean(file.voice_name).slice(0, 200)};
         if (movie && Number.isInteger(movie.id) && ['tmdb', 'cub'].indexOf(movie.source || 'tmdb') >= 0 && valid(identity)) {
           work.card = movie; work.homelab_online = identity;
+          if (movie.name && playedFiles) playedFiles.set(work, file);
           // Lampac builds the whole playlist after resolving the chosen row.
           if (selection && selection.cursor) hide(work, 'homelab_cursor', selection.cursor);
           // The quality the provider page names for this row: the quality log keys rows by it.
@@ -493,8 +512,17 @@
           if (Number.isInteger(file.season) && file.season >= 0 && Number.isInteger(file.episode) && file.episode > 0) round.known = true;
           round.rows.push({file: file, html: html, data: data});
           if (!sameFile(intent.item, file)) return;
-          if (rowMatches(intent.item, file, provider)) { round.matches++; if (!round.match) round.match = {file: file, html: html, data: data}; }
-          else round.mismatch = true;
+          var pick = intent.episodeMatch;
+          if (!rowMatches(intent.item, file, provider) || pick && listedQualities(file).join(',') !== pick.qualities) {
+            round.mismatch = true; return;
+          }
+          // URLs are session-only. If they rotate, require a unique native voice, translation and quality.
+          var exact = !!(pick && pick.url && file.url === pick.url);
+          if (pick && pick.requireUrl && !exact) { round.mismatch = true; return; }
+          if (exact && !round.exact) { round.exact = true; round.matches = 0; }
+          if (round.exact && !exact) return;
+          round.matches++;
+          if (round.matches === 1) round.match = {file: file, html: html, data: data};
         };
         // Movie rows: exact url (this session), else the same position on an
         // identical page, each confirmed by translation/text.
@@ -530,8 +558,7 @@
             else if (result.known && intent.item.card.indexOf('tv_') === 0) fail(intent, 'missing');
             return;
           }
-          // Several equal movie rows cannot be told apart: never guess.
-          if (result.matches > 1 && intent.item.card.indexOf('movie_') === 0) return fail(intent, 'ambiguous');
+          if (result.matches > 1) return fail(intent, 'ambiguous');
           // Continue lands on the saved voice and episode; the user starts it.
           if (intent.focus) {
             intent.finished = true; intent.armed = true; intent.chosen = result.match.file; clearTimeout(intent.timer);
@@ -575,7 +602,7 @@
     item = Object.assign({}, item, {online: Object.assign({}, item.online, {season_index: item.online.season_index === undefined ? 0 : item.online.season_index})});
     var api = window.homelabContinue;
     var cursor = options && options.cursor || api && typeof api.cursor === 'function' && api.cursor(item.card, item.revision);
-    var intent = pending = {id: ++sequence, cursor: cursor, item: item, scope: sync.scope(), cancelled: false, failed: failed, quality: options && options.quality, fromDuration: options && options.fromDuration, focus: !!(options && options.focus), created: Date.now()};
+    var intent = pending = {id: ++sequence, cursor: cursor, item: item, scope: sync.scope(), cancelled: false, failed: failed, episodeMatch: options && options.episodeMatch, quality: options && options.quality, fromDuration: options && options.fromDuration, focus: !!(options && options.focus), created: Date.now()};
     intent.timer = setTimeout(function () { fail(intent, 'timeout'); }, 60000);
     var activity = intent.activity = {component: 'lampac', movie: movie, title: 'Онлайн', url: '', search: movie.title || movie.name,
       search_one: movie.title || movie.name, search_two: movie.original_title || movie.original_name, page: 1,
@@ -587,8 +614,13 @@
     if (recovery && recovery.scope !== sync.scope()) return false;
     var item = {card: (movie.name ? 'tv_' : 'movie_') + movie.id, season: selection.season, episode: selection.episode, position: recovery ? recovery.position : null,
       online: {provider: row.provider, voice: row.identityVoice, season_index: row.seasonIndex}};
+    var episodeMatch = movie.name && row.match && row.match.episode ? row.match : null;
+    if (episodeMatch) {
+      item.online.voice = episodeMatch.voice_name;
+      item.online.text = episodeMatch.translate;
+    }
     if (!movie.name && row.match && validMatch(row.match)) item.online.match = row.match;
-    return resume(item, movie, function (reason) { L.Noty.show(reason === 'changed' ? 'Вариант изменился. Выберите озвучку в источнике' : reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в источнике' : 'Источник не ответил. Выберите другой вариант'); }, {quality: quality, fromDuration: recovery && recovery.duration, cursor: recovery && recovery.cursor});
+    return resume(item, movie, function (reason) { L.Noty.show(reason === 'changed' ? 'Вариант изменился. Выберите озвучку в источнике' : reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в источнике' : 'Источник не ответил. Выберите другой вариант'); }, {episodeMatch: episodeMatch, quality: quality, fromDuration: recovery && recovery.duration, cursor: recovery && recovery.cursor});
   }
   function hide(target, name, value) {
     try { Object.defineProperty(target, name, {value: value, writable: true, configurable: true, enumerable: false}); } catch (_) { target[name] = value; }

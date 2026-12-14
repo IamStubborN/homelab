@@ -37,6 +37,14 @@
   }
   // 2160 → "4K", 1080 → "1080p", 0 → "".
   function qualityLabel(value) { return value === 2160 ? '4K' : value ? value + 'p' : ''; }
+  // A TV page can name a studio on its button and repeat the same translation
+  // (e.g. "Дубляж") across studios, or carry several translations under one button.
+  function episodeFactVoice(voice, translate) {
+    voice = String(voice || '').trim();
+    translate = String(translate || '').trim();
+    if (!translate || translate === voice) return voice;
+    return (voice ? voice + ' · ' + translate : translate).slice(0, 200);
+  }
   // Heights a provider page names for a file, best first: its quality map, a tag in its text, else maxquality.
   // Lampa's online screen moves the map to "qualitys" and leaves the first label in "quality".
   function listedQualities(file) {
@@ -44,7 +52,11 @@
     var found = Object.keys(map).map(qualityHeight).filter(Boolean);
     var named = qualityHeight(file.text || file.Title || file.title) || qualityHeight(file.info && file.info.quality);
     if (named) found.push(named);
-    if (!found.length && file.maxquality) { named = qualityHeight(file.maxquality); if (named) found.push(named); }
+    if (!found.length) {
+      named = qualityHeight(file.maxquality) || qualityHeight(typeof file.quality === 'string' && file.quality) ||
+        qualityHeight(file.translate) || qualityHeight(file.voice_name);
+      if (named) found.push(named);
+    }
     return found.filter(function (q, i) { return found.indexOf(q) === i; }).sort(function (a, b) { return b - a; });
   }
   function cardOf(movie) {
@@ -127,8 +139,9 @@
   }
   // Native online rows: the voice a row plays under, as the resume identity names it.
   function rowVoice(movie, file, choice) {
-    if (movie && !movie.name) { var text = String(file && (file.translate || file.text) || '').trim(); if (text) return text.slice(0, 200); }
-    return String(file && file.voice_name || choice && choice.voice_name || '');
+    var voice = String(file && file.voice_name || choice && choice.voice_name || '');
+    if (movie && movie.name) return episodeFactVoice(voice, file && file.translate);
+    return String(file && (file.translate || file.text) || '').trim().slice(0, 200) || voice;
   }
   function decorate(movie, provider, choice, file, html) {
     if (!html || typeof html.find !== 'function' || !file) return;
@@ -200,7 +213,7 @@
     stop(watch);
     var online = work && work.homelab_online, movie = work && work.card;
     if (!online || !cardOf(movie) || !L.PlayerVideo) return;
-    var voice = movie.name ? online.voice : online.text || online.voice;
+    var voice = movie.name ? episodeFactVoice(online.voice, online.text) : online.text || online.voice;
     watch = {work: work, online: online, voice: String(voice || ''), season: movie.name ? work.season || 0 : 0, played: 0, best: 0, start: Date.now(), stalls: 0};
     var state = watch; state.timer = setTimeout(function () { tick(state); }, STEP);
   });

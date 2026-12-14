@@ -20,6 +20,8 @@
     this.checking = function () { return self.alive() ? run.checking() : 0; };
     this.probe = function (rows, lazy) { if (self.alive()) run.probe(rows, lazy); };
     this.voices = function (row) { return !closed && run.voices(row); };
+    this.autoVoices = function (enabled, rows) { if (!closed && run) run.autoVoices(update, enabled, rows); };
+    this.voiceProgress = function () { return run ? run.voiceProgress() : {done: 0, total: 0}; };
     this.resumeVoices = function () {
       if (!closed || !run) return;
       closed = false; run.listeners.push(update); run.resumeVoices();
@@ -50,12 +52,15 @@
       if (closed) return;
       closed = true; if (!run) return;
       run.listeners.splice(run.listeners.indexOf(update), 1);
+      run.autoVoices(update, false);
       if (run.listeners.length) return;
       if (runningSearches[key] === run) delete runningSearches[key];
       run.cancel();
     };
   }
   function SearchRun(movie, selection, changed, options) {
+    // The episode selector is mutable, including during cancellation of its previous search.
+    selection = Object.assign({}, selection);
     movie = movieCard(movie); options = options || {};
     function titleLike(text) {
       var value = normalized(text);

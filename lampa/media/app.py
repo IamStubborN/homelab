@@ -11,9 +11,11 @@ import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
 import socket
+import sqlite3
 import ssl
 import struct
 import subprocess
@@ -24,6 +26,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -453,15 +456,14 @@ def require_audio_file(torrent_hash, file_id):
 
 # The «Общий» picker asks what voices a release carries when its title names
 # none. The release is added to TorrServer (without saving it to its database),
-# its largest video is probed for audio tags and its audio files give their
-# folder names. One release at a time; answers are kept for a day.
+# only the selected video's audio tags and matching audio folders are read.
 BTIH_RE = re.compile(r"(?:^|&)xt=urn:btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})(?:&|$)")
-VOICES_TTL_SECONDS = 24 * 3600
+VOICES_TTL_SECONDS = 30 * 24 * 3600
+MAX_VOICE_FILES = 4096
 VOICES_RETRY_SECONDS = 600
 VOICES_METADATA_SECONDS = 30
 MAX_VOICES = 12
-_voices_cache = {}
-_voices_lock = threading.Lock()
+_voice_failures = {}
 _voices_lookups = threading.Semaphore(1)
 
 
@@ -677,36 +679,144 @@ def add_torrent(link, title):
         response.read()
 
 
+def voice_tag(value, limit):
+    if not isinstance(value, str) or re.search(r"[/\\\x00-\x1f]|magnet:|www\.", value, re.I):
+        return ""
+    return plain(value.strip())[:limit]
+
+
 def voice_names(streams, candidates):
-    voices, languages = [], []
-    for stream in streams:
+    tracks, languages = [], []
+    for stream in streams[:MAX_VOICES * 2]:
         tags = stream.get("tags") or {}
-        title = plain((tags.get("title") or "").strip())
-        language = plain((tags.get("language") or "").strip())
-        if title and not re.fullmatch(r"(?:sound|audio)\s*handler|audio|track\s*\d*", title, re.IGNORECASE):
-            voices.append(title)
+        title = voice_tag(tags.get("title"), 160)
+        language = voice_tag(tags.get("language"), 16)
+        if re.fullmatch(r"(?:sound|audio)\s*handler|audio|track\s*\d*", title, re.IGNORECASE):
+            title = ""
+        tracks.append({"title": title, "language": language})
         languages.append(language)
     for candidate in candidates:
-        label = (candidate.get("suffix") or candidate.get("location") or "").split(" / ")[-1].strip()
-        if label:
-            voices.append(plain(label))
-    unique = []
-    for voice in voices:
-        if voice.casefold() not in (item.casefold() for item in unique):
-            unique.append(voice)
-    return {"voices": unique[:MAX_VOICES], "languages": languages[:MAX_VOICES * 2]}
+        label = candidate.get("suffix") or (candidate.get("location") or "").split(" / ")[-1]
+        title = voice_tag(label, 160)
+        if title:
+            tracks.append({"title": title, "language": ""})
+    unique = {}
+    for track in tracks:
+        if track["title"]:
+            unique.setdefault(track["title"].casefold(), track["title"])
+    return {"voices": list(unique.values())[:MAX_VOICES], "languages": languages, "tracks": tracks}
 
 
-def release_voices(link, title, now=time.monotonic):
+def voice_cache(key, value=None):
+    """An infohash fixes the file list, so the selector can resolve a cached
+    file before contacting TorrServer. Keep this outside rendition eviction."""
+    try:
+        with closing(sqlite3.connect(os.path.join(CACHE_DIR, "voices.sqlite"), timeout=1)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS voices (
+                hash TEXT, season INTEGER, episode INTEGER, file_id INTEGER,
+                expires INTEGER, labels TEXT, PRIMARY KEY (hash, file_id),
+                UNIQUE (hash, season, episode))""")
+            now = int(time.time())
+            if value is None:
+                row = db.execute("""SELECT file_id, labels FROM voices
+                    WHERE hash=? AND season=? AND episode=? AND expires>?""", (*key, now)).fetchone()
+                if row:
+                    return dict(json.loads(row[1]), file_id=row[0])
+            else:
+                labels = json.dumps({k: value[k] for k in ("voices", "languages", "tracks")}, ensure_ascii=False)
+                db.execute("DELETE FROM voices WHERE expires<=?", (now,))
+                db.execute("INSERT OR REPLACE INTO voices VALUES (?, ?, ?, ?, ?, ?)",
+                           (*key, value["file_id"], now + VOICES_TTL_SECONDS, labels))
+                db.execute("""DELETE FROM voices WHERE rowid IN
+                    (SELECT rowid FROM voices ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET ?)""",
+                           (MAX_VOICE_FILES,))
+    except (sqlite3.Error, ValueError, TypeError) as error:
+        print(f"voice cache unavailable: {type(error).__name__}", file=sys.stderr, flush=True)
+
+
+EPISODE_RE = re.compile(r"(?<![a-z0-9])(?:s([0-9]{1,3})[ ._-]*e|([0-9]{1,2})x)([0-9]{1,4})(?![a-z0-9])", re.I)
+
+
+def matches_episode(path, selection):
+    directory, stem, _ = split_name(path)
+    folder_season = next((season(folder) for folder in reversed(directory.split("/"))
+                          if SEASON_RE.fullmatch(folder)), None)
+    if folder_season is not None and folder_season != selection[0]:
+        return False
+    matches = list(EPISODE_RE.finditer(stem))
+    if matches:
+        if len(matches) != 1 or re.match(r"[ ._+–—-]*e[0-9]| *[+–—-] *[0-9]{1,4}\b", stem[matches[0].end():], re.I):
+            return False  # A range or a multi-episode file.
+        first, second, episode = matches[0].groups()
+        return (int(first or second), int(episode)) == selection
+    # Bare episode numbers require an explicitly named season folder.
+    number = re.fullmatch(r"(?:e(?:p(?:isode)?)?[ ._-]*)?([0-9]{1,4})", stem, re.I)
+    return bool(number and (folder_season, int(number[1])) == selection)
+
+
+def voice_video(files, selection):
+    videos = [
+        item for item in files
+        if split_name(item["path"])[2] in VIDEO_EXTENSIONS
+        and not re.search(r"(?:^|[/. _-])(?:sample|trailer|extras?|bonus)(?:[/. _-]|$)", item["path"], re.I)
+        and (selection is None or matches_episode(item["path"], selection))
+    ]
+    if len(videos) == 1 and type(videos[0]["id"]) is int:
+        return videos[0]
+
+
+class LookupCancelled(Exception):
+    pass
+
+
+def probe_voice_tags(torrent_hash, file_id, check_client):
+    command = [
+        "ffprobe", "-v", "error", *INPUT_OPTIONS, "-select_streams", "a",
+        "-show_entries", "stream_tags=title,language", "-of", "json", stream_url(torrent_hash, file_id),
+    ]
+    timeout = 3 * PROBE_TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            while True:
+                check_client()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    output, _ = process.communicate(timeout=min(remaining, 0.25))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if process.poll() is None:
+                process.kill()
+        if process.returncode:
+            raise ProbeFailed()
+        return json.loads(output).get("streams") or []
+
+
+def release_voices(link, title, now=time.monotonic, selection=None, check_client=lambda: None):
     torrent_hash = magnet_hash(link)
     if not torrent_hash:
         raise Rejected("not a magnet link")
-    with _voices_lock:
-        known = _voices_cache.get(torrent_hash)
-        if known and now() < known[0]:
-            if known[1] is None:
-                raise ProbeFailed()
-            return known[1]
+    key = (torrent_hash, *(selection or (-1, -1)))
+    known = voice_cache(key)
+    if known is not None:
+        return known
+    if not _voices_lookups.acquire(blocking=False):
+        raise Busy()
+    try:
+        if now() < _voice_failures.get(key, 0):
+            raise ProbeFailed()
+        return lookup_voices(key, link, title, now, selection, check_client)
+    finally:
+        _voices_lookups.release()
+
+
+def lookup_voices(key, link, title, now, selection, check_client):
+    torrent_hash = key[0]
+    check_client()
     try:
         try:
             files = torrent_files(torrent_hash)
@@ -714,6 +824,7 @@ def release_voices(link, title, now=time.monotonic):
             error.close()
             if error.code != 404:
                 raise
+            check_client()
             add_torrent(link, title)
             files = []
         deadline = now() + VOICES_METADATA_SECONDS
@@ -721,30 +832,29 @@ def release_voices(link, title, now=time.monotonic):
             if now() >= deadline:
                 raise NotReady()
             time.sleep(1)
+            check_client()
             files = torrent_files(torrent_hash)
-        videos = [
-            item for item in files
-            if split_name(item["path"])[2] in VIDEO_EXTENSIONS and not re.search(r"(?:^|/)sample", item["path"], re.IGNORECASE)
-        ]
-        if videos:
-            video = max(videos, key=lambda item: item.get("length") or 0)
-            streams = probe_audio(torrent_hash, video["id"], timeout=3 * PROBE_TIMEOUT_SECONDS)
-            value = voice_names(streams, external_candidates(files, video["id"]))
-        else:
-            value = {"voices": [], "languages": []}
-    except NotReady:
-        raise  # a release still looking for peers is worth asking again soon
-    except subprocess.TimeoutExpired:
-        raise NotReady() from None  # the header is still downloading; TorrServer keeps fetching it
-    except Exception as error:
-        print(f"voices lookup failed for {torrent_hash}: {type(error).__name__}", file=sys.stderr, flush=True)
-        with _voices_lock:
-            _voices_cache[torrent_hash] = (now() + VOICES_RETRY_SECONDS, None)
+        check_client()
+        video = voice_video(files, selection)
+        if not video:
+            return {"voices": [], "languages": [], "tracks": [], "file_id": None}
+        streams = probe_voice_tags(torrent_hash, video["id"], check_client)
+        check_client()
+        candidates = external_candidates(files, video["id"])
+        if selection:
+            candidates = [item for item in candidates if matches_episode(item["path"], selection)]
+        value = dict(voice_names(streams, candidates), file_id=video["id"])
+    except (NotReady, LookupCancelled):
         raise
-    with _voices_lock:
-        while len(_voices_cache) >= MAX_PROBES_CACHED:
-            del _voices_cache[next(iter(_voices_cache))]
-        _voices_cache[torrent_hash] = (now() + VOICES_TTL_SECONDS, value)
+    except subprocess.TimeoutExpired:
+        raise NotReady() from None
+    except Exception as error:
+        print(f"voices lookup failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        while len(_voice_failures) >= MAX_PROBES_CACHED:
+            del _voice_failures[next(iter(_voice_failures))]
+        _voice_failures[key] = now() + VOICES_RETRY_SECONDS
+        raise
+    voice_cache(key, value)
     return value
 
 
@@ -2362,7 +2472,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(404, {"error": "not found"})
             return self.send_cached(path)
         if path == "/homelab-media/voices":
-            return self.serve_voices(query)
+            return self.serve_voices(urllib.parse.parse_qs(split.query, keep_blank_values=True))
         if path == "/homelab-media/online/subtitle":
             return self.serve_online_subtitle(query)
         embedded = EMBEDDED_RE.match(path)
@@ -2434,18 +2544,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(403, {"error": "forbidden"})
         if not magnet_hash(link):
             return self.send_json(400, {"error": "magnet expected"})
-        if not _voices_lookups.acquire(blocking=False):
-            return self.send_json(429, {"error": "busy"}, {"Retry-After": "5"})
+        selection = None
+        if "season" in query or "episode" in query:
+            seasons, episodes = query.get("season", []), query.get("episode", [])
+            if (len(seasons) != 1 or len(episodes) != 1 or not re.fullmatch(r"[0-9]{1,3}", seasons[0])
+                    or not re.fullmatch(r"[0-9]{1,4}", episodes[0]) or int(episodes[0]) == 0):
+                return self.send_json(400, {"error": "season and episode expected"})
+            selection = int(seasons[0]), int(episodes[0])
+
+        def check_client():
+            try:
+                if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                    raise LookupCancelled()
+            except OSError:
+                raise LookupCancelled() from None
+
         try:
-            value = release_voices(link, title)
+            value = release_voices(link, title, selection=selection, check_client=check_client)
+        except LookupCancelled:
+            return
+        except Busy:
+            return self.send_json(429, {"error": "busy"}, {"Retry-After": "5"})
         except NotReady:
             return self.send_json(503, {"error": "preparing"}, {"Retry-After": "10"})
         except Rejected:
             return self.send_json(400, {"error": "magnet expected"})
         except Exception:
             return self.send_json(502, {"error": "probe failed"})
-        finally:
-            _voices_lookups.release()
         return self.send_json(200, value)
 
     def serve_warm(self, torrent_hash, file_id, query):

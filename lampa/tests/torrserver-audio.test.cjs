@@ -3535,3 +3535,84 @@ test('track diagnostics count the pending probe until cancellation', async t => 
   h.destroy(); await h.settle();
   assert.deepEqual({...read()}, {id: 'torrserver-audio', requests: 0, timers: 0});
 });
+
+function pickerChoice(hash = 'abc') {
+  return {homelab_torrent_voice: {hash, matches: track => track.gstTitle === anilibria.title}};
+}
+
+test('the picked studio is applied only once both audio lists are complete, including cached replies', async t => {
+  const h = harness(t), fields = pickerChoice(), fetch = h.context.window.fetch;
+  let partial = true;
+  h.context.window.fetch = (url, options) => {
+    if (partial && /\/tracks$/.test(new URL(url).pathname)) {
+      partial = false;
+      return Promise.resolve({ok: true, json: async () => ({tracks: [], pending: true})});
+    }
+    return fetch(url, options);
+  };
+  h.play(13, 'abc', fields);
+  await h.probe([japaneseAAC, track('audio', 1, anilibria.title)]);
+  assert.equal(h.loads.length, 0);
+  h.fireTimer(2000);
+  await h.settle();
+  assert.equal(h.audioIndex(), 1);
+  assert.equal(h.notices.at(-1), 'Озвучка: AniLibria.tv');
+  assert.equal(h.storage.has('homelab_gst_track_preferences'), false);
+  h.play(13, 'abc', fields);
+  assert.equal(h.audioIndex(), 1);
+});
+
+test('the picked studio cannot disambiguate embedded and external copies of the same voice', async t => {
+  const h = harness(t, new Map(), {external: [anilibria]});
+  h.play(13, 'abc', pickerChoice());
+  await h.settle();
+  assert.equal(h.loads.length, 0);
+  await h.probe([japaneseAAC, track('audio', 1, anilibria.title)]);
+  assert.equal(h.loads.length, 0);
+  assert.equal(h.work().homelab_external_audio, undefined);
+});
+
+test('a manual in-player choice overrides the picker before the other list arrives and through the playlist', async t => {
+  const h = harness(t, new Map(), {external: [anilibria]}), fields = pickerChoice(), fetch = h.context.window.fetch;
+  let release;
+  const late = new Promise(resolve => { release = resolve; });
+  h.context.window.fetch = (url, options) => /\/tracks$/.test(new URL(url).pathname) ? late.then(() => fetch(url, options)) : fetch(url, options);
+  h.play(13, 'abc', fields);
+  await h.probe([japaneseAAC, commentary]);
+  h.chooseAudio('Commentary');
+  release();
+  await h.settle();
+  assert.equal(h.audioIndex(), 1);
+  assert.equal(h.work().homelab_external_audio, undefined);
+  h.play(14, 'abc', fields);
+  await h.probe([japaneseAAC, commentary]);
+  assert.equal(h.audioIndex(), 1);
+  assert.equal(h.work().homelab_external_audio, undefined);
+});
+
+test('a stale picker hash cannot switch audio, but the selected external studio can', async t => {
+  const h = harness(t, new Map(), {external: [anilibria]});
+  h.play(13, 'abc', pickerChoice('other'));
+  await h.probe([japaneseAAC, commentary]);
+  assert.equal(h.loads.length, 0);
+  h.play(14, 'abc', pickerChoice());
+  await h.probe([japaneseAAC, commentary]);
+  await h.settle();
+  assert.ok(h.work().homelab_external_audio);
+});
+
+test('the picked studio supersedes a saved preference for this playlist while resume stays authoritative', async t => {
+  const preferences = {audio: {title: 'commentary', language: 'en', external: false}};
+  const storage = new Map([['homelab_gst_track_preferences', JSON.stringify({abc: preferences})]]);
+  const h = harness(t, storage), fields = pickerChoice();
+  const tracks = [japaneseAAC, commentary, track('audio', 2, anilibria.title)];
+  h.play(13, 'abc', fields);
+  await h.probe(tracks);
+  assert.equal(h.audioIndex(), 2);
+  h.play(14, 'abc', {...fields, homelab_resume_at: 20, homelab_track_preferences: preferences});
+  await h.probe(tracks);
+  assert.equal(h.audioIndex(), 1);
+  h.play(15, 'abc');
+  await h.probe(tracks);
+  assert.equal(h.audioIndex(), 1);
+});

@@ -89,8 +89,9 @@
   }
   // Native online rows: the voice a row plays under, as the resume identity names it.
   function rowVoice(movie, file, choice) {
-    if (movie && !movie.name) { var text = String(file && (file.translate || file.text) || '').trim(); if (text) return text.slice(0, 200); }
-    return String(file && file.voice_name || choice && choice.voice_name || '');
+    var voice = String(file && file.voice_name || choice && choice.voice_name || '');
+    if (movie && movie.name) return episodeFactVoice(voice, file && file.translate);
+    return String(file && (file.translate || file.text) || '').trim().slice(0, 200) || voice;
   }
   function decorate(movie, provider, choice, file, html) {
     if (!html || typeof html.find !== 'function' || !file) return;
@@ -162,7 +163,7 @@
     stop(watch);
     var online = work && work.homelab_online, movie = work && work.card;
     if (!online || !cardOf(movie) || !L.PlayerVideo) return;
-    var voice = movie.name ? online.voice : online.text || online.voice;
+    var voice = movie.name ? episodeFactVoice(online.voice, online.text) : online.text || online.voice;
     watch = {work: work, online: online, voice: String(voice || ''), season: movie.name ? work.season || 0 : 0, played: 0, best: 0, start: Date.now(), stalls: 0};
     var state = watch; state.timer = setTimeout(function () { tick(state); }, STEP);
   });

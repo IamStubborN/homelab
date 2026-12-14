@@ -28,39 +28,56 @@
         if (voice) voiceSeen(source, state.seasonIndex, voice);
         if (state.voice && state.voice !== voice) voiceSeen(source, state.seasonIndex, state.voice);
         var matching = files.filter(function (file) { return !movie.name || Number.isInteger(file.season) && file.season >= 0 && Number.isInteger(file.episode) && file.episode > 0 && file.season === selection.season && file.episode === selection.episode; });
-        var labels = {};
+        var labels = {}, episodeFiles = {};
         // A rights-holder notice stands where the voice should ("Заблокировано правообладателем!"): nothing plays behind
         // it, though the page's other voices still get asked below.
         if (BLOCKED.test(voice)) matching = [];
         matching.forEach(function (file) {
           if (BLOCKED.test(file.voice_name || '') || BLOCKED.test(file.translate || '')) return;
-          var row = {kind: 'online', provider: source.key, providerName: source.name, seasonIndex: state.seasonIndex, qualities: listedQualities(file), subtitles: onlineSubtitles(file)}, identityVoice;
+          var index = files.indexOf(file), translate = typeof file.translate === 'string' ? file.translate.trim() : '';
+          var tag = typeof file.voice_name === 'string' ? file.voice_name.trim() : '';
+          var nativeVoice = voice || tag, identityVoice = UNNAMED;
+          var row = {kind: 'online', provider: source.key, providerName: source.name, seasonIndex: state.seasonIndex,
+            qualities: listedQualities(voice ? Object.assign({}, file, {voice_name: voice}) : file), subtitles: onlineSubtitles(file)};
+          var qualities = row.qualities.join(',');
+          var tech = voiceTech([voice, tag, translate, file.text].join(' '));
+          if (!row.qualities.length && tech.height) row.qualities.push(tech.height);
           row.available = row.qualities.slice();
           row.claimed = row.qualities[0] || 0;
-          // Quality log key, the same one native rows and playback use (HomelabSync resume identity).
-          row.factVoice = movie.name ? String(voice || file.voice_name || '') : String(file.translate || file.text || '').trim().slice(0, 200);
+          // Native voice buttons select a page. Each file on it can still have its own translation.
+          var names = movie.name ? [episodeVoice(nativeVoice, translate), tag] : [voice, translate, file.text, tag];
+          // "Не требуется" alone does not establish either the audio language or the original.
+          var original = movie.original_language === 'ru' && [voice, tag, translate, file.text].some(function (name) { return voiceText(normalized(name)) === 'не требуется'; }) &&
+            [file.audio_language, file.audio, voice, tag, translate].some(function (value) { return /^(?:ru|rus|рус|русский|russian)$/.test(normalized(value)); });
+          if (original) names.unshift('Оригинал · Русский');
+          names.some(function (name) {
+            if (!name || ITEM_TAG.test(name)) return false;
+            var canon = canonVoice(name);
+            if (!canon.key && !canon.subs && !canon.lang) return false;
+            if (!movie.name && (namesFilm(name) || titleLike(voiceText(normalized(name))))) return false;
+            identityVoice = name; row.canon = canon; return true;
+          });
+          row.canon = Object.assign(row.canon || {key: '', label: UNNAMED, subs: false}, tech);
+          row.key = source.key + ':' + state.seasonIndex + ':' + index + ':' + nativeVoice + ':' + identityVoice + ':' + row.qualities.join(',');
+          row.factVoice = movie.name ? episodeFactVoice(nativeVoice, translate) : (translate || file.text || '').slice(0, 200);
+          var url = typeof file.url === 'string' ? file.url : '';
           if (movie.name) {
-            identityVoice = voice || file.voice_name || 'Неизвестно';
-            row.key = source.key + ':' + state.seasonIndex + ':' + identityVoice + ':' + row.qualities.join(',');
+            // Keep the original quality signature even if a probe corrects the displayed heights.
+            row.match = {episode: true, url: url, voice_name: nativeVoice, translate: translate, qualities: qualities};
+            // If one identical sibling disappears before draw, its survivor is not a safe fallback.
+            var signature = JSON.stringify([nativeVoice, translate, qualities]);
+            if (episodeFiles[signature]) episodeFiles[signature].requireUrl = row.match.requireUrl = true;
+            episodeFiles[signature] = row.match;
           } else {
-            // Movie items often keep a release tag (WEB-DL, 2160p) in voice_name and the dub in translate/text.
-            var index = files.indexOf(file), translate = typeof file.translate === 'string' ? file.translate.trim() : '';
+            // Lampac replaces labels containing a resolution with the movie title before draw().
             var filmText = /\d+p/i.test(file.text) || file.text === 'По умолчанию' ? movie.title : file.text;
-            var tag = typeof file.voice_name === 'string' ? file.voice_name.trim() : '';
-            // A film title, year or release tag ("Начало (2010) 4K") names the file, not its voice.
-            var named = filmText && !titleLike(filmText) ? filmText : '';
-            identityVoice = voice || translate || named || (tag && !ITEM_TAG.test(tag) && !titleLike(tag) ? tag : '') || UNNAMED;
-            if (identityVoice !== UNNAMED && namesFilm(identityVoice)) identityVoice = UNNAMED;
-            row.key = source.key + ':' + state.seasonIndex + ':' + index + ':' + identityVoice + ':' + row.qualities.join(',');
             row.tag = tag && tag !== identityVoice ? tag : '';
-            // Exact native draw identity for the bridge: same item index among play/call items, URL and texts.
-            row.match = {index: index, count: files.length, url: typeof file.url === 'string' ? file.url : '', text: filmText || '', translate: translate, voice_name: tag};
+            row.match = {index: index, count: files.length, url: url, text: filmText || '', translate: translate, voice_name: tag};
           }
           var label = identityVoice + (row.tag ? ' · ' + row.tag : '');
           labels[label] = (labels[label] || 0) + 1;
           row.voice = labels[label] > 1 ? label + ' · вариант ' + labels[label] : label;
           row.identityVoice = identityVoice;
-          row.canon = identityVoice === UNNAMED ? {key: '', label: UNNAMED, subs: false} : canonVoice(identityVoice);
           if (add(row)) probeable(row, file.method === 'play' ? topStream(file, row.claimed) : file.url);
         });
         if (!matching.length && !voices.length) fallback(source, 'Уточнить серию в источнике');
@@ -140,8 +157,11 @@
           var described = describeRelease(release);
           var row = {key: 'torrent:' + (release.hash || magnet), kind: 'torrent', voice: described.title, providerName: release.Tracker || 'Торрент', qualities: listedQualities(release), release: release, described: described,
             canon: described.voices.length ? canonVoice(described.voices[0]) : {key: '', label: described.title, subs: false}};
-          if (!described.voices.length && releaseVoiceCache[magnetKey(magnet)]) applyReleaseVoices(row, releaseVoiceCache[magnetKey(magnet)]);
-          if (voiceBusy && voiceBusy === magnetKey(magnet) && !described.voices.length) row.voiceProbe = 'pending';
+          var lookupKey = releaseKey(release);
+          row.soundWarning = voiceTech(releaseFields(release.Title, true)).warning;
+          var cached = cachedVoices(lookupKey);
+          if (cached) applyReleaseVoices(row, cached);
+          if (voiceBusy && voiceBusy === lookupKey) row.voiceProbe = 'pending';
           add(row);
         });
         self.torrentPending = false; notify();
@@ -162,39 +182,94 @@
     };
     // Returning from playback leaves a cancelled catalog on screen. Enable manual checks
     // on those rows without waking its old requests, timers or probes.
-    var voiceBusy = false, voiceEnabled = true;
+    var voiceBusy = '', voiceEnabled = true, autoOwners = [], autoTimer, autoAbort;
+    var batch = null, attempted = 0;
+    function releaseKey(release) {
+      var hash = magnetKey(voiceLink(release));
+      return hash && hash + (movie.name ? ':' + selection.season + ':' + selection.episode : ':movie');
+    }
     this.resumeVoices = function () { voiceEnabled = true; };
-    this.voices = function (row) {
-      var key = row && row.release && magnetKey(row.release.MagnetUri);
+    // Only an explicit expansion can start the batch. A redraw, prefetch or
+    // collapse/reopen cannot replenish its three-slot budget.
+    this.autoVoices = function (owner, enabled, rows) {
+      var index = autoOwners.findIndex(function (entry) { return entry.owner === owner; });
+      if (enabled) autoOwners[index < 0 ? autoOwners.length : index] = {owner: owner, rows: rows || self.rows};
+      if (!enabled && index >= 0) autoOwners.splice(index, 1);
+      if (!autoOwners.length) {
+        clearTimeout(autoTimer); autoTimer = null;
+        if (autoAbort) autoAbort.abort();
+      } else scheduleVoice();
+    };
+    this.voiceProgress = function () {
+      if (!autoOwners.length || !batch) return {done: 0, total: 0};
+      return {done: attempted - (autoAbort ? 1 : 0), total: batch.length};
+    };
+    function inSection(row) {
+      return autoOwners.some(function (entry) { return entry.rows.indexOf(row) >= 0; });
+    }
+    function scheduleVoice() {
+      if (!voiceEnabled || !autoOwners.length || voiceBusy || autoTimer || self.torrentPending || staging || scope !== sync.scope()) return;
+      if (!batch) {
+        var seen = {};
+        batch = self.rows.filter(function (row) {
+          if (!canReadVoices(row) || !inSection(row) || row.voiceProbe || row.described.voices.length) return false;
+          var key = releaseKey(row.release);
+          if (seen[key]) return false;
+          seen[key] = true; return true;
+        }).sort(compareRows).slice(0, 3);
+      }
+      if (attempted >= batch.length) return;
+      autoTimer = setTimeout(function () {
+        autoTimer = null;
+        if (!voiceEnabled || !autoOwners.length || scope !== sync.scope() || voiceBusy) return;
+        while (attempted < batch.length) {
+          var row = batch[attempted++];
+          if (inSection(row) && !row.voiceProbe && !row.described.voices.length && self.voices(row, true)) return;
+        }
+        changed(self);
+      }, 350);
+    }
+    this.voices = function (row, automatic) {
+      var key = row && row.release && releaseKey(row.release);
       if (!key || !voiceEnabled || scope !== sync.scope() || voiceBusy) return false;
-      function matches(entry) { return entry.release && magnetKey(entry.release.MagnetUri) === key; }
+      function matches(entry) { return entry.release && releaseKey(entry.release) === key; }
       row = self.rows.find(matches);
       if (!row || !canReadVoices(row)) return false;
-      var release = row.release, link = release.MagnetUri;
-      // JacRed may replace the displayed rows between the command and its answer.
+      var release = row.release, link = voiceLink(release);
       function updateRows(state, value) {
         var rows = self.rows.concat(staging || []);
         if (rows.indexOf(row) < 0) rows.push(row);
         rows.forEach(function (entry) {
-          if (!matches(entry) || entry.described.voices.length) return;
+          if (!matches(entry)) return;
           if (value) applyReleaseVoices(entry, value);
           else entry.voiceProbe = state;
         });
       }
-      if (releaseVoiceCache[key]) { updateRows('done', releaseVoiceCache[key]); changed(self); return true; }
+      var cached = cachedVoices(key);
+      if (cached) { updateRows('done', cached); changed(self); scheduleVoice(); return true; }
       var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, 90000), url = new URL('/homelab-media/voices', window.location.href);
       url.searchParams.set('link', link); url.searchParams.set('title', String(release.Title).slice(0, 150));
-      voiceBusy = key; updateRows('pending'); requests.push(abort); changed(self);
-      function strings(list) { return Array.isArray(list) ? list.filter(function (item) { return typeof item === 'string' && item.trim(); }).slice(0, 12) : []; }
+      if (movie.name) {
+        url.searchParams.set('season', selection.season);
+        url.searchParams.set('episode', selection.episode);
+      }
+      if (automatic) autoAbort = abort;
+      voiceBusy = key; updateRows('pending'); requests.push(abort);
+      function strings(list) { return list.filter(function (item) { return typeof item === 'string' && item.trim(); }).slice(0, 24); }
       function finish(data) {
-        voiceBusy = false; clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
-        if (!voiceEnabled || scope !== sync.scope()) { updateRows(''); return; }
-        if (data && Array.isArray(data.voices) && Array.isArray(data.languages)) {
-          var value = {voices: strings(data.voices), languages: strings(data.languages)};
+        voiceBusy = ''; autoAbort = null; clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
+        if (!voiceEnabled || scope !== sync.scope() || automatic && !autoOwners.length) { updateRows(''); return; }
+        if (data && Number.isInteger(data.file_id) && Array.isArray(data.voices) && Array.isArray(data.languages)) {
+          var tracks = Array.isArray(data.tracks) ? data.tracks.filter(function (tag) {
+            return tag && typeof tag.title === 'string' && typeof tag.language === 'string';
+          }).slice(0, 48) : strings(data.languages).map(function (language) { return {language: language}; });
+          var value = {at: Date.now(), voices: strings(data.voices), tracks: tracks};
+          var keys = Object.keys(releaseVoiceCache);
+          if (keys.length >= 128) delete releaseVoiceCache[keys[0]];
           releaseVoiceCache[key] = value;
           updateRows('done', value);
         } else updateRows('failed');
-        changed(self);
+        changed(self); scheduleVoice();
       }
       // Old TV fetch implementations ignore abort, so settle synchronously and ignore late answers.
       abort.signal.addEventListener('abort', function () { finish(null); }, {once: true});
@@ -202,6 +277,7 @@
         if (!response.ok) throw new Error('voices');
         return response.text().then(function (text) { return JSON.parse(text); });
       }).catch(function () { return null; }).then(function (data) { if (!abort.signal.aborted) finish(data); });
+      changed(self);
       return true;
     };
     this.activate = function () {

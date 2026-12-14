@@ -14,6 +14,14 @@ function pictureHeight(width, height) {
 }
 // 2160 → "4K", 1080 → "1080p", 0 → "".
 function qualityLabel(value) { return value === 2160 ? '4K' : value ? value + 'p' : ''; }
+// A TV page can name a studio on its button and repeat the same translation
+// (e.g. "Дубляж") across studios, or carry several translations under one button.
+function episodeFactVoice(voice, translate) {
+  voice = String(voice || '').trim();
+  translate = String(translate || '').trim();
+  if (!translate || translate === voice) return voice;
+  return (voice ? voice + ' · ' + translate : translate).slice(0, 200);
+}
 // Heights a provider page names for a file, best first: its quality map, a tag in its text, else maxquality.
 // Lampa's online screen moves the map to "qualitys" and leaves the first label in "quality".
 function listedQualities(file) {
@@ -21,6 +29,10 @@ function listedQualities(file) {
   var found = Object.keys(map).map(qualityHeight).filter(Boolean);
   var named = qualityHeight(file.text || file.Title || file.title) || qualityHeight(file.info && file.info.quality);
   if (named) found.push(named);
-  if (!found.length && file.maxquality) { named = qualityHeight(file.maxquality); if (named) found.push(named); }
+  if (!found.length) {
+    named = qualityHeight(file.maxquality) || qualityHeight(typeof file.quality === 'string' && file.quality) ||
+      qualityHeight(file.translate) || qualityHeight(file.voice_name);
+    if (named) found.push(named);
+  }
   return found.filter(function (q, i) { return found.indexOf(q) === i; }).sort(function (a, b) { return b - a; });
 }

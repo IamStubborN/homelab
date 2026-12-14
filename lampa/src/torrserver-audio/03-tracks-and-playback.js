@@ -318,6 +318,7 @@
       var url = masterUrl(state.work);
       if (!automatic && !retry) {
         state.autoUntil = 0;
+        if (state.voiceChoice) state.voiceChoice.overridden = true;
         remember(state, 'audio', identity(track));
       }
       if (state.switchFailed) retry = true;
@@ -329,7 +330,7 @@
       cancelPreparation(state);
       if (automatic && !retry && state.autoNotice === track) {
         state.autoNotice = null;
-        notify('Озвучка: ' + audioName(track) + (seriesPlayback(state.work) ? ' — как в прошлой серии' : ' — как в прошлый раз'));
+        notify('Озвучка: ' + audioName(track) + (state.voiceChoice ? '' : seriesPlayback(state.work) ? ' — как в прошлой серии' : ' — как в прошлый раз'));
       }
       report('audio-switch', {auto: Boolean(automatic), track: track.label, external: Boolean(track.external)}, state.work);
       if (state.rollbackTimer) {

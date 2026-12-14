@@ -238,7 +238,7 @@ test('opening a torrent redraws the status so it is not left as searching', asyn
 });
 
 test('an online row whose identity the bridge cannot accept opens the native source instead of claiming it is loading', async t => {
-  const h = setup(t), long = 'Studio '.repeat(40).trim();
+  const h = setup(t), long = 'Unusual '.repeat(40).trim();
   await h.finish('/lite/events', [{balanser: 'one', name: 'One', show: true, url: '/lite/one'}]);
   h.pages.set('long', episodePage(long)); await h.finish('/lite/one', 'long'); h.tick(150);
   let selected = 0; h.window.HomelabOnlineResume = {select: () => { selected++; return false; }};
@@ -314,8 +314,186 @@ test('uploads without a named voice share one card below every named voice', asy
   h.pages.set('one', {'.videos__item': [film('Film (2014) 4K UHD', '2160p'), film('🎬Film - 2160p', '2160p'), film('Фильм/ Film 2014', '2160p')]});
   h.pages.set('two', {'.videos__item': [film('Studio A', '720p')]});
   await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two'); h.tick(150);
-  assert.deepEqual(h.rows().map(voice), ['Studio A', 'Без названия · One']);
+  assert.deepEqual(h.rows().map(voice), ['Studio A']);
+  const fold = h.component.render()[0].querySelectorAll('.homelab-common-unknown')[0];
+  assert.equal(fold.text(), '▸ Другие источники (1)');
+  h.fire(fold, 'hover:enter');
+  assert.deepEqual(h.rows().map(voice), ['Studio A', 'One']);
   assert.match(h.rows()[1].find('.homelab-common-details').text(), /ещё 2 видео/);
+});
+
+test('unconfirmed originals are visible when alone and stay reachable after a named result arrives', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.pages.set('one', episodePage('Не требуется'));
+  h.pages.set('two', episodePage('Studio A'));
+  await h.finish('/lite/one', 'one');
+  const fold = h.component.render()[0].querySelectorAll('.homelab-common-unknown')[0];
+  assert.equal(fold.attr('aria-expanded'), 'true');
+  assert.deepEqual(h.rows().map(voice), ['One']);
+  const row = h.rows()[0];
+  h.fire(row, 'hover:touch');
+  await h.finish('/lite/two', 'two');
+  assert.equal(h.focused(), row);
+  h.fire(fold, 'hover:enter');
+  assert.deepEqual(h.rows().map(voice), ['Studio A']);
+});
+
+test('each torrent voice spans resolutions, the release view lists every torrent exactly once', async t => {
+  const h = setup(t);
+  const releases = [
+    {Title: 'Series S01 1080p', Link: 'magnet:a', Seeders: 10, info: {voices: ['LostFilm', 'Lost Film', 'AlexFilm']}},
+    {Title: 'Series S01 720p', Link: 'magnet:b', Seeders: 40, info: {voices: ['LostFilm']}},
+  ];
+  h.parser[0].done({Results: releases});
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('one', episodePage('Studio A'));
+  await h.finish('/lite/one', 'one');
+  const root = h.component.render()[0], fold = root.querySelectorAll('.homelab-common-section')[0];
+  assert.equal(fold.find('.homelab-common-count').text(), '2 раздачи');
+  h.fire(fold, 'hover:enter');
+  assert.deepEqual(h.rows().map(voice), ['Studio A', 'LostFilm', 'AlexFilm']);
+  h.fire(h.rows()[1], 'hover:enter');
+  assert.deepEqual(Array.from(h.select().items, entry => entry.title), releases.map(release => release.Title));
+  h.select().onBack();
+  const view = root.querySelectorAll('.homelab-common-view')[0];
+  h.L.Controller.collectionFocus(view, h.component.render());
+  h.fire(view, 'hover:enter');
+  assert.equal(h.focused(), view);
+  assert.deepEqual(h.rows().map(voice), ['Studio A', ...releases.map(release => release.Title)]);
+  h.fire(view, 'hover:enter');
+  assert.deepEqual(h.rows().map(voice), ['Studio A', 'LostFilm', 'AlexFilm']);
+  assert.equal(h.parser.length, 1);
+});
+
+test('the chosen online source exposes a TS warning on the card and in source details', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('one', episodePage('LostFilm (Звук TS)'));
+  await h.finish('/lite/one', 'one');
+  assert.equal(h.rows()[0].find('.homelab-common-badge').text(), 'Звук TS');
+  h.fire(h.rows()[0], 'hover:long');
+  assert.match(h.select().items[0].subtitle, /Звук TS/);
+});
+
+test('torrent-only lists check audio only on request and show progress', async t => {
+  const h = setup(t), jobs = () => h.requests.filter(job => job.url.pathname === '/homelab-media/voices');
+  h.parser[0].done({Results: [{Title: 'Series S01 720p', MagnetUri: 'magnet:?xt=urn:btih:' + 'b'.repeat(40), Seeders: 20}]});
+  await h.finish('/lite/events', []);
+  const check = h.component.render()[0].querySelectorAll('.homelab-common-check-releases')[0];
+  assert.ok(check.offsetParent);
+  assert.equal(jobs().length, 0);
+  h.fire(check, 'hover:enter'); h.tick(700); await flush();
+  assert.equal(jobs().length, 1);
+  assert.match(h.status(), /Проверяю раздачи · 0 из 1/);
+  await h.finish('/homelab-media/voices', {file_id: 1, voices: ['LostFilm'], languages: ['rus']});
+  assert.deepEqual(h.rows().map(voice), ['LostFilm']);
+  assert.doesNotMatch(h.status(), /Проверяю раздачи/);
+});
+
+test('turning off batch checks before expanding torrents keeps manual checks available', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: [{Title: 'Series S01 720p', MagnetUri: 'magnet:?xt=urn:btih:' + 'c'.repeat(40), Seeders: 20}]});
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('one', episodePage('Studio A'));
+  await h.finish('/lite/one', 'one');
+  h.fire(parametersButton(h), 'hover:enter');
+  const label = 'Проверять раздачи';
+  assert.match(h.settingRow(label).find('.homelab-common-setting-note').text(), /максимум к трём/);
+  h.fire(h.settingRow(label), 'hover:enter');
+  assert.equal(h.setting(label), 'Нет');
+  h.L.Controller.controllers.homelab_common_settings.back();
+  const fold = h.component.render()[0].querySelectorAll('.homelab-common-section')[0];
+  h.fire(fold, 'hover:enter'); h.tick(1000); await flush();
+  assert.ok(!h.requests.some(r => r.url.pathname === '/homelab-media/voices'));
+  h.fire(h.rows()[1], 'hover:long');
+  assert.ok(h.select().items.some(item => item.title === 'Определить озвучки'));
+});
+
+test('returning to the list and changing episode never re-arm a batch audio check', async t => {
+  const h = setup(t, {movie: {seasons: [{season_number: 1, episode_count: 2}]}}), c = h.L.Controller.controllers;
+  const jobs = () => h.requests.filter(job => job.url.pathname === '/homelab-media/voices');
+  for (const episode of [1, 2]) {
+    const Results = ['a', 'b'].map(id => ({Title: 'Series S01 720p', MagnetUri: 'magnet:?xt=urn:btih:' + id.repeat(40), Seeders: 20}));
+    h.parser[episode - 1].done({Results});
+    await h.finish('/lite/events', twoProviders.slice(0, 1));
+    h.pages.set('one', episodePage('Studio A', {episode}));
+    await h.finish('/lite/one', 'one');
+    const fold = h.component.render()[0].querySelectorAll('.homelab-common-section')[0];
+    assert.equal(fold.attr('aria-expanded'), 'false');
+    assert.equal(jobs().length, episode - 1);
+    h.fire(fold, 'hover:enter'); h.tick(700); await flush();
+    assert.equal(jobs().length, episode);
+    if (episode === 1) {
+      h.component.pause(); h.component.start(); h.tick(1500); await flush();
+      assert.equal(jobs().length, 1);
+      assert.doesNotMatch(h.status(), /Проверяю раздачи/);
+      h.fire(parametersButton(h), 'hover:enter'); h.toSetting('Серия');
+      c.homelab_common_settings.right(); c.homelab_common_settings.back();
+    }
+  }
+  h.component.destroy();
+});
+
+for (const reversed of [false, true]) test('subtitle and sound qualifiers belong to one voice, reversed=' + reversed, async t => {
+  const h = setup(t), voices = ['LostFilm', 'HDRezka', 'HDRezka [Rus Sub] (Звук TS)'];
+  h.parser[0].done({Results: [{Title: 'Series S01 1080p', Link: 'magnet:a', Seeders: 10, info: {voices: reversed ? voices.reverse() : voices}}]});
+  await h.finish('/lite/events', []);
+  const names = ['LostFilm', 'HDRezka', 'HDRezka · Субтитры RU'];
+  assert.deepEqual(h.rows().map(voice).sort(), names.slice().sort());
+  const tagged = h.rows().find(row => voice(row) === names[2]);
+  assert.equal(tagged.querySelectorAll('.is-subs')[0].text(), 'RU');
+  assert.equal(tagged.querySelectorAll('.is-warn')[0].text(), 'Звук TS');
+  for (const row of h.rows().filter(row => row !== tagged)) {
+    assert.equal(row.querySelectorAll('.is-subs').length, 0);
+    assert.equal(row.querySelectorAll('.is-warn').length, 0);
+  }
+  h.fire(parametersButton(h), 'hover:enter'); h.toSetting('Субтитры');
+  h.L.Controller.controllers.homelab_common_settings.right();
+  assert.deepEqual(h.rows().map(voice), [names[2]]);
+});
+
+test('release-wide subtitles apply to every voice but TS affects only the marked track in release ranking', async t => {
+  const h = setup(t);
+  const ffprobe = [{codec_type: 'subtitle', tags: {language: 'rus'}}];
+  h.parser[0].done({Results: [
+    {Title: 'Series S01 1080p A', Link: 'magnet:a', Seeders: 10, info: {voices: ['LostFilm', 'HDRezka (Звук TS)']}, ffprobe},
+    {Title: 'Series S01 1080p B', Link: 'magnet:b', Seeders: 6, info: {voices: ['LostFilm (Звук TS)', 'HDRezka']}, ffprobe},
+  ]});
+  await h.finish('/lite/events', []);
+  assert.equal(h.rows().length, 2);
+  for (const row of h.rows()) {
+    assert.equal(row.querySelectorAll('.is-subs')[0].text(), 'RU');
+    assert.equal(row.querySelectorAll('.is-warn').length, 0);
+    h.fire(row, 'hover:long');
+    const menu = h.select();
+    assert.equal(menu.items[0].open.release.Link, voice(row) === 'LostFilm' ? 'magnet:a' : 'magnet:b');
+    assert.doesNotMatch(menu.items[0].subtitle, /Звук TS/);
+    assert.match(menu.items[1].subtitle, /Звук TS/);
+    menu.onBack();
+  }
+});
+
+for (const quality of ['720p', '1080p']) test('a stale TV choice cannot fall back to a different file at ' + quality, async t => {
+  const h = setup(t);
+  async function load(index, urls) {
+    h.parser[index].done({Results: []});
+    h.pages.set('files', {'.videos__item': urls.map(url => ({method:'play', episode:1, season:1, translate:'LostFilm', url, maxquality:url === '/first' ? '1080p' : quality}))});
+    await h.finish('/lite/events', twoProviders.slice(0,1)); await h.finish('/lite/one','files');
+  }
+  await load(0, ['/first', '/second']);
+  h.component.destroy(); h.tick(120000); h.openScreen();
+  h.fire(h.focused(), 'hover:long');
+  const menu = h.select(), first = menu.items.find(item => item.open.match.url === '/first');
+  assert.equal(!!first.open.match.requireUrl, quality === '1080p');
+  await load(1, ['/second']);
+  let picked = false;
+  h.window.HomelabOnlineResume = {select: () => { picked = true; return true; }};
+  menu.onSelect(first);
+  assert.equal(picked, false);
+  assert.ok(h.notices.some(text => /Список изменился/.test(text)));
 });
 
 test('the watched voice is re-read on every draw', async t => {
@@ -439,13 +617,15 @@ test('where the detail panel is hidden, Right opens the sources as Lampa menu', 
 test('sources of one card are told apart by what their own voice name adds', async t => {
   const h = setup(t);
   h.parser[0].done({Results: []});
-  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  await h.finish('/lite/events', twoProviders);
   h.pages.set('one', episodePage('Дублированный HDrezka', {method: 'play', quality: {'1080p': '/media'}}));
-  h.pages.set('two', episodePage('Профессиональный многоголосый HDRezka', {method: 'play', quality: {'1080p': '/media'}}));
-  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two'); h.tick(150);
+  h.pages.set('two', episodePage('Дубляж HDRezka', {method: 'play', quality: {'1080p': '/media'}}));
+  h.pages.set('three', episodePage('Профессиональный многоголосый HDRezka', {method: 'play', quality: {'1080p': '/media'}}));
+  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two'); await h.finish('/lite/three', 'three'); h.tick(150);
+  assert.deepEqual(h.rows().map(voice).sort(), ['HDRezka', 'HDRezka · Многоголосый']);
   h.fire(h.focused(), 'hover:long');
   const titles = JSON.parse(JSON.stringify(h.select().items.map(item => item.title.replace(' · лучший', '')))).sort();
-  assert.deepEqual(titles, ['One · Дублированный', 'Two · Профессиональный многоголосый']);
+  assert.deepEqual(titles, ['One · Дублированный', 'Two · Дубляж']);
 });
 
 test('the view setting switches between voice cards and every source', async t => {
@@ -876,7 +1056,7 @@ test('torrent autofocus, dwell and opening details never request tracks until th
   menu.onSelect(action);
   assert.equal(jobs().length, 1);
   assert.match(row.find('.homelab-common-details').text(), /озвучки…/);
-  await h.finish('/homelab-media/voices', {voices: ['Studio A'], languages: ['rus']});
+  await h.finish('/homelab-media/voices', {file_id: 1, voices: ['Studio A'], languages: ['rus']});
   assert.equal(voice(h.rows()[0]), 'Studio A');
   h.fire(h.rows()[0], 'hover:long');
   assert.ok(!h.select().items.some(item => item.title === 'Определить озвучки'));
@@ -942,7 +1122,7 @@ for (const scenario of ['new group', 'existing group', 'moved focus']) {
     const menu = h.select();
     menu.onSelect(menu.items.find(item => item.title === 'Определить озвучки'));
     if (scenario === 'moved focus') h.L.Controller.controllers.content.down();
-    await h.finish('/homelab-media/voices', {voices: ['Studio A'], languages: []});
+    await h.finish('/homelab-media/voices', {file_id: 1, voices: ['Studio A'], languages: []});
     h.fire(h.focused(), 'hover:enter');
     if (scenario !== 'moved focus') { assert.deepEqual(played, []); h.pick(); }
     assert.deepEqual(played, [links[scenario === 'moved focus' ? 1 : 0]]);
@@ -1098,7 +1278,7 @@ for (const timing of ['before', 'after']) test('explicit voice lookup ' + timing
   h.parser[1].done(result); await h.finish('/lite/events', []);
   if (timing === 'after') menu.onSelect(action);
   assert.match(h.rows()[0].find('.homelab-common-details').text(), /Определяю/);
-  await h.finish('/homelab-media/voices', {voices:['Studio A'], languages:['rus']});
+  await h.finish('/homelab-media/voices', {file_id: 1, voices:['Studio A'], languages:['rus']});
   assert.equal(voice(h.rows()[0]), 'Studio A');
 });
 
@@ -1156,3 +1336,67 @@ test('losing the selected source on refresh returns to its voice and requires a 
   assert.deepEqual(picked, []);
   h.fire(h.focused(), 'hover:enter'); assert.deepEqual(picked, ['one']);
 });
+
+test('the chosen torrent studio follows only this release and its playlist without Continue', t => {
+  const h = setup(t), hash = 'a'.repeat(40);
+  let back;
+  h.L.Torrent = {back(fn) { back = fn; }, start() {}};
+  h.parser[0].done({Results: [{Title: 'Series S01 720p', MagnetUri: 'magnet:?xt=urn:btih:' + hash, Seeders: 10,
+    info: {voices: ['LostFilm', 'AniLibria']}}]});
+  h.tick(150);
+  h.fire(h.rows().find(row => voice(row) === 'AniLibria'), 'hover:enter');
+  h.pick();
+  function render(torrent_hash) {
+    const element = {torrent_hash, playlist: [{torrent_hash}]};
+    h.emit('torrent_file', {type: 'render', element});
+    return element;
+  }
+  assert.equal(render('b'.repeat(40)).homelab_torrent_voice, undefined);
+  const work = render(hash), choice = work.homelab_torrent_voice;
+  assert.equal(choice.hash, hash);
+  assert.equal(choice, work.playlist[0].homelab_torrent_voice);
+  assert.equal(choice, render(hash).homelab_torrent_voice);
+  assert.ok(!JSON.stringify(work).includes('homelab_torrent_voice'));
+  assert.ok(choice.matches({gstTitle: 'AniLiberty', language: 'rus'}));
+  assert.equal(choice.matches({gstTitle: 'AniLiberty', language: 'ukr'}), false);
+  assert.ok(choice.matches({external: true, location: 'Sound / AniLibria'}));
+  for (const gstTitle of ['LostFilm', 'AniLibria UKR', 'AniLibria Original', 'AniLibria Subs', '']) {
+    assert.equal(choice.matches({gstTitle}), false, gstTitle);
+  }
+  back();
+  assert.equal(render(hash).homelab_torrent_voice, undefined);
+});
+
+test('a dubbed torrent choice matches an explicitly labelled dub, never a language or an original', t => {
+  const h = setup(t), torrent_hash = 'b'.repeat(40);
+  h.L.Torrent = {back() {}, start() {}};
+  h.parser[0].done({Results: [{Title: 'Series S01 720p', MagnetUri: 'magnet:?xt=urn:btih:' + torrent_hash, Seeders: 10,
+    info: {voices: ['Дубляж']}}]});
+  h.tick(150);
+  h.fire(h.rows()[0], 'hover:enter');
+  h.pick();
+  const element = {torrent_hash};
+  h.emit('torrent_file', {type: 'render', element});
+  const choice = element.homelab_torrent_voice;
+  assert.ok(choice.matches({gstTitle: 'DUB', language: 'rus'}));
+  assert.equal(choice.matches({gstTitle: 'DUB', language: 'eng'}), false);
+  assert.equal(choice.matches({gstTitle: 'Original', language: 'rus'}), false);
+  assert.equal(choice.matches({gstTitle: 'Русский', language: 'rus'}), false);
+});
+
+for (const [gstTitle, language] of [['HDRezka', 'ukr'], ['Original', 'jpn']]) {
+  test('a torrent card from ffprobe selects its own ' + language + ' track', t => {
+    const h = setup(t), torrent_hash = 'b'.repeat(40);
+    h.L.Torrent = {back() {}, start() {}};
+    h.parser[0].done({Results: [{Title: 'Series S01 720p', MagnetUri: 'magnet:?xt=urn:btih:' + torrent_hash, Seeders: 10,
+      ffprobe: [{codec_type: 'audio', tags: {title: gstTitle, language}}]}]});
+    h.tick(150);
+    h.fire(h.rows()[0], 'hover:enter');
+    h.pick();
+    const element = {torrent_hash};
+    h.emit('torrent_file', {type: 'render', element});
+    const choice = element.homelab_torrent_voice;
+    assert.ok(choice.matches({gstTitle, language}));
+    assert.equal(choice.matches({gstTitle, language: 'rus'}), false);
+  });
+}

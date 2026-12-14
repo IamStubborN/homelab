@@ -19,7 +19,7 @@
     var search, last = null, kind = recovery ? 'online' : 'all', q = recovery ? 0 : pref.quality, subsOnly = !recovery && pref.subs, tiles = {}, models = {}, shown = 20, visibleItems = [], order = [], locked = false, restoringFocus = false, more = null, torrentsOpen = null, toggled = false, rerank = null, fresh = 0, freshKeys = {}, sequence = '', sequenceKeys = [], reorderAt = 0, dead = false, started = false, refresh, uiIntent = 0, currentScope = sync.scope();
     // Grouped by voice, recovery too: its providers mostly carry the same voice, so one card leads to all of them.
     // Focus follows the recommendation until the first user action.
-    var grouped = true, untouched = true, placeholder = null, placeholderState = '';
+    var byRelease = false, grouped = true, untouched = true, placeholder = null, placeholderState = '';
     // A single backdrop behind the title, playback action and scrolling voice list.
     var title = $('<div class="homelab-common-heading"></div>').text(movie.title || movie.name || 'Общий');
     title.toggleClass('is-long', title.text().length > 18);
@@ -45,6 +45,17 @@
     var episodeText = $('<span></span>');
     if (episodes) filters.append(episodes.append(episodeText));
     var otherButton = button('', 'homelab-common-filter homelab-common-other-voices hide', otherVoices); filters.append(otherButton);
+    var torrentView = button('', 'homelab-common-filter homelab-common-view hide', function () {
+      byRelease = !byRelease; last = this; draw();
+    });
+    var voiceTab = $('<span></span>').text('По озвучкам'), releaseTab = $('<span></span>').text('По раздачам');
+    filters.append(torrentView.append(voiceTab).append(releaseTab));
+    // Torrent-only lists have no disclosure to opt in to a check.
+    var batchRequested = false;
+    var checkButton = button('Проверить раздачи', 'homelab-common-filter homelab-common-check-releases hide', function () {
+      batchRequested = !batchRequested; locked = true; last = this; draw();
+    });
+    filters.append(checkButton);
     var summary = button('', 'homelab-common-summary', function () { openSettings(); }), summaryText = $('<span class="homelab-common-summary-text"></span>');
     summary.append($('<span class="homelab-common-summary-icon"></span>')).append(summaryText).append($('<span class="homelab-common-summary-go"></span>').text('›'));
     filters.append(summary); root.append(art).append(filters).append(strip).append(head);
@@ -99,7 +110,7 @@
     function section(count, open) {
       var tile = tiles['section:torrents'];
       if (!tile) tile = tiles['section:torrents'] = button('', 'homelab-common-section', function () {
-        torrentsOpen = !sectionOpen; toggled = true; locked = true; draw();
+        torrentsOpen = !sectionOpen; toggled = true; batchRequested = torrentsOpen && autoVoices(); locked = true; draw();
       });
       if (!tile.hasClass('is-torrent')) {
         tile.addClass('is-torrent').append(rowIcon()).append($('<span class="homelab-common-voice"></span>').text('Торренты'))
@@ -127,13 +138,21 @@
       tile.text((open ? '▾ Ещё ' : '▸ Ещё ') + plural(count, ['озвучка', 'озвучки', 'озвучек']) + ' · качество не проверено');
       return tile;
     }
+    var unknownOpen = null, unknownShown = false;
+    function unknownSection(count) {
+      var tile = tiles['section:unknown'];
+      if (!tile) tile = tiles['section:unknown'] = button('', 'homelab-common-section homelab-common-unknown', function () {
+        unknownOpen = !unknownShown; locked = true; draw();
+      });
+      tile.text((unknownShown ? '▾ ' : '▸ ') + 'Другие источники (' + count + ')').attr('aria-expanded', String(unknownShown));
+    }
     function sourceMode() { return grouped && !!(recovery && recovery.voice); }
     // The voice this title is being watched in (Continue): its card leads, from the source that played it.
     function watchedVoice() {
       if (recovery || !window.homelabContinue || typeof window.homelabContinue.list !== 'function') return null;
       var card = (movie.name ? 'tv_' : 'movie_') + movie.id, item = null;
       try { item = window.homelabContinue.list().find(function (entry) { return entry && entry.card === card && entry.kind === 'online' && entry.online; }); } catch (_) {}
-      var voice = item && (tv ? item.online.voice : sourceVoice(item.online, movie));
+      var voice = item && sourceVoice(item.online, movie);
       var canon = voice ? canonVoice(voice) : null;
       return canon && canon.key ? {key: 'voice:' + canon.key, provider: item.online.provider, cursor: progressCursor(item.card, item.revision), label: canon.label, season: item.season || 0, episode: item.episode || 0, position: Number(item.position) || 0, duration: Number(item.duration) || 0} : null;
     }
@@ -306,6 +325,8 @@
         set: function (value) { grouped = value; resetList(); }});
       list.push({label: 'Субтитры', values: [{value: false, title: 'Неважно'}, {value: true, title: 'Только с субтитрами'}], current: subsOnly,
         set: function (value) { subsOnly = value; if (!recovery) pref = preferences({subs: value}); reorder(); }});
+      if (!recovery) list.push({label: 'Проверять раздачи', note: 'При раскрытии раздела TorrServer подключится максимум к трём раздачам',
+        values: [{value: false, title: 'Нет'}, {value: true, title: 'Да'}], current: autoVoices(), set: autoVoices});
       if (recovery && recovery.voice) list.push({button: 'Другие озвучки', enter: otherVoices});
       list.push({button: 'Обновить поиск', refresh: true});
       return list;
@@ -328,6 +349,7 @@
           });
           if (from + 5 < entry.values.length) values.append($('<span class="homelab-common-setting-more"></span>').text('…'));
           row.append($('<div class="homelab-common-setting-label"></div>').text(entry.label)).append(values);
+          if (entry.note) row.append($('<div class="homelab-common-setting-note"></div>').text(entry.note));
         }
         row.on('hover:focus', function () { settingIndex = index; }).on('hover:enter', function () { settingIndex = index; activateSetting(); });
         entry.node = row; panelList.append(row);
@@ -379,6 +401,7 @@
       if (active()) L.Controller.toggle('content');
     }
     function directIdentity(row) {
+      if (tv && row.match && ((row.match.voice_name || '').length > 200 || (row.match.translate || '').length > 200)) return false;
       return /^[a-z0-9_.-]{1,80}$/i.test(row.provider) && typeof row.identityVoice === 'string' && row.identityVoice.length <= 200 && Number.isInteger(row.seasonIndex) && row.seasonIndex >= 0 && row.seasonIndex <= 999;
     }
     function openNative(row) {
@@ -401,7 +424,7 @@
         cancel(); draw();
         var release = Object.assign({}, row.release, {title: row.release.Title, poster: movie.img || (movie.poster_path ? L.Api.img(movie.poster_path) : '')});
         var cursor = progressCursor((tv ? 'tv_' : 'movie_') + movie.id);
-        torrentSelection = {owner: object, cursor: cursor};
+        torrentSelection = {owner: object, cursor: cursor, voiceKey: item.torrentVoice && item.torrentVoice.key || '', hash: magnetKey(voiceLink(release))};
         L.Torrent.back(function () {
           if (torrentSelection && torrentSelection.owner === object) torrentSelection = null;
           if (active()) self.start();
@@ -422,17 +445,27 @@
       if (row.release && !row.described) row.described = describeRelease(row.release);
       return row.described && row.described.subtitles || null;
     }
-    function hasSubtitles(row) { return !!rowSubtitles(row) || !!(row.canon && row.canon.subs); }
-    // null when no row has subtitles, else their languages ("" when unnamed).
-    function subtitleLanguagesOf(rows) {
-      var found = null;
-      rows.forEach(function (row) {
-        var subtitles = rowSubtitles(row); if (!subtitles) return;
-        found = (found || '').split(' · ').concat(subtitles.langs.split(' · ')).filter(function (lang, index, all) { return lang && all.indexOf(lang) === index; }).join(' · ');
-      });
-      return found;
+    function hasSubtitles(row, voice) {
+      return !!rowSubtitles(row) || labelsFor(row, voice).some(function (label) { return label.subs; });
     }
-    function subtitleNote(row) { var subtitles = rowSubtitles(row); return subtitles ? 'субтитры' + (subtitles.langs ? ' ' + subtitles.langs : '') : ''; }
+    // File-level subtitles are shared. Label-level qualifiers only apply to the selected voice.
+    function subtitleLanguagesOf(rows, voice) {
+      var langs = [], found = false;
+      function add(value) {
+        found = true;
+        (value || '').split(' · ').forEach(function (lang) { if (lang && langs.indexOf(lang) < 0) langs.push(lang); });
+      }
+      rows.forEach(function (row) {
+        var subtitles = rowSubtitles(row);
+        if (subtitles) add(subtitles.langs);
+        labelsFor(row, voice).forEach(function (label) { if (label.subs) add(label.subLang); });
+      });
+      return found ? langs.join(' · ') : null;
+    }
+    function subtitleNote(row, voice) {
+      var langs = subtitleLanguagesOf([row], voice);
+      return langs === null ? '' : 'субтитры' + (langs ? ' ' + langs : '');
+    }
     function qualityClass(value) { return value >= 2160 ? 'is-uhd' : value >= 1080 ? 'is-hd' : value ? 'is-sd' : 'is-none'; }
     function gigabytes(release) { var size = Number(release.Size || release.size); return size > 0 ? (size / 1073741824).toFixed(1).replace('.', ',') + ' ГБ' : ''; }
     // What a card shows; the signature lets draw() skip unchanged cards instead of rebuilding them.
@@ -454,7 +487,7 @@
         var sourceModel = {voice: sourceName(row), badges: [], cls: 'is-online is-source', note: ''};
         sourceModel.details = [row.canon && row.canon.label || row.identityVoice, row.unavailable ? 'Не отдаёт видео' : !best ? 'Качество уточняется' : ''].filter(Boolean).join(' · ');
         var sourceLangs = subtitleLanguagesOf([row]);
-        if (sourceLangs !== null || row.canon && row.canon.subs) sourceModel.badges.push([sourceLangs || 'субтитры', 'is-subs']);
+        if (sourceLangs !== null) sourceModel.badges.push([sourceLangs || 'субтитры', 'is-subs']);
         if (row.unavailable) { sourceModel.quality = 'нет видео'; sourceModel.qcls = 'is-off'; sourceModel.cls += ' is-unavailable'; }
         else if (best) { sourceModel.quality = qualityLabel(best); sourceModel.qcls = qualityClass(best); }
         else { sourceModel.quality = '—'; sourceModel.qcls = 'is-none'; }
@@ -463,27 +496,33 @@
         sourceModel.measured = !!row.measured;
         return finishModel(sourceModel, item, hero);
       }
-      var voice = !grouped ? row.voice : row.kind === 'torrent' ? (row.canon && row.canon.label || row.voice) : row.canon && row.canon.label || row.identityVoice || row.voice;
-      if (voice === UNNAMED) voice = UNNAMED + ' · ' + row.providerName;
-      var subs = item.rows.some(function (entry) { return entry.canon && entry.canon.subs; }), langs = subtitleLanguagesOf(item.rows);
+      var voice = !grouped ? row.voice : row.kind === 'torrent' ? (item.torrentVoice && item.torrentVoice.label || (byRelease ? row.release.Title : row.voice)) : row.canon && row.canon.label || row.identityVoice || row.voice;
+      if (voice === UNNAMED) voice = row.providerName;
+      var label = item.torrentVoice || (!row.release && row.canon);
+      if (grouped && label && label.subs && label.studio && STUDIOS[label.studio]) voice += ' · Субтитры' + (label.subLang ? ' ' + label.subLang : '');
+      var langs = subtitleLanguagesOf(item.rows, item.torrentVoice);
       var model = {voice: voice, badges: [], cls: row.kind === 'torrent' ? 'is-torrent' : 'is-online', note: ''};
-      model.details = row.providerName + ' · ' + (count > 1 ? 'ещё ' + plural(count - 1, row.kind === 'torrent' ? ['раздача', 'раздачи', 'раздач'] : item.key.indexOf('unnamed:') === 0 ? ['видео', 'видео', 'видео'] : SOURCES) : row.kind === 'torrent' ? 'Торрент' : 'Онлайн');
+      model.details = (row.identityVoice === UNNAMED ? 'Озвучка не указана' : row.providerName) + ' · ' + (count > 1 ? 'ещё ' + plural(count - 1, row.kind === 'torrent' ? ['раздача', 'раздачи', 'раздач'] : item.key.indexOf('unnamed:') === 0 ? ['видео', 'видео', 'видео'] : SOURCES) : row.kind === 'torrent' ? 'Торрент' : 'Онлайн');
       if (row.release) {
         var described = row.described || (row.described = describeRelease(row.release)), size = gigabytes(row.release), seeds = Number(row.release.Seeders);
         if (Number.isFinite(seeds)) model.badges.push([plural(seeds, ['сид', 'сида', 'сидов']), seeds >= MIN_SEEDS ? 'is-seeds' : 'is-dead']);
         if (size) model.badges.push([size, '']);
         if (described.codec) model.badges.push([described.codec, '']);
         if (described.languages) model.badges.push([described.languages, '']);
-        if (described.voices.length > 1) model.details += ' · ' + described.voices.slice(1, 3).join(', ');
+        if (byRelease) model.details = described.title + ' · ' + row.providerName;
+        else if (described.voices.length > 1 && item.torrentVoice) {
+          var others = releaseLabels(row).filter(function (label) { return label.key !== item.torrentVoice.key; }).map(function (label) { return label.label; });
+          if (others.length) model.details += ' · ' + others.slice(0, 2).join(', ');
+        }
         if (tv) model.details += ' · Выбор серии в раздаче';
         if (row.voiceProbe === 'pending') model.details = 'Определяю озвучки…';
         else if (row.voiceProbe === 'failed') model.details = 'Не удалось определить озвучки · → Повторить';
         else if (row.voiceProbe === 'done' && !described.voices.length) model.details = 'Названия озвучек не найдены';
-        else if (canReadVoices(row)) model.details = '→ Определить озвучки · ' + model.details;
+        else if (!described.voices.length && canReadVoices(row)) model.details = '→ Определить озвучки · ' + model.details;
       } else if (row.unavailable) model.details += ' · Не отдаёт видео';
       else if (!best) model.details += row.native ? ' · Качество неизвестно · Открыть источник' : ' · Качество уточняется';
       // Subtitle tracks (an online file, a release's streams or title), or a subtitled voice: the CC mark carries the word.
-      if (langs !== null || subs) model.badges.push([langs || 'субтитры', 'is-subs']);
+      if (langs !== null) model.badges.push([langs || 'субтитры', 'is-subs']);
       if (row.unavailable) { model.quality = 'нет видео'; model.qcls = 'is-off'; model.cls += ' is-unavailable'; }
       else if (best) { model.quality = qualityLabel(best); model.qcls = qualityClass(best); }
       else { model.quality = '—'; model.qcls = 'is-none'; }
@@ -500,9 +539,16 @@
     function choiceLabel(item) {
       if (!grouped || item.source || item.best.native) return '';
       if (!item.best.release) return 'Выбрать источник';
-      return item.rows.length > 1 || item.best.described.voices.length ? 'Выбрать раздачу' : '';
+      return item.rows.length > 1 || item.torrentVoice ? 'Выбрать раздачу' : '';
+    }
+    function technicalDetails(row, voice) {
+      var details = [row.soundWarning, row.release && voiceTech(row.release.Title).format];
+      labelsFor(row, voice).forEach(function (label) { details.push(label.warning, label.format); });
+      return details.filter(function (value, index) { return value && details.indexOf(value) === index; }).join(' · ');
     }
     function finishModel(model, item, hero) {
+      var tech = technicalDetails(item.best, item.torrentVoice);
+      if (tech) model.badges.unshift([tech, soundPenalty(rankedRow(item.best, item.torrentVoice)) ? 'is-warn' : '']);
       model.choice = choiceLabel(item);
       if (hero) {
         model.cls += ' is-hero';
@@ -592,9 +638,9 @@
       if (!row.qualities.length) return 'Качество уточняется' + subtitles;
       return row.qualities.map(qualityLabel).join(' / ') + (row.kind === 'online' ? (row.verified === 'play' ? ' · по просмотру' : row.measured ? ' · проверено' : ' · заявлено') + (row.measured && row.claimed > (row.qualities[0] || 0) ? ' (заявлено ' + qualityLabel(row.claimed) + ')' : '') : '') + subtitles;
     }
-    function releaseLine(entry) {
+    function releaseLine(entry, voice) {
       var seeds = Number(entry.release.Seeders);
-      return [entry.qualities.length ? qualityLabel(entry.qualities[0]) : '', Number.isFinite(seeds) ? plural(seeds, ['сид', 'сида', 'сидов']) : '', gigabytes(entry.release), subtitleNote(entry), entry.providerName].filter(Boolean).join(' · ');
+      return [entry.qualities.length ? qualityLabel(entry.qualities[0]) : '', Number.isFinite(seeds) ? plural(seeds, ['сид', 'сида', 'сидов']) : '', gigabytes(entry.release), technicalDetails(entry, voice), voice ? voice.label : entry.described.voices.join(', '), subtitleNote(entry, voice), entry.providerName].filter(Boolean).join(' · ');
     }
     // ── Detail panel: the focused card's sources and how far their quality can be trusted ──
     function verdict(item) {
@@ -637,6 +683,7 @@
     }
     function sourceDetails(entry) {
       var stats = entry.rating, parts = [], available = entry.available || entry.qualities;
+      var tech = technicalDetails(entry); if (tech) parts.push(tech);
       if (available.length) parts.push('Доступно ' + available.map(qualityLabel).join(' / '));
       if (stats) {
         var score = reliability(entry), errors = stats.errors || {};
@@ -655,7 +702,7 @@
     function showDetail(item, state) {
       var row = item.best, model = view(item, false);
       var said = verdict(item), langs = subtitleLanguagesOf(item.rows);
-      var subs = langs !== null || item.rows.some(function (entry) { return entry.canon && entry.canon.subs; }) ? langs || 'есть' : '';
+      var subs = langs !== null ? langs || 'есть' : '';
       var kindLabel = item.source ? (row.canon && row.canon.label || row.identityVoice) : 'Онлайн · ' + plural(item.rows.length, SOURCES);
       var stamp = JSON.stringify([model.qcls, model.quality, model.voice, kindLabel, said, subs, row.key,
         item.rows.map(function (entry) { return [entry.key, entry.match && entry.match.url, sourceName(entry), sourceValue(entry), sourceDetails(entry)]; })]);
@@ -714,10 +761,19 @@
         if (exact || !previous.provider) return exact;
       }
       var matches = rows.filter(function (entry) { return entry.provider === previous.provider; });
+      if (previous.match && previous.match.episode) {
+        matches = matches.filter(function (entry) {
+          var match = entry.match;
+          return match && match.episode && match.voice_name === previous.match.voice_name &&
+            match.translate === previous.match.translate &&
+            (match.qualities === previous.match.qualities || !previous.match.qualities && match.url && match.url === previous.match.url);
+        });
+      }
       if (previous.match && previous.match.url) {
         var files = matches.filter(function (entry) { return entry.match && entry.match.url === previous.match.url; });
         if (files.length === 1) return files[0];
       }
+      if (previous.match && previous.match.requireUrl) return null;
       matches = matches.filter(function (entry) { return entry.identityVoice === previous.identityVoice && entry.tag === previous.tag; });
       return matches.length === 1 ? matches[0] : null;
     }
@@ -775,13 +831,16 @@
       var row = item.best, items = [];
       if (search) search.probe(item.rows, true);
       if (item.key === 'native' || row.native) item.rows.forEach(function (entry) { items.push({title: entry.providerName, subtitle: entry.voice, open: entry}); });
-      else if (row.release && (item.rows.length > 1 || choiceLabel(item))) item.rows.forEach(function (entry) { items.push({title: String(entry.release.Title).slice(0, 160), subtitle: releaseLine(entry) + (entry === row ? (entry === item.rows[0] ? ' · лучшая' : ' · выбрана') : ''), open: entry, selected: entry === row}); });
+      else if (row.release && (item.rows.length > 1 || choiceLabel(item))) item.rows.forEach(function (entry) { items.push({title: String(entry.release.Title).slice(0, 160), subtitle: releaseLine(entry, item.torrentVoice) + (entry === row ? (entry === item.rows[0] ? ' · лучшая' : ' · выбрана') : ''), open: entry, selected: entry === row}); });
       else if (row.release) {
-        items.push({title: row.release.Title, subtitle: releaseLine(row), noenter: true}, {title: 'Смотреть', open: row});
-        if (canReadVoices(row)) items.push({title: 'Определить озвучки', subtitle: 'TorrServer подключится к раздаче и прочитает сведения о дорожках', voices: true});
+        items.push({title: row.release.Title, subtitle: releaseLine(row, item.torrentVoice), noenter: true}, {title: 'Смотреть', open: row});
       }
       else item.rows.forEach(function (entry) {
         items.push({title: sourceName(entry) + (entry === row && item.rows.length > 1 ? ' · лучший' : ''), subtitle: [rowLine(entry), sourceDetails(entry)].filter(Boolean).join(' · '), open: entry, selected: entry === row});
+      });
+      if (row.release) item.rows.forEach(function (entry, index) {
+        if (canReadVoices(entry)) items.push({title: 'Определить озвучки', subtitle: 'TorrServer подключится к раздаче и прочитает сведения о дорожках' +
+          (item.rows.length > 1 ? ' · №' + (index + 1) + ' · ' + entry.release.Title : ''), voices: entry});
       });
       var heading = item.key === 'native' || row.native ? row.providerName || 'Открыть в источнике' : row.release ? (item.rows.length > 1 ? plural(item.rows.length, ['раздача', 'раздачи', 'раздач']) : 'Раздача') : (item.rows.length > 1 ? plural(item.rows.length, SOURCES) + ' · ' : '') + (row.canon && row.canon.label || row.identityVoice);
       var owner = search, intent = uiIntent;
@@ -789,7 +848,7 @@
         if (!active() || owner !== search || intent !== uiIntent || sync.scope() !== currentScope) return;
         if (value.voices) {
           locked = true;
-          if (!owner.voices(row)) L.Noty.show('Проверка уже идёт или раздача изменилась');
+          if (!owner.voices(value.voices)) L.Noty.show('Проверка уже идёт или раздача изменилась');
           else draw();
         }
         if (value.open) {
@@ -828,10 +887,10 @@
         var match = recovery && recovery.voice ? voiceMatch(recovery.voice, b.identityVoice) - voiceMatch(recovery.voice, a.identityVoice) : 0;
         return match || compareRows(a, b, tie);
       }
-      var available = candidates.filter(function (row) { return !recovery || !recovery.voice || voiceMatch(recovery.voice, row.identityVoice) > 0; }).sort(function (a, b) { return rank(a, b); });
+      var available = candidates.filter(function (row) { return !recovery || !recovery.voice || voiceMatch(recovery.voice, row.identityVoice) > 0; }).sort(function (a, b) { return rank(rankedRow(a), rankedRow(b)); });
       var showOther = !sourceMode() && recovery && recovery.voice && candidates.length > 0 && (!exact || last === otherButton[0]);
       otherButton.text('Другие озвучки · ' + candidates.length).toggleClass('hide', !showOther);
-      var byVoice = function (list) { return groupRows(list).map(function (item) {
+      var byVoice = function (list) { return groupRows(list, byRelease, subsOnly && hasSubtitles).map(function (item) {
         // The watched voice plays from the source it played from, while that source still has the video.
         if (mine && item.key === mine.key) {
           var same = item.rows.find(function (entry) { return entry.provider === mine.provider && !entry.unavailable; });
@@ -842,9 +901,9 @@
       }).sort(function (a, b) {
         if (!!a.mine !== !!b.mine) return a.mine ? -1 : 1;
         // Uploads without a named voice (VK, Rutube) are a last resort, however many of them there are.
-        var unnamedA = a.key.indexOf('unnamed:') === 0, unnamedB = b.key.indexOf('unnamed:') === 0;
+        var unnamedA = unnamedOnline(a.best), unnamedB = unnamedOnline(b.best);
         if (unnamedA !== unnamedB) return unnamedA ? 1 : -1;
-        return rank(a.best, b.best, function () { return b.rows.length - a.rows.length || (b.best.measured ? 1 : 0) - (a.best.measured ? 1 : 0); });
+        return rank(rankedRow(a.best, a.torrentVoice), rankedRow(b.best, b.torrentVoice), function () { return b.rows.length - a.rows.length || (b.best.measured ? 1 : 0) - (a.best.measured ? 1 : 0); });
       }); };
       var groups = sourceMode() ? available.map(function (row) { return {key: 'row:' + row.key, rows: [row], best: row, source: true}; })
         .concat(byVoice(candidates.filter(function (row) { return !voiceMatch(recovery.voice, row.identityVoice); })).map(function (item) { item.other = true; return item; }))
@@ -861,7 +920,8 @@
         if (same && !same.unavailable) byKey[focusedKey].best = same;
       }
       if (grouped && focusedRow && focusedRow.release) {
-        var target = byKey[groupKey(focusedRow)];
+        var target = byKey[focusedKey];
+        if (!target || target.rows.indexOf(focusedRow) < 0) target = groups.find(function (item) { return item.rows.indexOf(focusedRow) >= 0; });
         if (target && target.rows.indexOf(focusedRow) >= 0) {
           target.best = focusedRow;
           if (focusedKey !== target.key) {
@@ -882,10 +942,17 @@
       var items = order.map(function (key) { return byKey[key]; }), torrents = [];
       // The hero is the top playable item; it sits above the list, which goes on from the next one.
       var heroItem = items[0] && !items[0].other && !items[0].best.native && !items[0].best.unavailable ? items[0] : null;
+      var releaseCount = available.filter(function (row) { return row.kind === 'torrent'; }).length;
+      torrentView.toggleClass('hide', !grouped || !releaseCount);
+      voiceTab.toggleClass('selected', !byRelease); releaseTab.toggleClass('selected', byRelease);
+      torrentView.attr('aria-label', 'Торренты · ' + (byRelease ? 'По раздачам' : 'По озвучкам'));
       if (grouped && !sourceMode()) {
+        if (heroItem && unnamedOnline(heroItem.best)) heroItem = null;
         var rest = items.filter(function (item) { return item !== heroItem; });
         torrents = rest.filter(function (item) { return item.best.kind === 'torrent'; });
         var online = rest.filter(function (item) { return item.best.kind !== 'torrent' && !item.best.native; }), natives = rest.filter(function (item) { return item.best.native; });
+        var unknown = online.filter(function (item) { return unnamedOnline(item.best); });
+        online = online.filter(function (item) { return !unnamedOnline(item.best); });
         // Checked voices lead; the rest fold away once there are enough checked ones. Membership holds once the user moved.
         if (!locked) { checkedKeys = {}; online.forEach(function (item) { if (isChecked(item)) checkedKeys[item.key] = true; }); }
         var checked = online.filter(function (item) { return checkedKeys[item.key]; }), unchecked = online.filter(function (item) { return !checkedKeys[item.key]; }), list = online;
@@ -894,6 +961,12 @@
           list = [{key: 'label:checked', label: 'Проверенные · ' + plural(checked.length, ['озвучка', 'озвучки', 'озвучек'])}].concat(checked, [{key: 'section:unchecked', section: true, rows: unchecked}], uncheckedShown ? unchecked : []);
         }
         var onlineCount = online.length + (heroItem && heroItem.best.kind !== 'torrent' ? 1 : 0);
+        if (unknown.length) {
+          if (unknownOpen === null && locked && unknown.some(function (item) { return item.key === focusedKey; })) unknownOpen = true;
+          unknownShown = unknownOpen === null ? !onlineCount : unknownOpen;
+          list = list.concat([{key: 'section:unknown', section: true, rows: unknown}], unknownShown ? unknown : []);
+          onlineCount += unknown.length;
+        }
         if (kind === 'all') {
           // Never fold away a torrent the user already reached before online results arrived.
           if (torrentsOpen === null && locked && torrents.some(function (item) { return item.key === focusedKey; })) torrentsOpen = true;
@@ -918,6 +991,16 @@
         voicesShown = voicesOpen === null ? !items.length && !loading : voicesOpen;
         if (others.length) items = items.concat([{key: 'section:voices', section: true, rows: others}], voicesShown ? others : []);
       }
+      var canCheck = grouped && !recovery && releaseCount && autoVoices();
+      var hasSection = items.some(function (item) { return item.key === 'section:torrents'; });
+      var showCheck = canCheck && !hasSection && (batchRequested || available.some(function (row) {
+        return row.release && !row.described.voices.length && !row.voiceProbe && canReadVoices(row);
+      }));
+      if (!canCheck || hasSection && !sectionOpen) batchRequested = false;
+      search.autoVoices(batchRequested, available);
+      var progress = search.voiceProgress(), checking = progress.done < progress.total;
+      checkButton.toggleClass('hide', !showCheck).text(!batchRequested ? 'Проверить раздачи' : checking ? 'Остановить проверку' : 'Проверка завершена');
+      if (last === checkButton[0] && !showCheck) last = hasSection && tiles['section:torrents'] ? tiles['section:torrents'][0] : null;
       visibleItems = items; models = byKey;
       // New rows the user can see: not those folded away.
       fresh = items.filter(function (item) { return freshKeys[item.key]; }).length;
@@ -931,7 +1014,8 @@
         if (item.label) { (tiles[item.key] || (tiles[item.key] = $('<div class="homelab-common-label"></div>'))).text(item.label); return; }
         if (item.key === 'section:voices') { voicesSection(item.rows.length, voicesShown); return; }
         if (item.key === 'section:unchecked') { uncheckedSection(item.rows.length, uncheckedShown); return; }
-        if (item.section) { section(torrents.length, sectionOpen); return; }
+        if (item.key === 'section:unknown') { unknownSection(item.rows.length); return; }
+        if (item.section) { section(releaseCount, sectionOpen); return; }
         var tile = tiles[item.key] || (tiles[item.key] = card(item.key));
         fill(tile, view(item, item.key === heroKey));
         matchLabel(tile, item.best);
@@ -973,7 +1057,7 @@
     }
     function isChecked(item) { return !item.best.unavailable && (!!item.best.measured || item.best.verified === 'play'); }
     function drawStatus(loading, items, rows, exact) {
-      var voices = rows.filter(function (row) { return row.kind === 'online' && !row.native; }), releases = rows.filter(function (row) { return row.kind === 'torrent'; }).length;
+      var voices = rows.filter(function (row) { return row.kind === 'online' && !row.native && !unnamedOnline(row); }), releases = rows.filter(function (row) { return row.kind === 'torrent'; }).length;
       var top = rows.reduce(function (max, row) { return Math.max(max, row.unavailable ? 0 : row.qualities[0] || 0); }, 0), counted = {};
       voices.forEach(function (row) { counted[row.canon && row.canon.key || row.identityVoice] = true; });
       var summaryLine = [Object.keys(counted).length ? plural(Object.keys(counted).length, ['озвучка', 'озвучки', 'озвучек']) : '', top ? 'до ' + qualityLabel(top) : '', releases ? plural(releases, ['раздача', 'раздачи', 'раздач']) : ''].filter(Boolean).join(' · ');
@@ -991,6 +1075,8 @@
         if (fresh) parts.push('ниже ещё ' + plural(fresh, ['новый', 'новых', 'новых']));
         if (recovery && recovery.voice && !exact && rows.length) parts.push('Точного совпадения нет; показаны похожие озвучки');
       }
+      var progress = search.voiceProgress();
+      if (batchRequested && progress.done < progress.total) parts.push('Проверяю раздачи · ' + progress.done + ' из ' + progress.total);
       statusText.text(parts.concat(search.errors).join(' · '));
       status.toggleClass('is-loading', loading).toggleClass('has-errors', !!search.errors.length || !!search.interrupted && !loading);
       // Online answers drive the bar; the last stretch waits for torrents.
@@ -998,12 +1084,13 @@
       barFill.css('transform', 'scaleX(' + share.toFixed(3) + ')').css('-webkit-transform', 'scaleX(' + share.toFixed(3) + ')');
     }
     function changed() { if (!refresh) refresh = setTimeout(function () { refresh = null; draw(); }, 150); }
-    function cancel() { uiIntent++; clearTimeout(refresh); refresh = null; clearTimeout(rerank); rerank = null; if (search) search.cancel(); }
+    function cancel() { batchRequested = false; uiIntent++; clearTimeout(refresh); refresh = null; clearTimeout(rerank); rerank = null; if (search) search.cancel(); }
     function restart(fresh) {
       // Keep focus on the episode shortcut until the first result arrives.
       var shortcut = episodes && last === episodes[0];
       var keep = last && strip[0].contains(last) ? last.homelabEpisode : 0;
       cancel(); currentScope = sync.scope(); resetList();
+      toggled = false; torrentsOpen = null; unknownOpen = null;
       if (shortcut) last = episodes[0];
       stopPick(true); body.empty(); heroBox.empty().addClass('hide'); more = null; placeholder = null; placeholderState = ''; detail.addClass('hide'); updateSummary(); stripPage = 0; drawStrip(keep);
       var options = {torrents: !recovery, fresh: fresh === true}, warmed = fresh === true ? null : adoptWarm(searchKey(movie, selection, options.torrents));

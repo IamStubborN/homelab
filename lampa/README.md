@@ -41,7 +41,11 @@ retry. **Обновить поиск** requests fresh counts and keeps usable da
 quality, subtitles, background torrent checks and grouping. The default groups online results by voice.
 Studio aliases, language, original audio and subtitle qualifiers are normalized separately.
 A country, a video format or a subtitle marker alone cannot identify the dub.
-Unidentified online alternatives stay under **Другие источники**, expanded when there are no named options.
+**Другие источники** groups unidentified online streams and providers that
+offer their own voice menu. It expands by default when there are no named
+online voices. **Выбрать озвучку** opens the provider directly.
+The picker shows a reliability score only when recent samples support it.
+Stream quality verification is independent of that score.
 At equal video quality, sources with a TS audio warning sort lower.
 Series rows keep the original file, voice, translation and listed quality for the
 handoff. Resolver URLs stay in memory. An ambiguous match requires another selection.

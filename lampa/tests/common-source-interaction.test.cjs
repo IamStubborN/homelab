@@ -124,7 +124,7 @@ test('unknown-quality native sources remain reachable under a saved quality and 
   await h.finish('/lite/one', {rch: true});
   assert.equal(h.rows().length, 1);
   assert.equal(h.rows()[0].find('.homelab-common-voice').text(), 'One');
-  assert.match(h.rows()[0].find('.homelab-common-details').text(), /список озвучек источника/);
+  assert.equal(h.rows()[0].find('.homelab-common-details').text(), 'Выбрать озвучку');
 });
 
 for (const event of ['hover:hover', 'hover:touch']) test(`${event} freezes existing result order without scrolling or changing focus`, async t => {
@@ -1011,16 +1011,106 @@ test('the heading separates the recommended voice from alternatives', async t =>
   assert.equal(labels[0], 'Другие озвучки');
 });
 
-test('sources that keep their voices get one row each under a heading; Enter opens that source', async t => {
+test('provider-only results are expanded under other sources; Enter opens that source', async t => {
   const h = setup(t), pushes = [];
   const push = h.L.Activity.push; h.L.Activity.push = value => { pushes.push(value); push(value); };
   h.parser[0].done({Results: []});
   await h.finish('/lite/events', twoProviders.slice(0, 2));
   await h.finish('/lite/one', {rch: true}); await h.finish('/lite/two', {rch: true}); h.tick(150);
   assert.deepEqual(h.rows().map(voice), ['One', 'Two']);
-  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-label')[0].text(), 'Выбор озвучки внутри источника');
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-label').length, 0);
+  assert.equal(h.component.render().find('.homelab-common-unknown').text(), '▾ Другие источники (2)');
   h.fire(h.rows()[1], 'hover:enter');
   assert.equal(pushes.at(-1).lampac_custom_select, 'two');
+});
+
+test('unidentified streams and provider menus share a single fold below named voices', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders);
+  h.pages.set('a', episodePage('Studio A'));
+  h.pages.set('b', episodePage('Не требуется'));
+  await h.finish('/lite/one', 'a'); await h.finish('/lite/two', 'b'); await h.finish('/lite/three', {rch: true});
+  const folds = h.component.render()[0].querySelectorAll('.homelab-common-unknown');
+  assert.equal(folds.length, 1);
+  const fold = folds[0];
+  assert.equal(fold.text(), '▸ Другие источники (2)');
+  assert.deepEqual(h.rows().map(voice), ['Studio A']);
+  h.L.Controller.controllers.content.down();
+  assert.equal(h.focused() === fold, true);
+  h.fire(fold, 'hover:enter');
+  assert.deepEqual(h.rows().map(voice), ['Studio A', 'Two', 'Three']);
+  assert.equal(h.rows()[2].find('.homelab-common-details').text(), 'Выбрать озвучку');
+  h.fire(fold, 'hover:enter');
+  assert.deepEqual(h.rows().map(voice), ['Studio A']);
+  h.fire(fold, 'hover:enter');
+  h.rows()[2].find('.homelab-common-disclosure').events.click[0]({stopPropagation() {}});
+  assert.equal(h.L.Activity.active().lampac_custom_select, 'three');
+});
+
+for (const event of ['hover:hover', 'hover:focus']) test('a late named voice keeps a provider menu visible on ' + event, async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  await h.finish('/lite/one', {rch: true});
+  const row = h.rows()[0];
+  h.fire(row, event);
+  h.pages.set('b', episodePage('Studio B'));
+  await h.finish('/lite/two', 'b');
+  assert.equal(h.rows()[0] === row, true);
+  assert.equal(h.component.render().find('.homelab-common-unknown').text(), '▾ Другие источники (1)');
+  h.fire(row, 'hover:enter');
+  assert.equal(h.L.Activity.active().lampac_custom_select, 'one');
+});
+
+for (const existing of [1, 2]) test('opening other sources pins its position below ' + existing + ' named voices', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  const all = [...twoProviders, {balanser:'four', name:'Four', show:true, url:'/lite/four'}];
+  await h.finish('/lite/events', all.slice(0, existing + 2));
+  h.pages.set('a', episodePage('Studio A'));
+  h.pages.set('b', episodePage('Studio B'));
+  h.pages.set('c', episodePage('Studio C'));
+  await h.finish('/lite/one', 'a');
+  await h.finish('/lite/two', {rch:true});
+  if (existing === 2) await h.finish('/lite/three', 'b');
+  const fold = h.component.render().find('.homelab-common-unknown');
+  h.fire(fold, 'hover:enter');
+  const row = h.rows()[existing], scroll = h.scrollCalls();
+  assert.equal(voice(row), 'Two');
+  h.fire(row, 'hover:hover');
+  await h.finish(existing === 2 ? '/lite/four' : '/lite/three', 'c');
+  assert.equal(h.rows()[existing] === row, true);
+  assert.equal(h.scrollCalls(), scroll);
+  assert.equal(voice(h.rows().at(-1)), 'Studio C');
+});
+
+test('the waiting area keeps its height when hovering a provider before the first recommendation', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.requests.find(job => job.url.pathname === '/lite/one').finish({rch:true});
+  await flush(); h.tick(150);
+  assert.ok(finding(h));
+  h.fire(h.rows()[0], 'hover:hover');
+  h.pages.set('b', episodePage('Studio B'));
+  await h.finish('/lite/two', 'b');
+  assert.ok(finding(h));
+  assert.equal(h.component.render().find('.homelab-common-wait').text(), 'Выберите источник');
+});
+
+test('an episode fallback keeps its prompt ahead of a late unidentified stream', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.pages.set('a', {'.videos__item': [{method:'call', season:1, episode:2, url:'/file'}]});
+  await h.finish('/lite/one', 'a');
+  const row = h.rows()[0];
+  assert.equal(row.find('.homelab-common-details').text(), 'Уточнить серию в источнике');
+  h.fire(row, 'hover:hover');
+  h.pages.set('b', episodePage('Не требуется'));
+  await h.finish('/lite/two', 'b');
+  assert.deepEqual(h.rows().map(voice), ['One', 'Two']);
 });
 
 test('a long press on a per-source row is titled with that source', async t => {
@@ -1441,6 +1531,39 @@ test('native torrent render pins the selected cursor on the file and playlist co
   assert.equal(element.homelab_cursor, cursor);
   assert.equal(element.playlist[0].homelab_cursor, cursor);
   assert.ok(!JSON.stringify([serverMovie, movie, element]).includes('homelab_cursor'));
+});
+
+test('original track labels hide redundant resolution and neutral scores without changing playback identity', async t => {
+  const facts = {load: async () => ({}), fact: () => ({height:2160, source:'probe'}),
+    rating: () => ({score:0, neutral:true, total:0})};
+  const h = setup(t, {facts}), picked = [];
+  h.window.HomelabOnlineResume = {select: row => { picked.push(row.match.voice_name); return true; }};
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.pages.set('a', episodePage('Оригинальный 2160p'));
+  h.pages.set('b', episodePage('Оригинальная [4K]'));
+  await h.finish('/lite/one', 'a'); await h.finish('/lite/two', 'b');
+  assert.equal(voice(primary(h)), 'Оригинал');
+  h.L.Controller.controllers.content.right();
+  assert.deepEqual(h.detail().querySelectorAll('.homelab-common-source-name').map(node => node.text()), ['One', 'Two']);
+  assert.equal(h.detail().find('.homelab-common-verdict').text(), '✓ Проверено по потоку');
+  assert.equal(h.detail().find('.homelab-common-reliability').text(), 'Доступно 4K');
+  h.fire(h.focused(), 'hover:enter');
+  assert.deepEqual(picked, ['Оригинальный 2160p']);
+});
+
+for (const tracks of [['Лицензия', 'Дублированный'], ['Оригинальный 1080p', 'Оригинальный 2160p']]) test('same-provider ' + tracks[0] + ' variants stay distinct in both choosers', async t => {
+  const h = setup(t, {movie: {name:undefined, title:'Film'}});
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('a', {'.videos__item': tracks.map((translate, i) => ({method:'play', text:'Film', translate, url:'/file'+i, maxquality:'1080p'}))});
+  await h.finish('/lite/one', 'a');
+  const expected = tracks.map(track => 'One · ' + track).sort();
+  h.L.Controller.controllers.content.right();
+  assert.deepEqual(h.detail().querySelectorAll('.homelab-common-source-name').map(node => node.text()).sort(), expected);
+  h.L.Controller.controllers.homelab_common_pick.left();
+  h.fire(primary(h), 'hover:long');
+  assert.deepEqual(Array.from(h.select().items, item => item.title.replace(' · лучший', '')).sort(), expected);
 });
 
 test('reliability breaks ties and the source drawer separates observations from available formats', async t => {

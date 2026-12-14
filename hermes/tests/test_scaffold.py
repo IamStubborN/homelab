@@ -38,6 +38,20 @@ class ImageContractTests(unittest.TestCase):
                 service["labels"]["com.centurylinklabs.watchtower.enable"], "true"
             )
 
+    def test_vaultwarden_init_image_is_independent_of_broker_updates(self):
+        services = yaml.safe_load(read("compose.yaml"))["services"]
+        init = services["vaultwarden-init-primary"]
+        broker = services["vaultwarden-broker-primary"]
+        watch = "com.centurylinklabs.watchtower.enable"
+        self.assertRegex(init["image"], r"^python@sha256:[0-9a-f]{64}$")
+        self.assertEqual(init["labels"][watch], "false")
+        self.assertEqual(broker["image"], "python:latest")
+        self.assertEqual(broker["labels"][watch], "true")
+        self.assertEqual(
+            broker["depends_on"]["vaultwarden-init-primary"]["condition"],
+            "service_completed_successfully",
+        )
+
     def test_external_tools_update_without_rebuilding_hermes(self):
         compose = yaml.safe_load(read("compose.yaml"))
         updater = compose["services"]["agent-browser-updater"]

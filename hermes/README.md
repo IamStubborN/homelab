@@ -285,6 +285,13 @@ reviewed and added explicitly.
 
 The broker `/health` endpoint is a fast process liveness check. Use the authenticated `vaultwarden-safe status` command for Vaultwarden readiness and session state; a slow or locked remote vault must not create a container restart loop.
 
+The one-shot `vaultwarden-init-primary` prepares the two named volumes for
+the unprivileged broker on first start and after a restore. It uses a pinned
+Python image digest so updates to the broker's `python:latest` tag leave the
+completed job unchanged. Watchtower still updates the broker and Vaultwarden
+server. To refresh the init image, review the new digest, test ownership and
+write access on empty volumes, then update the digest in `compose.yaml`.
+
 Initialize or rotate only Primary's session from the Docker host with `hermes/scripts/init-primary-vaultwarden`. The helper prompts through `bw`, writes the session directly to the ignored Docker secret, and never prints the session key. It does not read `.env`: export the matching root `.env` values first, or it falls back to the synthetic server example and default volume name:
 
 ```sh

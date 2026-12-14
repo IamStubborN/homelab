@@ -198,7 +198,7 @@
       }
       // Old TV fetch implementations ignore abort, so settle synchronously and ignore late answers.
       abort.signal.addEventListener('abort', function () { finish(null); }, {once: true});
-      fetch(url.href, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: {'X-Homelab-Voices': '1'}}).then(function (response) {
+      sourceFetch(url.href, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: {'X-Homelab-Voices': '1'}}).then(function (response) {
         if (!response.ok) throw new Error('voices');
         return response.text().then(function (text) { return JSON.parse(text); });
       }).catch(function () { return null; }).then(function (data) { if (!abort.signal.aborted) finish(data); });

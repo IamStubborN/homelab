@@ -34,7 +34,7 @@
     }
 
     function fetchBytes(url, cancelled, attempts, init) {
-      return window.fetch(url, init).then(function (response) {
+      return audioFetch(url, init).then(function (response) {
         // The sidecar answers 503 while its download slots are busy.
         if ((response.status === 503 || response.status === 429) && attempts > 1 && !cancelled()) {
           var delay = Math.min(10, Number(response.headers && response.headers.get('Retry-After')) || 2) * 1000;
@@ -268,7 +268,7 @@
         var timeout = new Promise(function (resolve, reject) {
           timer = setTimeout(function () { reject(new Error('font library: timeout')); }, 5000);
         });
-        libraryIndex = Promise.race([window.fetch(new URL('../fonts/index.json', base).href), timeout]).then(function (response) {
+        libraryIndex = Promise.race([audioFetch(new URL('../fonts/index.json', base).href), timeout]).then(function (response) {
           clearTimeout(timer);
           if (!response.ok) throw new Error('font library: HTTP ' + response.status);
           return response.json();
@@ -415,7 +415,7 @@
         url.searchParams.set('at', Math.max(0, Number(video.currentTime) || 0).toFixed(1));
         url.searchParams.set('from', String(offset));
         if (track !== null) url.searchParams.set('track', String(track));
-        window.fetch(url.href, {cache: 'no-store'}).then(function (response) {
+        audioFetch(url.href, {cache: 'no-store'}).then(function (response) {
           if (!response.ok) throw new Error('events: HTTP ' + response.status);
           return response.json();
         }).then(function (data) {

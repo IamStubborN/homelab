@@ -89,7 +89,7 @@
       var fetching = new Promise(function (resolve, reject) {
         var wait, start = function () {
           if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
-          fetch(url.href, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(resolve, reject);
+          sourceFetch(url.href, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(resolve, reject);
         };
         abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
         if (delay) { wait = setTimeout(start, delay); timers.push(wait); } else start();

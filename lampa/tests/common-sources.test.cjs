@@ -39,6 +39,8 @@ function setup(t, options = {}) {
       textContent: value.text || '', classList: {contains: key => key === 'active' && value.active},
     }))}; return template;
   }};
+  if (options.operations) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../config/lampainit-invc.js'), 'utf8'),
+    {window, Lampa: L, setTimeout, clearTimeout, URL});
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../plugins/common-sources.js'), 'utf8'),
     {window, Lampa: L, document, fetch: request, AbortController: options.noAbort ? undefined : AbortController, URL, setTimeout, clearTimeout, Date, console});
   const movie = {id: 42, name: 'Series', original_title: 'Original', imdb_id: 'tt42', kinopoisk_id: '42'};
@@ -96,6 +98,7 @@ test('torrent results retain the native release and arrive even when online disc
   h.parser[0].done({Results: [release, {...release}]});
   assert.equal(h.search.rows.length, 1); assert.equal(h.search.rows[0].release, release);
   assert.equal(h.parser[0].object.movie.id, 42);
+  assert.ok(Array.isArray(h.parser[0].object.movie.genres), 'the native parser maps genres on partial cards');
   await h.finish('/lite/events', {accsdb: true});
   assert.equal(h.search.onlinePending, false); assert.equal(h.search.torrentPending, false);
   h.search.cancel();
@@ -895,4 +898,20 @@ for (const ids of [false, true]) test('unresolved profile ends search before par
   const retry = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
   retry.start(); await flush(); assert.equal(h.parser.length, 1); assert.equal(h.requests.length, 1);
   retry.cancel();
+});
+
+test('source counters include the parser and stop even if old fetch ignores abort', async t => {
+  const h = setup(t, {noAbort: true, operations: true});
+  const read = () => h.window.homelabBootstrap.activeOperations()[0];
+  await h.start();
+  h.tick(700); await flush();
+  assert.equal(h.parser.length, 1);
+  assert.ok(h.requests.length > 0);
+  assert.equal(read().requests, h.requests.length + 1);
+  assert.ok(read().timers >= 2);
+  h.search.cancel(); await flush();
+  assert.deepEqual({...read()}, {id: 'common-sources', requests: 0, timers: 0});
+  for (const request of h.requests) request.finish([]);
+  await flush();
+  assert.equal(read().requests, 0);
 });

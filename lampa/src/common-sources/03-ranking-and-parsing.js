@@ -60,6 +60,8 @@
   }
   function movieCard(value) {
     var movie = Object.assign({}, value);
+    // The native Jackett parser maps genres even for partial catalogue cards.
+    if (!Array.isArray(movie.genres)) movie.genres = [];
     if (movie.name) movie.title = movie.name;
     return movie;
   }

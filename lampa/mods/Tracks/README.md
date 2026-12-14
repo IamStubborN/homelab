@@ -40,7 +40,11 @@ the host of TorrServer `/stream/` URLs before probing) and one WAF rule,
 
 ## Direct playback compatibility
 
-The default remains the Tracks panel adapter when `tracks.js` is loaded.
+Desktop browsers identified as `browser` by Lampa use the unified adapter
+when both scripts and the panel translation API are present. TVs and other
+clients keep the Tracks adapter by default. An explicit device choice wins.
+When WebKit exposes paired forced and full subtitles, the menu identifies
+the forced variants and preserves native selection indices.
 Both adapters use Lampa's `PlayerPanel.setTranslate` for direct audio where
 available, preserving external audio and its selection across buffering. The
 bundled adapter in `torrserver-audio.js` also uses it for native subtitles.

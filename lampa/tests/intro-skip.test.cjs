@@ -12,7 +12,7 @@ function bus() {
   return {follow(name, fn) { (handlers[name] ||= []).push(fn); }, send(name, value) { for (const fn of handlers[name] || []) fn(value); }};
 }
 
-function lampa(t, answers = {}, sync) {
+function lampa(t, answers = {}, sync, operations = false) {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const events = bus(), requests = [], plays = [], loading = [];
   let playlist = [], current, audioPhase;
@@ -52,6 +52,8 @@ function lampa(t, answers = {}, sync) {
     const body = host ? answers[host] : null;
     return Promise.resolve({ok: !!body, json: () => Promise.resolve(typeof body === 'function' ? body(url) : body)});
   }};
+  if (operations) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../config/lampainit-invc.js'), 'utf8'),
+    {window, Lampa: L, setTimeout, clearTimeout});
   vm.runInNewContext(source, {window, Lampa: L, AbortController, setTimeout, clearTimeout, Date, Promise, Object, Array, Math, isFinite, JSON});
   return {L, window, video, seeks, settings, stored, jQuery, button: () => buttons.find(b => !b.removed),
     time(current, duration = 1500) {
@@ -196,12 +198,15 @@ test('rejects empty, partial and malformed AniSkip intervals and keeps provider 
 
 test('closing during prefetch aborts the request and prevents the fallback chain', async t => {
   let release;
-  const h = lampa(t, {[INTRODB]: () => new Promise(resolve => { release = resolve; })});
+  const h = lampa(t, {[INTRODB]: () => new Promise(resolve => { release = resolve; })}, null, true);
+  const read = () => h.window.homelabBootstrap.activeOperations()[0];
   h.setPlaylist([{season: 1, episode: 2}]);
   h.L.Player.play({card: show, season: 1, episode: 1, segments: {skip: [{start: 2, end: 15}]}});
   t.mock.timers.tick(20000); await flush();
   assert.equal(h.signals[0].aborted, false);
+  assert.equal(read().requests, 1);
   h.L.Player.listener.send('destroy');
+  assert.deepEqual({...read()}, {id: 'intro-skip', requests: 0, timers: 0});
   assert.equal(h.signals[0].aborted, true);
   release({}); await flush(); t.mock.timers.tick(6000);
   assert.equal(h.requests.length, 1);

@@ -240,3 +240,27 @@ test('legacy saves the selected native subtitle index and preserves existing ind
   assert.equal(h.video().textTracks.find(track => track.selected).index, 1);
   assert.equal(h.video().textTracks[0].index, 42);
 });
+
+test('desktop browser defaults to unified, with explicit legacy override', t => {
+  const h = setup(t, [legacy, unified]);
+  h.storage.delete('homelab_direct_tracks');
+  h.L.Platform = {is: name => name === 'browser'};
+  assert.equal(h.L.HomelabDirectTracks.owner(), 'unified');
+  h.storage.set('homelab_direct_tracks', 'legacy');
+  assert.equal(h.L.HomelabDirectTracks.owner(), 'legacy');
+  h.storage.delete('homelab_direct_tracks');
+  h.L.Platform.is = name => name === 'webos';
+  assert.equal(h.L.HomelabDirectTracks.owner(), 'legacy');
+});
+
+for (const plugin of [legacy, unified]) test(plugin + ' labels paired WebKit forced subtitles by native index', t => {
+  const h = setup(t, [plugin]);
+  h.video().textTracks = ['en', 'ru'].flatMap(language =>
+    ['subtitles', 'forced'].map(kind => ({language, kind, mode: 'disabled'})));
+  h.start({...file, ffprobe: streams});
+  h.tick(250);
+  const rows = plugin === unified ? h.translations.subs : h.subs;
+  assert.equal(rows.length, 4);
+  assert.deepEqual(Array.from(rows, row => row.language), ['en', 'en', 'ru', 'ru']);
+  assert.deepEqual(Array.from(rows, row => /Принудительные/.test(row.label)), [false, true, false, true]);
+});

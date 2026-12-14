@@ -293,3 +293,64 @@ for (const destroyFirst of [true, false]) test('automatic torrent episode keeps 
   assert.equal(h.calls.some(call => call.options.method === 'POST' && call.url.includes('profile_id=b')), false);
   assert.equal(h.api.list().length, 0);
 });
+
+function restart(t, disk, owner = 'a') {
+  t.mock.timers.reset();
+  const h = harness(t);
+  h.profile(owner);
+  h.L.Utils.hash = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+  h.window.localStorage = {
+    get length() { return disk.size; },
+    key: i => Array.from(disk.keys())[i],
+    getItem: key => disk.get(key) ?? null,
+    setItem: (key, value) => disk.set(key, value),
+    removeItem: key => disk.delete(key)
+  };
+  h.run('mods/HomelabSync/continue.js');
+  return h;
+}
+
+test('restart retries the exact owner edit before the pagehide tail, without storing a route', async t => {
+  const disk = new Map(), h = restart(t, disk);
+  h.start({card: {id: 42, title: 'Movie'}, timeline: {hash: '42'}, homelab_torrent_hash: saved.torrent,
+    homelab_file_index: 1, url: 'https://media.example/?token=private', homelab_track_preferences: {url: 'private'}});
+  h.video().currentTime = 27; h.videoEvent('timeupdate');
+  const first = h.calls.find(c => c.options.method === 'POST');
+  h.video().currentTime = 33; h.window.dispatchEvent({type: 'pagehide'});
+  assert.equal(disk.size, 1);
+  assert.doesNotMatch(JSON.stringify([...disk]), /uid=|private|https:/);
+  const other = restart(t, disk, 'b');
+  assert.equal(other.calls.length, 0);
+  assert.equal(other.window.homelabContinue.list().length, 0);
+  const back = restart(t, disk);
+  assert.equal(back.calls[0].options.body, first.options.body);
+  back.calls[0].finish({}, 401); await flush();
+  assert.equal(disk.size, 1);
+  back.window.dispatchEvent({type: 'online'});
+  assert.equal(back.calls[1].options.body, first.options.body);
+  back.calls[1].finish({success: true, revision: 'A'.repeat(64), observed: 2000}); await flush();
+  assert.equal(body(back.calls[2]).position, 33);
+  assert.equal(body(back.calls[2]).baseRevision, 'A'.repeat(64));
+  back.calls[2].finish({success: true, revision: 'B'.repeat(64), observed: 3000}); await flush();
+  assert.equal(disk.size, 0);
+});
+
+test('a stale response after restart drops the queued dismissal and rereads the winner', async t => {
+  const disk = new Map(), h = restart(t, disk);
+  h.window.homelabContinue.dismiss(saved.card);
+  const back = restart(t, disk);
+  assert.equal(body(back.calls[0]).deleted, true);
+  back.calls[0].finish({success: true, stale: true}); await flush();
+  assert.equal(disk.size, 0);
+  assert.equal(back.calls[1].options.method, undefined);
+});
+
+test('pagehide during playlist handoff cannot copy the previous video position', t => {
+  const disk = new Map(), h = restart(t, disk);
+  h.video().currentTime = 71;
+  h.start({card: {id: 42, name: 'Series'}, timeline: {hash: '43'}, season: 1, episode: 3,
+    continue_play: true, homelab_torrent_hash: saved.torrent, homelab_file_index: 2});
+  h.window.dispatchEvent({type: 'pagehide'});
+  assert.equal(disk.size, 0);
+  assert.equal(h.calls.filter(c => c.options.method === 'POST').length, 0);
+});

@@ -11,7 +11,11 @@ function registerDirectTracks(name, render, endpoint) {
     if (config) server = config;
   }
   function owner() {
-    return clients.legacy && (!clients.unified || Lampa.Storage.get('homelab_direct_tracks', 'legacy') !== 'unified') ? 'legacy' : 'unified';
+    if (!clients.legacy) return 'unified';
+    if (!clients.unified) return 'legacy';
+    var browser = Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('browser') &&
+      Lampa.PlayerPanel && typeof Lampa.PlayerPanel.setTranslate === 'function';
+    return Lampa.Storage.get('homelab_direct_tracks', browser ? 'unified' : 'legacy') === 'unified' ? 'unified' : 'legacy';
   }
 
   function probe(data, callback) {
@@ -93,11 +97,17 @@ function registerDirectTracks(name, render, endpoint) {
     if (!native || !native.length) return;
     var offset = webos && !audio && native[0].index === -1 ? 1 : 0;
     var rows = match(state.streams, type, native.length - offset, !!webos);
+    // WebKit can expose a separate forced variant for each embedded subtitle.
+    // Keep the native indices and languages when there is no 1:1 probe match.
+    if (!rows.length && !audio && !webos && Array.prototype.some.call(native, function (track) { return track.kind === 'forced'; }))
+      rows = Array.prototype.map.call(native, function () { return {}; });
     if (!rows.length) return;
     var labels = rows.map(function (row, i) {
       var orig = native[i + offset], tags = row.tags || {};
       var label = String(tags.title || tags.handler_name || orig.label || '').replace(/[<>]/g, '');
       var language = String(tags.language || orig.language || '').replace(/[<>]/g, '');
+      if (!audio && !webos && orig.kind === 'forced' && !/forced|принудительн/i.test(label))
+        label = (label || language.toUpperCase() || 'Субтитры') + ' · Принудительные';
       if (webos) {
         orig.label = label;
         orig.language = language;

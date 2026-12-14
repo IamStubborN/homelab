@@ -350,6 +350,7 @@
     }; }});
   window.homelabContinue = {list: list, find: findEntry, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
+  if (L.Utils.hash) context();
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {
     var active = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null;

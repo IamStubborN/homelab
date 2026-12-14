@@ -74,3 +74,46 @@ Check(!(await Read(skip, intro.Replace("\"submission_count\":2", "\"submission_c
     "single submission is insufficient for a scene");
 Check((await Read(skip.Replace("1120000", "1199000").Replace("1200000", "1202000"), "{}")).Length == 1,
     "validate minimum length after clipping a rounded endpoint");
+
+const string listing = """
+{"data":{"findShowsByExternalId":[{"episodes":[
+  {"id":"00000000-0000-4000-8000-000000000001","season":"1","number":"2"}
+]}]}}
+""";
+const string episode = """
+{"data":{"findEpisode":{"id":"00000000-0000-4000-8000-000000000001","season":"1","number":"2","baseDuration":1200,
+ "timestamps":[{"at":1100,"type":{"name":"Credits"}},{"at":20,"type":{"name":"Intro"}},
+  {"at":0,"type":{"name":"Recap"}},{"at":100,"type":{"name":"Canon"}},{"at":1180,"type":{"name":"Must Watch"}}]}}}
+""";
+var mapped = map.Replace("\"mal_id\":100", "\"mal_id\":100,\"anilist_id\":321");
+var queries = new List<string>();
+Timings WithGraph(string shows, string details, string other = "{}") =>
+    new Timings((url, _) => Task.FromResult(url.Contains("ani.zip") ? mapped : other),
+        (body, _) => {
+            queries.Add(body);
+            return Task.FromResult(body.Contains("findShowsByExternalId") ? shows : details);
+        });
+var graph = WithGraph(listing, episode);
+var parts = await graph.Lookup(anime);
+await graph.Lookup(anime);
+Check(queries.Count == 2 && queries[0].Contains("\"id\":\"321\"") && queries[1].Contains("00000000-0000-4000-8000-000000000001"),
+    "use AniList and then the unique episode ID, reusing cached results");
+Check(parts.Length == 3 && parts.All(p => p.source == "Anime Skip" && !p.trusted) &&
+    parts[0] is { type: "recap", start: 0, end: 20 } && parts[1] is { type: "intro", start: 20, end: 100 } &&
+    parts[2] is { type: "credits", end: 1180 }, "sort Anime Skip stamps, preserve post-credit content and stay manual");
+await graph.Lookup(anime with { season = 2 });
+await graph.Lookup(anime with { duration = 0 });
+Check(queries.Count == 2, "skip Anime Skip when the mapping or cut is unknown");
+const string ambiguous = """
+{"data":{"findShowsByExternalId":[{"episodes":[
+  {"id":"00000000-0000-4000-8000-000000000001","season":"1","number":"2"},
+  {"id":"00000000-0000-4000-8000-000000000002","season":"1","number":"2"}
+]}]}}
+""";
+Check((await WithGraph(ambiguous, episode).Lookup(anime)).Length == 0 &&
+    queries.Count == 3, "reject ambiguous episode matches before fetching stamps");
+Check((await WithGraph(listing, episode.Replace("1200", "1240")).Lookup(anime)).Length == 0, "reject a different cut");
+Check((await WithGraph(listing, episode.Replace("Intro", "Mixed Intro")).Lookup(anime)).All(p => p.type != "intro"),
+    "do not skip a mixed intro");
+Check((await WithGraph(listing, "{", ani).Lookup(anime)).Single().source == "AniSkip",
+    "a broken Anime Skip response does not hide AniSkip results");

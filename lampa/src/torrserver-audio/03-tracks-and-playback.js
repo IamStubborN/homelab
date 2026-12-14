@@ -173,7 +173,7 @@
         removed = true;
         var endpoint = new URL('/gst/remove', url.origin);
         endpoint.searchParams.set('id', id);
-        window.fetch(endpoint.href, {keepalive: true}).catch(function () {});
+        audioFetch(endpoint.href, {keepalive: true}).catch(function () {});
       }
       function release() {
         closed = true;
@@ -193,7 +193,7 @@
       }
       function heartbeat() {
         if (closed || active !== state || state.releaseStream !== release) return;
-        window.fetch(new URL('/gst/' + id + '/heartbeat', url.origin).href,
+        audioFetch(new URL('/gst/' + id + '/heartbeat', url.origin).href,
           {signal: controller.signal, cache: 'no-store'}).catch(function () {});
         heartbeatTimer = setTimeout(heartbeat, 20000);
       }
@@ -201,7 +201,7 @@
       state.streamUrl = url.href;
       // The player and this request use the same unique UID; Lampac deduplicates
       // creation. Its redirect identifies exactly the task owned by this stream.
-      window.fetch(url.href, {signal: discoveryController.signal, cache: 'no-store'}).then(function (response) {
+      audioFetch(url.href, {signal: discoveryController.signal, cache: 'no-store'}).then(function (response) {
         var resolved = new URL(response.url);
         var match = /^\/gst\/(\d+)\/master\.m3u8$/.exec(resolved.pathname);
         if (resolved.origin !== url.origin || !match) throw new Error('Unexpected task redirect');

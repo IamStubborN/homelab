@@ -1,7 +1,7 @@
-(function install() {
+(function install(setTimeout, clearTimeout) {
   'use strict';
   // @include shared/when-ready.js
-  if (!window.appready) return whenReady('sources', install);
+  if (!window.appready) return whenReady('sources', function () { install(setTimeout, clearTimeout); });
   var L = window.Lampa, sync = window.HomelabSync, $ = window.$;
   var COMPONENT = 'homelab_sources', PLAY = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
   var CHECK = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>';
@@ -17,6 +17,10 @@
   // probeCache: per page session, bounded. Measurements last 30 min, local 404/410 responses one minute.
   // paceAt: per-provider pacing, so one slow or strict provider never holds the others back.
   var parserOwner = null, paceAt = {}, probeCache = {keys: [], values: {}}, idsCache = {}, CATALOG_PARALLEL = 5, PACE = 350;
+  var boot = window.homelabBootstrap;
+  var monitor = boot && boot.monitor && boot.monitor('common-sources', function () { return parserOwner && parserOwner.torrentPending; });
+  if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
+  var sourceFetch = monitor ? monitor.fetch : fetch;
   function paced(provider) {
     if (!provider) return 0;
     var delay = Math.max(0, (paceAt[provider] || 0) - Date.now()); paceAt[provider] = Date.now() + delay + PACE; return delay;

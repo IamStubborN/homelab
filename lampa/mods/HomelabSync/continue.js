@@ -29,8 +29,8 @@
     L.Utils.secondsToTime, L.Player.opened, window.$,
     sync.scope, sync.pull, sync.rows, sync.extra, sync.subscribe].every(function (fn) { return typeof fn === 'function'; })) return;
   var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
-  // Only confirmed versions enter the persistent cache. The in-memory queue
-  // owns optimistic updates and keeps its original URL across profile changes.
+  // Only confirmed versions enter the persistent cache. Optimistic updates
+  // live in a separate local journal, with routes kept in memory only.
   var confirmed = Object.create(null), generation = 0;
   var CACHE = 'homelab_continue_cache', EPISODES = 'homelab_continue_episodes', DAY = 86400000, NEWER = 120000;
   // Titles, posters and season sizes from the last session, so the row
@@ -62,6 +62,7 @@
       projection = saved.projection || {};
       Object.keys(metadataTimers).forEach(function (card) { clearTimeout(metadataTimers[card]); });
       metadataTimers = {}; metadataDirty = false; cacheStamp = null;
+      restoreWrites(key);
       showProgress();
       remembered = cachedMetadata(saved); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;
@@ -659,6 +660,77 @@
       metadataFor(intent, launch);
     }, fail);
   }
+  // One device-local entry per owner and card. Never store the route, headers,
+  // playback object or authorization query. Recompute the route on owner entry.
+  function outboxPrefix(key, url) {
+    return key && url && L.Utils.hash ? 'homelab_resume_v2_' + cacheOwner(key + '=' + url.split('?')[0]) + '_' : '';
+  }
+  var recordFields = ['card', 'title', 'poster', 'backdrop', 'kind', 'online', 'provider', 'voice', 'season_index',
+    'text', 'match', 'translate', 'voice_name', 'count', 'original', 'date', 'torrent', 'index', 'timeline',
+    'season', 'episode', 'position', 'duration', 'observed', 'tracks', 'audio', 'subtitles', 'language', 'external', 'off', 'deleted'];
+  function recordJSON(item) {
+    return JSON.stringify(item, function (name, value) {
+      if (name && recordFields.indexOf(name) < 0) return undefined;
+      if (typeof value === 'string' && /:\/\/|[?&](?:token|uid|account_email|api_key)=/i.test(value)) return '';
+      return value;
+    });
+  }
+  function journal(write, remove) {
+    var prefix = outboxPrefix(write.scope, write.url);
+    if (!prefix) return;
+    try {
+      var store = window.localStorage, name = prefix + write.item.card;
+      if (!store) return;
+      // An old reply from a different tab must not clear a newer checkpoint.
+      if (write.checkpoint !== undefined && store.getItem(name) !== write.checkpoint) return;
+      if (remove) {
+        if (write.checkpoint !== undefined) store.removeItem(name);
+        return;
+      }
+      var data = JSON.stringify({base: write.cursor.revision, item: JSON.parse(recordJSON(write.item)),
+        next: write.next && JSON.parse(recordJSON(write.next)), sent: !!write.body});
+      store.setItem(name, data);
+      write.checkpoint = data;
+    } catch (_) {
+      // Storage disabled or full. Keep the existing in-memory retry chain.
+    }
+  }
+  function restoreWrites(key) {
+    var url = sync.url('/homelab-sync/resume/v2'), prefix = outboxPrefix(key, url);
+    if (!prefix) return;
+    try {
+      var store = window.localStorage;
+      if (!store) return;
+      for (var i = 0; i < store.length; i++) {
+        var name = store.key(i);
+        if (!name || name.indexOf(prefix) !== 0) continue;
+        var card = name.slice(prefix.length), id = writeKey(key, card);
+        if (pending[id]) continue;
+        var raw = store.getItem(name), data;
+        try { data = JSON.parse(raw); } catch (_) { continue; }
+        if (!data || typeof data.base !== 'string' || !/^(0|L?[0-9A-F]{64})$/.test(data.base) ||
+            !accepted(data.item) || data.item.card !== card ||
+            (data.next && (!data.sent || !accepted(data.next) || data.next.card !== card))) continue;
+        var write = pending[id] = {scope: key, url: url, item: JSON.parse(recordJSON(data.item)),
+          next: data.next && JSON.parse(recordJSON(data.next)), cursor: {revision: data.base},
+          attempt: 0, readyAt: 0, checkpoint: raw};
+        if (data.sent) write.body = requestBody(write);
+      }
+    } catch (_) {}
+    drain();
+  }
+  function requestBody(write) {
+    var item = JSON.parse(recordJSON(write.item));
+    item.baseRevision = write.cursor.revision;
+    return JSON.stringify(item);
+  }
+  function resumeWrites() {
+    var key = context();
+    Object.keys(pending).forEach(function (id) {
+      if (pending[id].scope === key) pending[id].readyAt = 0;
+    });
+    drain();
+  }
   // ── Saving progress to the server while playing ──
   function writeKey(key, card) { return JSON.stringify([key, card]); }
   function showProgress() {
@@ -729,7 +801,7 @@
     if (!start || start.generation !== generation) return null;
     return Object.assign({data: data, saved: -Infinity}, start);
   }
-  function enqueue(key, url, record, cursor) {
+  function enqueue(key, url, record, cursor, checkpoint) {
     if (!url || cursor.stale) return false;
     var id = writeKey(key, record.card), write = pending[id];
     if (write) {
@@ -738,8 +810,9 @@
       if (write.body) write.next = record;
       else write.item = record;
     } else {
-      pending[id] = {scope: key, url: url, item: record, cursor: cursor, attempt: 0, readyAt: 0};
+      pending[id] = {scope: key, url: url, item: record, cursor: cursor, attempt: 0, readyAt: 0, checkpoint: checkpoint};
     }
+    journal(pending[id]);
     showProgress();
     return true;
   }
@@ -755,14 +828,15 @@
       var saved = Object.assign({}, write.item, {revision: result.revision, observed: result.observed});
       write.cursor.revision = saved.revision;
       confirmed[key] = [saved].concat(confirmed[key].filter(function (item) { return item.card !== card; })).slice(0, 50);
-      if (write.next) enqueue(key, write.url, write.next, write.cursor);
+      if (write.next) enqueue(key, write.url, write.next, write.cursor, write.checkpoint);
       if (scope === key && reading) reading.changed[card] = saved.observed;
     } else if (result) {
       // Drop dependent edits too. Only a new action may use the winner's version.
       write.cursor.stale = true;
       if (playing && playing.cursor === write.cursor && sync.scope() === key)
         L.Noty.show('Позиция изменилась на другом устройстве. Чтобы сохранять дальше, откройте видео заново.');
-    } else if (write.next) enqueue(key, write.url, write.next, write.cursor);
+    } else if (write.next) enqueue(key, write.url, write.next, write.cursor, write.checkpoint);
+    if (!pending[id]) journal(write, true);
     if (context() !== key) return;
     writeError = !result;
     readAt = -Infinity;
@@ -782,10 +856,10 @@
     if (wait > 0) { writeTimer = setTimeout(drain, wait); return; }
     var abort = new AbortController(), timer = setTimeout(function () { abort.abort(); }, 10000);
     sending = write;
-    if (!write.body) write.body = JSON.stringify(Object.assign({}, write.item, {revision: undefined, baseRevision: write.cursor.revision}));
+    if (!write.body) { write.body = requestBody(write); journal(write); }
     fetch(write.url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: write.body,
       signal: abort.signal, keepalive: true}).then(function (r) {
-      if (!r.ok) { var error = new Error('save'); error.retryable = r.status === 429 || r.status >= 500; throw error; }
+      if (!r.ok) { var error = new Error('save'); error.retryable = [401, 403, 408, 429].indexOf(r.status) >= 0 || r.status >= 500; throw error; }
       return r.json();
     }).then(function (body) {
       if (!body || !body.success || !body.stale && (!body.revision || !Number.isFinite(body.observed))) throw new Error('contract');
@@ -893,6 +967,7 @@
       state.cold = false; starts.get(data).cold = false;
       if (loadedOnce && !readError) state.cursor = starts.get(data).cursor = cursorFor(next.card);
     }
+    if (!atStart) state.measured = true;
     var stamp = JSON.stringify(next);
     if (stamp !== state.stamp) {
       // An episode started by hand is the one being watched, even an earlier one than the record
@@ -1004,6 +1079,21 @@
       previousEpisode = {generation: generation, card: playing.card, cursor: playing.cursor};
     }
     playing = null; detachRestore(); publish();
+  });
+  function checkpointPlayback() {
+    var state = playing;
+    // During a playlist switch the video may still belong to the previous
+    // episode. Only refresh a measurement already made by this player.
+    if (!state || !state.measured) return;
+    snapshot(state, true);
+    if (playing === state) queue(state);
+  }
+  if (window.addEventListener) {
+    window.addEventListener('online', resumeWrites);
+    window.addEventListener('pagehide', checkpointPlayback);
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', function () {
+    if (document.hidden) checkpointPlayback();
   });
   sync.subscribe(function () {
     context();
@@ -1368,6 +1458,7 @@
     }; }});
   window.homelabContinue = {list: list, find: findEntry, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
+  if (L.Utils.hash) context();
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {
     var active = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null;

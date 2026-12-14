@@ -176,4 +176,4 @@
 
   installGstAudio();
   if (Lampa.HomelabGstAudio) Lampa.HomelabGstAudio.installCurrent();
-})();
+})(setTimeout, clearTimeout);

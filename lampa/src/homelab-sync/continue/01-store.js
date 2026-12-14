@@ -16,8 +16,8 @@
     L.Utils.secondsToTime, L.Player.opened, window.$,
     sync.scope, sync.pull, sync.rows, sync.extra, sync.subscribe].every(function (fn) { return typeof fn === 'function'; })) return;
   var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
-  // Only confirmed versions enter the persistent cache. The in-memory queue
-  // owns optimistic updates and keeps its original URL across profile changes.
+  // Only confirmed versions enter the persistent cache. Optimistic updates
+  // live in a separate local journal, with routes kept in memory only.
   var confirmed = Object.create(null), generation = 0;
   var CACHE = 'homelab_continue_cache', EPISODES = 'homelab_continue_episodes', DAY = 86400000, NEWER = 120000;
   // Titles, posters and season sizes from the last session, so the row
@@ -49,6 +49,7 @@
       projection = saved.projection || {};
       Object.keys(metadataTimers).forEach(function (card) { clearTimeout(metadataTimers[card]); });
       metadataTimers = {}; metadataDirty = false; cacheStamp = null;
+      restoreWrites(key);
       showProgress();
       remembered = cachedMetadata(saved); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;

@@ -18,6 +18,21 @@ The module is mounted read-only at `/lampac/mods/HomelabSync` and registered via
 configure its token route privately, as for native TimeCode; flat custom plugin
 URLs are not automatically converted to token routes. Never commit tokens.
 
+## Optional Anime Skip timestamps
+
+The existing AniSkip lookup uses MyAnimeList IDs. Anime Skip is an independent,
+optional GraphQL source. Leave `ANIME_SKIP_CLIENT_ID` unset to disable it.
+For production, [create a client ID](https://anime-skip.com/account/api-clients)
+and supply it in the private Compose environment when recreating `lampa`.
+The shared ID in the [API documentation](https://github.com/anime-skip/web/blob/main/src/content/api.md)
+is for exploration only. The client ID stays on the server.
+
+On an anime cache miss with a known duration, the module reuses the ani.zip
+mapping. Anime Skip receives the AniList show ID and, for one unambiguous
+season and episode match, the Anime Skip episode ID. The module requires a
+duration match within two seconds. Only manual prompts use these timestamps.
+An unavailable source leaves the other providers' results intact.
+
 ## Profile upgrade
 
 Build the matching runtime image before switching clients. Its TimeCode
@@ -203,7 +218,15 @@ The client observes progress every 15 seconds, on pause/preferences changes and
 player close. Unchanged paused playback keeps its original observation time.
 Transient errors retry after 5, 15 and 60 seconds, then every five minutes.
 Queued writes retain their original scope across navigation and profile switches.
-The queue lives in memory and is lost on app shutdown.
+A separate localStorage journal records the original revision, the in-flight
+resume edit and its latest dependent edit per owner and card. It contains
+viewing metadata and positions, so treat manual Lampa backups as private.
+URLs and authorization queries are reconstructed on the original profile's
+next launch. An online event retries immediately. Stale versions discard
+dependent edits and reload the server record. If browser storage is full,
+disabled or cleared, only the running session can retry unsaved work.
+This journal covers HomelabSync resume edits only. Native bookmarks and
+TimeCode keep their own synchronization rules.
 
 For each card, send the last known `revision` as `baseRevision`, or `"0"` for
 a new record. The store checks this under the write lock for progress and

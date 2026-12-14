@@ -256,8 +256,8 @@ reuse the original snapshot if the replacement failed before metadata arrived.
 
 Audio and subtitle lists use native Select. Late tracks and status updates
 preserve focus. Failed switches can return to the last working track.
-The [direct track pilot](mods/Tracks/README.md) keeps the existing handler
-as the default pending TV validation. Source labels remain available to
+[Direct tracks](mods/Tracks/README.md) default to the unified handler on
+supported desktop browsers. TVs retain the existing default pending validation. Source labels remain available to
 preferences and other plugins.
 
 - Audio: a title from the voice-over's tag or folder, cleaned of extensions,
@@ -288,7 +288,8 @@ viewer has three seconds to cancel.
 The authenticated `/homelab-sync/timings` endpoint caches up to 512
 lookups across devices using SkipDB, IntroDB.app and AniSkip with ani.zip
 mapping. TheIntroDB stays client-side. External lookups can disclose title
-identifiers and episode numbers. Anime Skip is not configured.
+identifiers and episode numbers. Anime Skip is optional and requires a private server-side client ID.
+See [timing source configuration](mods/HomelabSync/README.md).
 
 ## Torrent voices from audio tracks
 
@@ -458,7 +459,14 @@ The server-side bootstrap also enables Lampac's built-in Dorama section.
 
 The bootstrap applies versioned defaults and respects disabled and pinned
 entries. Inspect `window.homelabBootstrap.diagnostics()` for plugin versions,
-outcomes, durations and repeat counts. See [profile setup](mods/HomelabSync/README.md)
+outcomes, durations and repeat counts.
+`window.homelabBootstrap.activeOperations()` returns local timer and request
+counts for the common picker, playback status, audio and intro plugins.
+Counts cover plugin-owned work, including the native torrent search and
+pending player statistics. Fetch counters for sources and audio end on
+headers or cancellation. Native FFprobe and response body reads are outside
+these counts. No telemetry is sent by this diagnostic.
+See [profile setup](mods/HomelabSync/README.md)
 before upgrading the runtime.
 
 ## Account synchronization

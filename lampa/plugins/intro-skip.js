@@ -1,4 +1,4 @@
-(function () {
+(function (setTimeout, clearTimeout) {
   'use strict';
   // Use one overlay for provider and community timestamps, including late arrivals.
   if (window.homelabIntroSkip) return;
@@ -10,8 +10,11 @@
     if (window.homelabIntroSkip || !L || !L.Player || !L.Player.listener || typeof L.Player.listener.follow !== 'function' ||
         typeof L.Player.play !== 'function' || typeof window.fetch !== 'function') return;
     var cache = {}, pending = {}, mal = {}, imdb = {};
+    var boot = window.homelabBootstrap;
+    var monitor = boot && boot.monitor && boot.monitor('intro-skip');
+    if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
     var prefetch = null, active = null;
-    window.homelabIntroSkip = {version: 3, lookup: lookup, cache: cache};
+    window.homelabIntroSkip = {version: 4, lookup: lookup, cache: cache};
 
     function tmdbId(card) {
       if (!card || typeof card !== 'object') return 0;
@@ -43,11 +46,12 @@
     }
     function get(job, url, done) {
       var controller = typeof AbortController === 'function' ? new AbortController() : null, finished = false;
+      var complete = monitor && monitor.begin();
       var timer = setTimeout(function () { if (controller) controller.abort(); finish(null); }, TIMEOUT);
-      function finish(value) { if (finished) return; finished = true; clearTimeout(timer); if (value == null) job.failed = true; done(value); }
+      function finish(value) { if (finished) return; finished = true; clearTimeout(timer); if (complete) complete(); if (value == null) job.failed = true; done(value); }
       job.cancel.push(function () {
         if (finished) return;
-        finished = true; clearTimeout(timer);
+        finished = true; clearTimeout(timer); if (complete) complete();
         if (controller) controller.abort();
       });
       window.fetch(url, controller ? {signal: controller.signal, credentials: 'omit'} : {credentials: 'omit'}).then(function (response) {
@@ -266,7 +270,7 @@
     }
     if (L.SettingsApi && L.SettingsApi.addParam) L.SettingsApi.addParam({
       component: 'player', param: {type: 'button', name: 'homelab_intro_auto'},
-      field: {name: 'Автопропуск заставок и повторов', description: 'Только для проверенных меток. На отмену есть 3 секунды. Источники меток — SkipDB, IntroDB, AniSkip и TheIntroDB.'},
+      field: {name: 'Автопропуск заставок и повторов', description: 'Только для проверенных меток. На отмену есть 3 секунды. Метки от SkipDB, IntroDB, AniSkip и TheIntroDB. Если подключён Anime Skip, его метки доступны для ручного пропуска.'},
       onRender: function (item) {
         var label = window.jQuery('<div class="settings-param__value"></div>').appendTo(item);
         function update(enabled) { label.text(enabled ? 'Включён' : 'Выключен'); }
@@ -518,4 +522,4 @@
       install();
     });
   }
-})();
+})(setTimeout, clearTimeout);

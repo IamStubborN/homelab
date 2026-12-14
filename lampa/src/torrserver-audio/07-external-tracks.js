@@ -31,7 +31,7 @@
       function request(attempt, busy) {
         if (!current()) return;
         timer = setTimeout(function () { failure('Timeout'); }, name === 'tracks' ? 60000 : 90000);
-        window.fetch(url, {signal: controller.signal}).then(function (response) {
+        audioFetch(url, {signal: controller.signal}).then(function (response) {
           if (!current()) return;
           // The sidecar can still be fetching the torrent's file list.
           if ((response.status === 429 || name === 'embedded' && response.status === 503) && busy > 0) {

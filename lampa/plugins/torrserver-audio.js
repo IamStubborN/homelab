@@ -1,11 +1,15 @@
 // Built by tools/build.cjs from src/torrserver-audio: edit the sources there and rebuild.
 // Isolated browser playback and track preferences for Lampac GStreamer.
-(function () {
+(function (setTimeout, clearTimeout) {
   'use strict';
 
   function installGstAudio() {
     if (Lampa.HomelabGstAudio || !Lampa.Player || !Lampa.PlayerVideo || !Lampa.PlayerPanel) return;
     var active = null;
+    var boot = window.homelabBootstrap;
+    var monitor = boot && boot.monitor && boot.monitor('torrserver-audio');
+    if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
+    var audioFetch = monitor ? monitor.fetch : function (url, options) { return window.fetch(url, options); };
     var pausedWork = null;
     var preferenceKey = 'homelab_gst_track_preferences';
     var phaseListeners = [];
@@ -892,7 +896,7 @@
         removed = true;
         var endpoint = new URL('/gst/remove', url.origin);
         endpoint.searchParams.set('id', id);
-        window.fetch(endpoint.href, {keepalive: true}).catch(function () {});
+        audioFetch(endpoint.href, {keepalive: true}).catch(function () {});
       }
       function release() {
         closed = true;
@@ -912,7 +916,7 @@
       }
       function heartbeat() {
         if (closed || active !== state || state.releaseStream !== release) return;
-        window.fetch(new URL('/gst/' + id + '/heartbeat', url.origin).href,
+        audioFetch(new URL('/gst/' + id + '/heartbeat', url.origin).href,
           {signal: controller.signal, cache: 'no-store'}).catch(function () {});
         heartbeatTimer = setTimeout(heartbeat, 20000);
       }
@@ -920,7 +924,7 @@
       state.streamUrl = url.href;
       // The player and this request use the same unique UID; Lampac deduplicates
       // creation. Its redirect identifies exactly the task owned by this stream.
-      window.fetch(url.href, {signal: discoveryController.signal, cache: 'no-store'}).then(function (response) {
+      audioFetch(url.href, {signal: discoveryController.signal, cache: 'no-store'}).then(function (response) {
         var resolved = new URL(response.url);
         var match = /^\/gst\/(\d+)\/master\.m3u8$/.exec(resolved.pathname);
         if (resolved.origin !== url.origin || !match) throw new Error('Unexpected task redirect');
@@ -1486,7 +1490,7 @@
         // Retry prepares the same track at the saved position. The failed
         // replacement element can still report zero before metadata.
         var at = retry && state.pendingPlayback ? state.pendingPlayback.time : undefined;
-        window.fetch(new URL(externalUrl(track, at), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
+        audioFetch(new URL(externalUrl(track, at), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
           if (!inTime()) return;
           if (response.ok) {
             track.ready = true;
@@ -1603,7 +1607,7 @@
     }
 
     function fetchBytes(url, cancelled, attempts, init) {
-      return window.fetch(url, init).then(function (response) {
+      return audioFetch(url, init).then(function (response) {
         // The sidecar answers 503 while its download slots are busy.
         if ((response.status === 503 || response.status === 429) && attempts > 1 && !cancelled()) {
           var delay = Math.min(10, Number(response.headers && response.headers.get('Retry-After')) || 2) * 1000;
@@ -1837,7 +1841,7 @@
         var timeout = new Promise(function (resolve, reject) {
           timer = setTimeout(function () { reject(new Error('font library: timeout')); }, 5000);
         });
-        libraryIndex = Promise.race([window.fetch(new URL('../fonts/index.json', base).href), timeout]).then(function (response) {
+        libraryIndex = Promise.race([audioFetch(new URL('../fonts/index.json', base).href), timeout]).then(function (response) {
           clearTimeout(timer);
           if (!response.ok) throw new Error('font library: HTTP ' + response.status);
           return response.json();
@@ -1984,7 +1988,7 @@
         url.searchParams.set('at', Math.max(0, Number(video.currentTime) || 0).toFixed(1));
         url.searchParams.set('from', String(offset));
         if (track !== null) url.searchParams.set('track', String(track));
-        window.fetch(url.href, {cache: 'no-store'}).then(function (response) {
+        audioFetch(url.href, {cache: 'no-store'}).then(function (response) {
           if (!response.ok) throw new Error('events: HTTP ' + response.status);
           return response.json();
         }).then(function (data) {
@@ -2488,7 +2492,7 @@
       function request(attempt, busy) {
         if (!current()) return;
         timer = setTimeout(function () { failure('Timeout'); }, name === 'tracks' ? 60000 : 90000);
-        window.fetch(url, {signal: controller.signal}).then(function (response) {
+        audioFetch(url, {signal: controller.signal}).then(function (response) {
           if (!current()) return;
           // The sidecar can still be fetching the torrent's file list.
           if ((response.status === 429 || name === 'embedded' && response.status === 503) && busy > 0) {
@@ -2805,7 +2809,7 @@
         if (!retry) { state.warmed = true; return; }
         state.warmRetryAt = Date.now() + (status === 429 ? WARM_BUSY_RETRY_MS : WARM_FAILED_RETRY_MS);
       }
-      window.fetch(url.href, {method: 'POST', cache: 'no-store'}).then(function (response) {
+      audioFetch(url.href, {method: 'POST', cache: 'no-store'}).then(function (response) {
         if (!response || !response.ok) return failed(response && response.status || 0);
         state.warmBusy = false;
         state.warmed = true;
@@ -2945,7 +2949,11 @@
         if (config) server = config;
       }
       function owner() {
-        return clients.legacy && (!clients.unified || Lampa.Storage.get('homelab_direct_tracks', 'legacy') !== 'unified') ? 'legacy' : 'unified';
+        if (!clients.legacy) return 'unified';
+        if (!clients.unified) return 'legacy';
+        var browser = Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('browser') &&
+          Lampa.PlayerPanel && typeof Lampa.PlayerPanel.setTranslate === 'function';
+        return Lampa.Storage.get('homelab_direct_tracks', browser ? 'unified' : 'legacy') === 'unified' ? 'unified' : 'legacy';
       }
 
       function probe(data, callback) {
@@ -3027,11 +3035,17 @@
         if (!native || !native.length) return;
         var offset = webos && !audio && native[0].index === -1 ? 1 : 0;
         var rows = match(state.streams, type, native.length - offset, !!webos);
+        // WebKit can expose a separate forced variant for each embedded subtitle.
+        // Keep the native indices and languages when there is no 1:1 probe match.
+        if (!rows.length && !audio && !webos && Array.prototype.some.call(native, function (track) { return track.kind === 'forced'; }))
+          rows = Array.prototype.map.call(native, function () { return {}; });
         if (!rows.length) return;
         var labels = rows.map(function (row, i) {
           var orig = native[i + offset], tags = row.tags || {};
           var label = String(tags.title || tags.handler_name || orig.label || '').replace(/[<>]/g, '');
           var language = String(tags.language || orig.language || '').replace(/[<>]/g, '');
+          if (!audio && !webos && orig.kind === 'forced' && !/forced|принудительн/i.test(label))
+            label = (label || language.toUpperCase() || 'Субтитры') + ' · Принудительные';
           if (webos) {
             orig.label = label;
             orig.language = language;
@@ -3380,4 +3394,4 @@
 
   installGstAudio();
   if (Lampa.HomelabGstAudio) Lampa.HomelabGstAudio.installCurrent();
-})();
+})(setTimeout, clearTimeout);

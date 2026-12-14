@@ -133,6 +133,7 @@ services:
       - /dev/dri/renderD128:/dev/dri/renderD128
     environment:
       - LIBVA_DRIVER_NAME=iHD
+      - ANIME_SKIP_CLIENT_ID=${ANIME_SKIP_CLIENT_ID:-}
     labels:
       # Rebuild with --pull to update the upstream latest image and Intel runtime together.
       - "com.centurylinklabs.watchtower.enable=false"

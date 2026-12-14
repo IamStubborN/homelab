@@ -78,7 +78,7 @@ function fakeElement(html = '') {
   return element;
 }
 
-function harness(t, storage = new Map(), { android = false, external = [], rendition = [], mse = [], ass = null, raw = {}, embedded = null, events = null, attachments = {}, library = null, platform = null, playlist = null, connection = null, warm = [], online = {} } = {}) {
+function harness(t, storage = new Map(), { operations = false, android = false, external = [], rendition = [], mse = [], ass = null, raw = {}, embedded = null, events = null, attachments = {}, library = null, platform = null, playlist = null, connection = null, warm = [], online = {} } = {}) {
   const notices = [];
   const playlistUrls = [];
   const runas = [];
@@ -269,6 +269,7 @@ function harness(t, storage = new Map(), { android = false, external = [], rendi
     node.remove = () => { node.removed = true; };
     return node;
   }};
+  if (operations) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../config/lampainit-invc.js'), 'utf8'), context);
   vm.runInNewContext(plugin, context, { filename: 'torrserver-audio.js' });
 
   function destroy() {
@@ -3523,4 +3524,14 @@ test('reopening a pending retry keeps a focusable row until the first choices ar
   await h.probe(firstEpisode);
   assert.equal(menu.visible().length, 3);
   assert.equal(menu.focus.at(-1), menu.visible()[0]);
+});
+
+test('track diagnostics count the pending probe until cancellation', async t => {
+  const h = harness(t, new Map(), {operations: true});
+  const read = () => h.context.window.homelabBootstrap.activeOperations()[0];
+  h.start();
+  assert.ok(read().requests > 0);
+  assert.ok(read().timers > 0);
+  h.destroy(); await h.settle();
+  assert.deepEqual({...read()}, {id: 'torrserver-audio', requests: 0, timers: 0});
 });

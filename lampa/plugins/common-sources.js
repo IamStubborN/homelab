@@ -1,5 +1,5 @@
 // Built by tools/build.cjs from src/common-sources: edit the sources there and rebuild.
-(function install() {
+(function install(setTimeout, clearTimeout) {
   'use strict';
   // Some clients inject both the saved and the configured plugin before app ready.
   function whenReady(key, install) {
@@ -14,7 +14,7 @@
       install();
     });
   }
-  if (!window.appready) return whenReady('sources', install);
+  if (!window.appready) return whenReady('sources', function () { install(setTimeout, clearTimeout); });
   var L = window.Lampa, sync = window.HomelabSync, $ = window.$;
   var COMPONENT = 'homelab_sources', PLAY = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
   var CHECK = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>';
@@ -30,6 +30,10 @@
   // probeCache: per page session, bounded. Measurements last 30 min, local 404/410 responses one minute.
   // paceAt: per-provider pacing, so one slow or strict provider never holds the others back.
   var parserOwner = null, paceAt = {}, probeCache = {keys: [], values: {}}, idsCache = {}, CATALOG_PARALLEL = 5, PACE = 350;
+  var boot = window.homelabBootstrap;
+  var monitor = boot && boot.monitor && boot.monitor('common-sources', function () { return parserOwner && parserOwner.torrentPending; });
+  if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
+  var sourceFetch = monitor ? monitor.fetch : fetch;
   function paced(provider) {
     if (!provider) return 0;
     var delay = Math.max(0, (paceAt[provider] || 0) - Date.now()); paceAt[provider] = Date.now() + delay + PACE; return delay;
@@ -325,6 +329,8 @@
   }
   function movieCard(value) {
     var movie = Object.assign({}, value);
+    // The native Jackett parser maps genres even for partial catalogue cards.
+    if (!Array.isArray(movie.genres)) movie.genres = [];
     if (movie.name) movie.title = movie.name;
     return movie;
   }
@@ -482,7 +488,7 @@
       var fetching = new Promise(function (resolve, reject) {
         var start = function () {
           if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
-          fetch(url, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: headers}).then(resolve, reject);
+          sourceFetch(url, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: headers}).then(resolve, reject);
         };
         var wait;
         abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
@@ -590,7 +596,7 @@
       var fetching = new Promise(function (resolve, reject) {
         var wait, start = function () {
           if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
-          fetch(url.href, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(resolve, reject);
+          sourceFetch(url.href, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(resolve, reject);
         };
         abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
         if (delay) { wait = setTimeout(start, delay); timers.push(wait); } else start();
@@ -860,7 +866,7 @@
       }
       // Old TV fetch implementations ignore abort, so settle synchronously and ignore late answers.
       abort.signal.addEventListener('abort', function () { finish(null); }, {once: true});
-      fetch(url.href, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: {'X-Homelab-Voices': '1'}}).then(function (response) {
+      sourceFetch(url.href, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: {'X-Homelab-Voices': '1'}}).then(function (response) {
         if (!response.ok) throw new Error('voices');
         return response.text().then(function (text) { return JSON.parse(text); });
       }).catch(function () { return null; }).then(function (data) { if (!abort.signal.aborted) finish(data); });
@@ -2320,4 +2326,4 @@
   });
   var active = L.Activity.active(); if (active && active.component === 'full' && active.activity) addButton(active.card, active.activity.render());
   window.HomelabSources = {Search: Search, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, resume: resumeSource, recover: recover};
-})();
+})(typeof setTimeout === 'function' && setTimeout, typeof clearTimeout === 'function' && clearTimeout);

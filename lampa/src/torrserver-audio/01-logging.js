@@ -1,10 +1,14 @@
 // Isolated browser playback and track preferences for Lampac GStreamer.
-(function () {
+(function (setTimeout, clearTimeout) {
   'use strict';
 
   function installGstAudio() {
     if (Lampa.HomelabGstAudio || !Lampa.Player || !Lampa.PlayerVideo || !Lampa.PlayerPanel) return;
     var active = null;
+    var boot = window.homelabBootstrap;
+    var monitor = boot && boot.monitor && boot.monitor('torrserver-audio');
+    if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
+    var audioFetch = monitor ? monitor.fetch : function (url, options) { return window.fetch(url, options); };
     var pausedWork = null;
     var preferenceKey = 'homelab_gst_track_preferences';
     var phaseListeners = [];

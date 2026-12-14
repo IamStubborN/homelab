@@ -188,6 +188,55 @@ var lampainit_invc = window.homelabBootstrap || {};
     });
   };
 
+  // Opt in inside each plugin closure. Never replace the host's timers or fetch.
+  // Counters describe work still awaited by that plugin, even on clients where
+  // abort cannot stop the underlying transport. Do not retain request metadata.
+  var monitors = Object.create(null);
+  lampainit_invc.activeOperations = function () {
+    return Object.keys(monitors).map(function (id) { return monitors[id].snapshot(); });
+  };
+  lampainit_invc.monitor = function (id, nativePending) {
+    if (['common-sources', 'playback-status', 'torrserver-audio', 'intro-skip'].indexOf(id) < 0) return;
+    if (monitors[id]) return monitors[id];
+    var timers = [], requests = 0;
+    function settled(timer) {
+      var index = timers.indexOf(timer);
+      if (index >= 0) timers.splice(index, 1);
+    }
+    function begin() {
+      var pending = true;
+      requests++;
+      return function () {
+        if (pending) requests--;
+        pending = false;
+      };
+    }
+    return monitors[id] = {
+      snapshot: function () {
+        return {id: id, timers: timers.length, requests: requests + (nativePending && nativePending() ? 1 : 0)};
+      },
+      setTimeout: function (callback, delay) {
+        var timer = setTimeout(function () { settled(timer); callback(); }, delay);
+        timers.push(timer);
+        return timer;
+      },
+      clearTimeout: function (timer) { settled(timer); clearTimeout(timer); },
+      begin: begin,
+      fetch: function (url, options) {
+        var result = window.fetch(url, options), signal = options && options.signal;
+        var done = begin();
+        if (signal && signal.aborted) done();
+        else if (signal && signal.addEventListener) signal.addEventListener('abort', done, {once: true});
+        function finish() {
+          done();
+          if (signal && signal.removeEventListener) signal.removeEventListener('abort', done);
+        }
+        result.then(finish, finish);
+        return result;
+      }
+    };
+  };
+
   function schedule(method, raw, script, pickerBatch) {
     var previous = loads[script.key];
     // Lampac's sequential fallback immediately follows Plugins.add and

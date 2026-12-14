@@ -21,7 +21,7 @@ internal record TimingSegment(string type, double start, double end, bool truste
 
 // Only display lookups, no database, export, cookies or forwarding of account/stream data.
 // https://skipdb.tv/terms and https://api.introdb.app/open-data/ (ODbL).
-// TheIntroDB forbids shared aggregation. Anime Skip requires its own client credentials.
+// TheIntroDB forbids shared aggregation. Anime Skip is opt-in with a private client ID.
 internal sealed class Timings
 {
     static readonly HttpClient client = new(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
@@ -30,6 +30,7 @@ internal sealed class Timings
     };
 
     readonly Func<string, CancellationToken, Task<string>> get;
+    readonly Func<string, CancellationToken, Task<string>> animeSkip;
     readonly Dictionary<TimingQuery, Entry> cache = new();
     readonly Queue<long> starts = new();
     class Entry
@@ -38,8 +39,23 @@ internal sealed class Timings
         public long expires;
     }
 
-    internal Timings(Func<string, CancellationToken, Task<string>> fetch = null) =>
+    internal Timings(Func<string, CancellationToken, Task<string>> fetch = null,
+        Func<string, CancellationToken, Task<string>> graph = null)
+    {
         get = fetch ?? ((url, token) => client.GetStringAsync(url, token));
+        animeSkip = graph;
+        if (fetch != null || graph != null) return;
+        var id = Environment.GetEnvironmentVariable("ANIME_SKIP_CLIENT_ID");
+        if (string.IsNullOrEmpty(id) || !Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{1,128}\z")) return;
+        animeSkip = async (body, token) => {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.anime-skip.com/graphql");
+            request.Headers.Add("X-Client-ID", id);
+            request.Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
+            using var response = await client.SendAsync(request, token);
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(token);
+        };
+    }
 
     internal Task<TimingSegment[]> Lookup(TimingQuery q)
     {
@@ -48,7 +64,7 @@ internal sealed class Timings
         {
             long now = Environment.TickCount64;
             if (cache.TryGetValue(q, out var hit) && (hit.expires > now || !hit.task.IsCompleted)) return hit.task;
-            // Each miss makes at most one call per service. Stay below SkipDB's 120/min.
+            // Each miss makes at most one SkipDB call. Stay below SkipDB's 120/min.
             while (starts.Count > 0 && starts.Peek() <= now - 60000) starts.Dequeue();
             if (starts.Count >= 60 || cache.Values.Count(x => !x.task.IsCompleted) >= 8)
                 return Task.FromResult(Array.Empty<TimingSegment>());
@@ -93,7 +109,18 @@ internal sealed class Timings
                 ParseTv(q, doc.RootElement, rows, false, absent);
             }));
         }
-        if (q.anime) sources.Add(Read((rows, token) => Anime(q, rows, token)));
+        if (q.anime)
+        {
+            var mapping = MapAnime(q, limit.Token);
+            sources.Add(Read(async (rows, token) => {
+                var ids = await mapping;
+                if (ids.mal > 0) await AniSkip(q, ids.mal, rows, token);
+            }));
+            if (animeSkip != null && q.duration > 0) sources.Add(Read(async (rows, token) => {
+                var ids = await mapping;
+                if (ids.anilist > 0) await AnimeSkip(q, ids.anilist, rows, token);
+            }));
+        }
         var candidates = (await Task.WhenAll(sources)).SelectMany(x => x).ToList();
         var selected = Select(candidates, q.duration, absent);
         lock (cache)
@@ -133,18 +160,24 @@ internal sealed class Timings
         }
     }
 
-    async Task Anime(TimingQuery q, List<TimingSegment> rows, CancellationToken token)
+    async Task<(int mal, int anilist)> MapAnime(TimingQuery q, CancellationToken token)
     {
         using var map = JsonDocument.Parse(await get($"https://api.ani.zip/mappings?themoviedb_id={q.id}", token));
         var ids = Field(map.RootElement, "mappings");
         var key = q.episode.ToString(CultureInfo.InvariantCulture);
         var ep = Field(Field(map.RootElement, "episodes"), key);
         if (Text(ids, "type") != "TV" || Field(ids, "themoviedb_id").ToString() != q.id.ToString(CultureInfo.InvariantCulture)
-            || Field(ids, "mal_id") is not { ValueKind: JsonValueKind.Number } malField || !malField.TryGetInt32(out int mal) || mal <= 0
             || Number(ep, "seasonNumber") != q.season || Number(ep, "episodeNumber") != q.episode ||
-            Field(ep, "episode").ToString() != key) return;
+            Field(ep, "episode").ToString() != key) return default;
+        int Id(string name) => Field(ids, name) is { ValueKind: JsonValueKind.Number } field &&
+            field.TryGetInt32(out int id) && id > 0 ? id : 0;
+        return (Id("mal_id"), Id("anilist_id"));
+    }
+
+    async Task AniSkip(TimingQuery q, int mal, List<TimingSegment> rows, CancellationToken token)
+    {
         string length = q.duration.ToString(CultureInfo.InvariantCulture);
-        using var doc = JsonDocument.Parse(await get($"https://api.aniskip.com/v2/skip-times/{mal}/{key}" +
+        using var doc = JsonDocument.Parse(await get($"https://api.aniskip.com/v2/skip-times/{mal}/{q.episode}" +
             "?types[]=op&types[]=ed&types[]=recap&episodeLength=" + length, token));
         var results = Field(doc.RootElement, "results");
         if (Field(doc.RootElement, "found").ValueKind != JsonValueKind.True || results.ValueKind != JsonValueKind.Array) return;
@@ -154,6 +187,43 @@ internal sealed class Timings
             var span = Field(item, "interval");
             if (type == null || (q.duration > 0 && !(Math.Abs(Number(item, "episodeLength") - q.duration) <= 2))) continue;
             Add(rows, q.duration, type, Number(span, "startTime"), Number(span, "endTime"), false, "AniSkip");
+        }
+    }
+
+    // Anime Skip uses AniList IDs, not MAL. Fetch only the selected episode's timestamps.
+    async Task AnimeSkip(TimingQuery q, int anilist, List<TimingSegment> rows, CancellationToken token)
+    {
+        async Task<JsonDocument> Query(string query, string id) =>
+            JsonDocument.Parse(await animeSkip(JsonSerializer.Serialize(new { query, variables = new { id } }), token));
+        using var shows = await Query("query($id:String!){findShowsByExternalId(service:ANILIST,serviceId:$id){episodes{id season number}}}",
+            anilist.ToString(CultureInfo.InvariantCulture));
+        var matches = Field(Field(shows.RootElement, "data"), "findShowsByExternalId");
+        if (Field(shows.RootElement, "errors").ValueKind != JsonValueKind.Undefined ||
+            matches.ValueKind != JsonValueKind.Array || matches.GetArrayLength() != 1) return;
+        var episodes = Field(matches[0], "episodes");
+        if (episodes.ValueKind != JsonValueKind.Array) return;
+        bool Same(JsonElement item) => Text(item, "season") == q.season.ToString(CultureInfo.InvariantCulture) &&
+            Text(item, "number") == q.episode.ToString(CultureInfo.InvariantCulture);
+        var found = episodes.EnumerateArray().Where(Same).Take(2).ToArray();
+        if (found.Length != 1 || !Guid.TryParse(Text(found[0], "id"), out var id)) return;
+        using var doc = await Query("query($id:ID!){findEpisode(episodeId:$id){id season number baseDuration timestamps{at type{name}}}}", id.ToString());
+        var episode = Field(Field(doc.RootElement, "data"), "findEpisode");
+        var stamps = Field(episode, "timestamps");
+        if (Field(doc.RootElement, "errors").ValueKind != JsonValueKind.Undefined ||
+            Text(episode, "id") != id.ToString() || !Same(episode) ||
+            !(Math.Abs(Number(episode, "baseDuration") - q.duration) <= 2) ||
+            stamps.ValueKind != JsonValueKind.Array || stamps.GetArrayLength() > 128) return;
+        var ordered = stamps.EnumerateArray().OrderBy(t => Number(t, "at")).ToArray();
+        // A stamp marks the start of a section. Mixed intros/credits may contain plot.
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            string type = Text(Field(ordered[i], "type"), "name") switch {
+                "Intro" or "New Intro" => "intro", "Recap" => "recap",
+                "Credits" or "New Credits" => "credits", _ => null
+            };
+            if (type == null || i + 1 == ordered.Length && type != "credits") continue;
+            double end = i + 1 == ordered.Length ? q.duration : Number(ordered[i + 1], "at");
+            Add(rows, q.duration, type, Number(ordered[i], "at"), end, false, "Anime Skip");
         }
     }
 

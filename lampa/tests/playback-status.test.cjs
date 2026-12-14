@@ -915,3 +915,21 @@ test('each failed session reports its own media error even if the layout stays t
   assert.deepEqual(codes, [2, 3]);
   assert.equal(card(h).hint.text(), 'One');
 });
+
+test('playback diagnostics retire a silent cache lookup and all owned timers on close', t => {
+  const h = harness(t);
+  h.L.Torserver.url = () => 'https://lampa.test/torrserver';
+  h.L.Torserver.cache = () => {};
+  realistic(h);
+  h.run('config/lampainit-invc.js');
+  h.run('plugins/playback-status.js');
+  const read = () => h.window.homelabBootstrap.activeOperations()[0];
+  h.start({homelab_torrent_hash: hash});
+  h.tick(5000);
+  assert.equal(read().requests, 1);
+  assert.ok(read().timers > 0);
+  h.videoEvent('error', {fatal: true});
+  assert.equal(read().requests, 0);
+  h.destroy();
+  assert.deepEqual({...read()}, {id: 'playback-status', requests: 0, timers: 0});
+});

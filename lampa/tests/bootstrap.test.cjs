@@ -411,3 +411,38 @@ test('first-run defaults and restoration do not become manual profile edits', as
   await Promise.resolve();
   assert.equal(interrupted.hooks.initializing(), false, 'a missing first_initiale must not disable later edits');
 });
+
+test('operation snapshots are local counts, independent of timer reuse, errors and late replies', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const h = harness(false), {context, hooks} = h;
+  Object.assign(context, {setTimeout, clearTimeout});
+  const pending = [], operations = hooks.monitor('common-sources');
+  context.window.fetch = () => new Promise((resolve, reject) => pending.push({resolve, reject}));
+  const read = () => ({...hooks.activeOperations()[0]});
+  const empty = {id: 'common-sources', timers: 0, requests: 0};
+  assert.equal(hooks.monitor('https://private.example/?token=hidden'), undefined);
+  assert.equal(hooks.activeOperations().length, 1);
+  const old = operations.setTimeout(() => assert.fail('cancelled callback'), 50);
+  operations.clearTimeout(old);
+  operations.clearTimeout(old);
+  let ran = false;
+  operations.setTimeout(() => { ran = true; assert.equal(read().timers, 0); }, 50);
+  const abort = new AbortController();
+  const first = operations.fetch('private', {signal: abort.signal});
+  const second = operations.fetch('private');
+  assert.deepEqual(read(), {...empty, timers: 1, requests: 2});
+  hooks.activeOperations()[0].requests = 99;
+  abort.abort();
+  t.mock.timers.tick(50);
+  assert.equal(ran, true);
+  assert.deepEqual(read(), {...empty, requests: 1});
+  pending[0].resolve('late');
+  assert.equal(await first, 'late');
+  assert.equal(read().requests, 1);
+  pending[1].reject(new Error('offline'));
+  await assert.rejects(second, /offline/);
+  assert.deepEqual(read(), empty);
+  assert.equal(context.setTimeout, setTimeout);
+  assert.equal(context.clearTimeout, clearTimeout);
+  assert.doesNotMatch(JSON.stringify(hooks.activeOperations()), /private|token/);
+});

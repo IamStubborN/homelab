@@ -94,7 +94,7 @@
         if (!retry) { state.warmed = true; return; }
         state.warmRetryAt = Date.now() + (status === 429 ? WARM_BUSY_RETRY_MS : WARM_FAILED_RETRY_MS);
       }
-      window.fetch(url.href, {method: 'POST', cache: 'no-store'}).then(function (response) {
+      audioFetch(url.href, {method: 'POST', cache: 'no-store'}).then(function (response) {
         if (!response || !response.ok) return failed(response && response.status || 0);
         state.warmBusy = false;
         state.warmed = true;

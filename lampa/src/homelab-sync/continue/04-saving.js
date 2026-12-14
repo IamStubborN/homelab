@@ -68,7 +68,7 @@
     if (!start || start.generation !== generation) return null;
     return Object.assign({data: data, saved: -Infinity}, start);
   }
-  function enqueue(key, url, record, cursor) {
+  function enqueue(key, url, record, cursor, checkpoint) {
     if (!url || cursor.stale) return false;
     var id = writeKey(key, record.card), write = pending[id];
     if (write) {
@@ -77,8 +77,9 @@
       if (write.body) write.next = record;
       else write.item = record;
     } else {
-      pending[id] = {scope: key, url: url, item: record, cursor: cursor, attempt: 0, readyAt: 0};
+      pending[id] = {scope: key, url: url, item: record, cursor: cursor, attempt: 0, readyAt: 0, checkpoint: checkpoint};
     }
+    journal(pending[id]);
     showProgress();
     return true;
   }
@@ -94,14 +95,15 @@
       var saved = Object.assign({}, write.item, {revision: result.revision, observed: result.observed});
       write.cursor.revision = saved.revision;
       confirmed[key] = [saved].concat(confirmed[key].filter(function (item) { return item.card !== card; })).slice(0, 50);
-      if (write.next) enqueue(key, write.url, write.next, write.cursor);
+      if (write.next) enqueue(key, write.url, write.next, write.cursor, write.checkpoint);
       if (scope === key && reading) reading.changed[card] = saved.observed;
     } else if (result) {
       // Drop dependent edits too. Only a new action may use the winner's version.
       write.cursor.stale = true;
       if (playing && playing.cursor === write.cursor && sync.scope() === key)
         L.Noty.show('Позиция изменилась на другом устройстве. Чтобы сохранять дальше, откройте видео заново.');
-    } else if (write.next) enqueue(key, write.url, write.next, write.cursor);
+    } else if (write.next) enqueue(key, write.url, write.next, write.cursor, write.checkpoint);
+    if (!pending[id]) journal(write, true);
     if (context() !== key) return;
     writeError = !result;
     readAt = -Infinity;
@@ -121,10 +123,10 @@
     if (wait > 0) { writeTimer = setTimeout(drain, wait); return; }
     var abort = new AbortController(), timer = setTimeout(function () { abort.abort(); }, 10000);
     sending = write;
-    if (!write.body) write.body = JSON.stringify(Object.assign({}, write.item, {revision: undefined, baseRevision: write.cursor.revision}));
+    if (!write.body) { write.body = requestBody(write); journal(write); }
     fetch(write.url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: write.body,
       signal: abort.signal, keepalive: true}).then(function (r) {
-      if (!r.ok) { var error = new Error('save'); error.retryable = r.status === 429 || r.status >= 500; throw error; }
+      if (!r.ok) { var error = new Error('save'); error.retryable = [401, 403, 408, 429].indexOf(r.status) >= 0 || r.status >= 500; throw error; }
       return r.json();
     }).then(function (body) {
       if (!body || !body.success || !body.stale && (!body.revision || !Number.isFinite(body.observed))) throw new Error('contract');
@@ -232,6 +234,7 @@
       state.cold = false; starts.get(data).cold = false;
       if (loadedOnce && !readError) state.cursor = starts.get(data).cursor = cursorFor(next.card);
     }
+    if (!atStart) state.measured = true;
     var stamp = JSON.stringify(next);
     if (stamp !== state.stamp) {
       // An episode started by hand is the one being watched, even an earlier one than the record
@@ -343,6 +346,21 @@
       previousEpisode = {generation: generation, card: playing.card, cursor: playing.cursor};
     }
     playing = null; detachRestore(); publish();
+  });
+  function checkpointPlayback() {
+    var state = playing;
+    // During a playlist switch the video may still belong to the previous
+    // episode. Only refresh a measurement already made by this player.
+    if (!state || !state.measured) return;
+    snapshot(state, true);
+    if (playing === state) queue(state);
+  }
+  if (window.addEventListener) {
+    window.addEventListener('online', resumeWrites);
+    window.addEventListener('pagehide', checkpointPlayback);
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('visibilitychange', function () {
+    if (document.hidden) checkpointPlayback();
   });
   sync.subscribe(function () {
     context();

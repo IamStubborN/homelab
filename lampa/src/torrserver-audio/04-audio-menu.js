@@ -289,7 +289,7 @@
         // Retry prepares the same track at the saved position. The failed
         // replacement element can still report zero before metadata.
         var at = retry && state.pendingPlayback ? state.pendingPlayback.time : undefined;
-        window.fetch(new URL(externalUrl(track, at), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
+        audioFetch(new URL(externalUrl(track, at), window.location.href).href, {signal: preparing.abort.signal, cache: 'no-store'}).then(function (response) {
           if (!inTime()) return;
           if (response.ok) {
             track.ready = true;

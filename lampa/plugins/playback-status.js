@@ -1,14 +1,17 @@
 // Lampa.Player status card for homelab playback. Lampa's extension list marks a file without the text "Lampa." as not a plugin.
-(function () {
+(function (setTimeout, clearTimeout) {
   'use strict';
   var L = window.Lampa, $ = window.jQuery;
   if (!L || !$ || window.homelabPlaybackStatus || !L.Player || !L.Player.listener || !L.PlayerVideo || !L.PlayerVideo.listener || !L.PlayerPanel || !L.Noty) return;
   if (![L.Player.playdata, L.Player.listener.follow, L.PlayerVideo.video,
     L.PlayerVideo.listener.follow, L.PlayerPanel.render, L.Noty.show, L.Player.opened].every(function (fn) { return typeof fn === 'function'; })) return;
-  window.homelabPlaybackStatus = {version: 15};
+  window.homelabPlaybackStatus = {version: 16};
   // The native loader covers fast starts. Explain a longer wait before attempting recovery.
   var BUFFER_DELAY = 5000, FROZEN = 3000, HUNG = 30000, ESCALATE = 15000, STATS_EVERY = 2000, CTRL = 'homelab_playback_card';
   var state = null, boundAudio = null, retryButton = null, sourceButton = null, voiceButton = null, card = null;
+  var boot = window.homelabBootstrap;
+  var monitor = boot && boot.monitor && boot.monitor('playback-status', function () { return state && state.statAsked; });
+  if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
   function scope() { return window.HomelabSync ? window.HomelabSync.scope() : L.Timeline.filename(); }
   function valid(s) { return state === s && L.Player.opened() && L.Player.playdata() === s.work && scope() === s.scope; }
   function currentVideo(s) { return valid(s) && s.video && s.video === L.PlayerVideo.video(); }
@@ -652,4 +655,4 @@
     if (typeof L.PlayerPanel.visibleStatus === 'function' && L.PlayerPanel.visibleStatus() && resumeFromControl()) event.stopImmediatePropagation();
   }, true);
   if (L.Player.opened()) { start(L.Player.playdata()); if (state) bind(state); watchIdle(); }
-})();
+})(setTimeout, clearTimeout);

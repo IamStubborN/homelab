@@ -427,6 +427,13 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./gluetun-watcher/watch.sh:/watch.sh:ro
+      - &host-cli-plugins
+        type: bind
+        source: ${DOCKER_CLI_PLUGINS_DIR:-/usr/libexec/docker/cli-plugins}
+        target: /usr/local/libexec/docker/cli-plugins
+        read_only: true
+        bind:
+          create_host_path: false
       - ${HOMELAB_ROOT:-/opt/homelab}:${HOMELAB_ROOT:-/opt/homelab}:ro
     entrypoint: ["sh", "/watch.sh"]
     healthcheck:
@@ -454,6 +461,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./gluetun-watcher/watch.sh:/watch.sh:ro
+      - *host-cli-plugins
       - ${HOMELAB_ROOT:-/opt/homelab}:${HOMELAB_ROOT:-/opt/homelab}:ro
     entrypoint: ["sh", "/watch.sh"]
     healthcheck:

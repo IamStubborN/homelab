@@ -350,6 +350,7 @@ services:
       - ${DOCKER_SOCKET_GID:?set DOCKER_SOCKET_GID to the host Docker socket group ID}
     environment:
       MEDIA_LIFECYCLE_TOKEN_FILE: /run/secrets/media_lifecycle_token
+      DOCKER_CONFIG: /tmp/docker
       PARENT_CONTAINER: gluetun-rezka
       DEPENDENT_CONTAINER: download-runner
       HEALTH_TIMEOUT: "120"
@@ -372,6 +373,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./gluetun-rezka-watcher/watch.sh:/watch.sh:ro
+      - type: bind
+        source: ${DOCKER_CLI_PLUGINS_DIR:-/usr/libexec/docker/cli-plugins}
+        target: /usr/local/libexec/docker/cli-plugins
+        read_only: true
+        bind:
+          create_host_path: false
       # Same absolute HOMELAB_ROOT bind as download/gluetun-watcher so
       # `docker compose --project-directory … -f …/compose.yml` can read the
       # host project tree during download-runner force-recreate.

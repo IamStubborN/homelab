@@ -14,6 +14,16 @@ if [[ -n "$(git status --porcelain)" ]]; then
     git status --short; echo "Checkout has local changes"; fail=1
 fi
 
+# Catch a different CLI plugin before a VPN rotation rewrites a child config hash.
+host_compose=$(docker compose version --short)
+for watcher in gluetun-watcher gluetun-torrserver-watcher gluetun-rezka-watcher; do
+    if ! version=$(docker exec "$watcher" docker compose version --short </dev/null); then
+        echo "Compose unavailable in $watcher"; fail=1
+    elif [[ -z "$version" || "$version" != "$host_compose" ]]; then
+        echo "Compose version mismatch in $watcher ($version vs host $host_compose)"; fail=1
+    fi
+done
+
 if ! plan=$(docker compose up -d --dry-run 2>&1); then
     printf '%s\n' "$plan"; echo "Compose dry run failed"; exit 1
 fi

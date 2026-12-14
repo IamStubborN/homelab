@@ -21,6 +21,8 @@ EOF
 cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/sh
 case "$*" in
+  'compose version --short') cat "$FAKE/host-version" ;;
+  'exec '*' docker compose version --short') cat "$FAKE/version.$2" 2>/dev/null || exit 1 ;;
   'compose up -d --dry-run') cat "$FAKE/plan" >&2; exit "$(cat "$FAKE/plan.rc")" ;;
   'compose ps -a --format'*) cat "$FAKE/ps" ;;
   'compose config --hash '*) echo "$4 $(cat "$FAKE/hash.$4")" ;;
@@ -35,7 +37,12 @@ chmod +x "$TMP/bin/git" "$TMP/bin/docker"
 export PATH="$TMP/bin:$PATH" FAKE="$TMP/state"
 
 reset() {
+  local watcher
   rm -rf "$FAKE"; mkdir -p "$FAKE"
+  echo 5.8.1 > "$FAKE/host-version"
+  for watcher in gluetun-watcher gluetun-torrserver-watcher gluetun-rezka-watcher; do
+    cp "$FAKE/host-version" "$FAKE/version.$watcher"
+  done
   echo aaa > "$FAKE/head"; : > "$FAKE/status"
   printf ' Container web Running \n' > "$FAKE/plan"; echo 0 > "$FAKE/plan.rc"
   printf 'web|web|running|0|healthy\n' > "$FAKE/ps"
@@ -53,6 +60,12 @@ expect() { # expect <pass|fail> <name> [pattern]
 }
 
 reset; expect pass clean 'every container matches'
+for watcher in gluetun-watcher gluetun-torrserver-watcher gluetun-rezka-watcher; do
+  reset; echo 2.39.1 > "$FAKE/version.$watcher"
+  expect fail "stale-$watcher" "Compose version mismatch in $watcher"
+done
+reset; rm "$FAKE/version.gluetun-rezka-watcher"
+expect fail missing-plugin 'Compose unavailable in gluetun-rezka-watcher'
 reset; echo bbb > "$FAKE/head"; expect fail behind-origin 'not at origin/main'
 reset; echo ' M compose.yml' > "$FAKE/status"; expect fail dirty 'local changes'
 reset; echo 1 > "$FAKE/plan.rc"; expect fail dry-run-error 'dry run failed'

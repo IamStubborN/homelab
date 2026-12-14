@@ -40,6 +40,7 @@ export MEDIA_SECRETS_DIR="$TMP_DIR/secrets"
 export PUID=1000
 export PGID=1000
 export DOCKER_SOCKET_GID=990
+export DOCKER_CLI_PLUGINS_DIR="$TMP_DIR/cli-plugins"
 export GLUETUN_REZKA_SERVER_COUNTRIES=Bulgaria
 export GLUETUN_REZKA_OUTBOUND_SUBNETS=192.0.2.12/16
 export MEDIA_REZKA_MIRRORS=https://rezka.example
@@ -82,6 +83,10 @@ assert_yq '(.services.media-service.environment | has("MEDIA_REZKA_USERNAME") | 
     'media-service must not receive static Rezka login credentials'
 assert_yq '.services.gluetun-rezka-watcher.environment.MEDIA_LIFECYCLE_TOKEN_FILE == "/run/secrets/media_lifecycle_token"' \
     'watcher must load lifecycle token from a secret file'
+assert_yq '.services.gluetun-rezka-watcher | (.read_only == true and .environment.DOCKER_CONFIG == "/tmp/docker" and (.tmpfs[] | test("^/tmp:")))' \
+    'the read-only watcher must keep Docker CLI state on tmpfs'
+assert_yq '[.services.gluetun-rezka-watcher.volumes[] | select(.type == "bind" and .source == env(DOCKER_CLI_PLUGINS_DIR) and .target == "/usr/local/libexec/docker/cli-plugins" and .read_only == true and .bind.create_host_path != true)] | length == 1' \
+    'the watcher must use the existing host CLI plugin directory read-only'
 assert_yq '.services.gluetun-rezka-watcher.user == "1000:1000" and ((.services.gluetun-rezka-watcher.group_add | length) == 1) and .services.gluetun-rezka-watcher.group_add[0] == "990"' \
     'watcher must use the application UID and host Docker socket group'
 assert_yq '.services.download-runner.environment.MEDIA_TOKEN_FILE == "/run/secrets/media_runner_token"' \
@@ -200,7 +205,7 @@ if WATCHER_SKIP_PROBE_CONTRACT_TEST=1 \
 fi
 if WATCHER_SKIP_PROBE_CONTRACT_TEST=1 \
     WATCHER_LIFECYCLE_STATE=ready \
-    WATCHER_LIFECYCLE_IP= \
+    WATCHER_LIFECYCLE_IP='' \
     WATCHER_PUBLIC_IP=203.0.113.10 \
     sh "$MEDIA_DIR/gluetun-rezka-watcher/watch.sh"; then
     printf 'FAIL: watcher must probe Rezka when the lifecycle IP is missing\n' >&2

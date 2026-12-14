@@ -215,6 +215,15 @@ bind-mounts `${HOMELAB_ROOT}` at the same absolute path
 so in-container `docker compose --project-directory … -f …/compose.yml` can
 read the host project tree.
 
+All three VPN watchers mount the host Docker CLI plugin directory read-only.
+The directory bind picks up package replacements of the Compose binary while
+the watchers keep running. If the active system plugin lives elsewhere, set
+`DOCKER_CLI_PLUGINS_DIR` in the root environment to its directory (default
+`/usr/libexec/docker/cli-plugins`). Use a dedicated system plugin directory
+with a self-contained executable. The runner watcher keeps Docker CLI state
+on its temporary filesystem under `/tmp/docker`. After Docker updates run
+`make check-deploy` to verify each watcher uses the host Compose version.
+
 ## Solverr
 
 Prowlarr reaches indexers directly from the server. `solverr` (defined in

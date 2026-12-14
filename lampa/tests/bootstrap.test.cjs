@@ -287,8 +287,8 @@ test('Lampac adds and then inserts the same built-ins, but only the account-awar
   h.Lampa.Utils.putScript(urls, () => done++);
   h.hooks.appready();
   assert.equal(done, 1);
-  assert.equal(h.entries.length, 12);
-  assert.equal(h.requests.length, 12);
+  assert.equal(h.entries.length, 13);
+  assert.equal(h.requests.length, 13);
   assert.ok(h.requests.every(url => url.includes('logged=true')));
   const stats = h.hooks.diagnostics();
   assert.equal(stats.filter(item => item.repeats === 1).length, 7);
@@ -299,10 +299,14 @@ test('Lampac adds and then inserts the same built-ins, but only the account-awar
 test('pinned and disabled plugins survive a registry restore without installing an unversioned copy', () => {
   const h = loader([
     {url: '/plugins/homelab/chapters.js?v=3', status: 0},
+    {url: '/plugins/homelab/trackpad.js', status: 0},
     {url: 'https://lampa.test/plugins/homelab/intro-skip.js?v=4', status: 1}
   ]);
   h.hooks.appready();
-  assert.equal(h.entries.length, 5);
+  assert.equal(h.entries.length, 6);
+  h.hooks.appready();
+  assert.equal(h.entries.filter(entry => entry.url.includes('trackpad')).length, 1);
+  assert.ok(h.requests.every(url => !url.includes('trackpad')));
   h.Lampa.Utils.putScriptAsync(['/plugins/homelab/chapters.js?v=3&logged=false&reset=1&origin=local']);
   assert.ok(h.requests.every(url => !url.includes('chapters')));
   assert.equal(h.requests.filter(url => url.includes('intro-skip.js?v=4')).length, 1);

@@ -143,6 +143,7 @@ var lampainit_invc = window.homelabBootstrap || {};
     'account-sync': 'Account sync',
     'torrserver-audio': 'TorrServer audio tracks',
     'chapters': 'Главы',
+    'trackpad': 'Жесты тачпада',
     'playback-status': 'Состояние воспроизведения',
     'intro-skip': 'Пропуск заставок'
   };
@@ -156,7 +157,7 @@ var lampainit_invc = window.homelabBootstrap || {};
       var url = new URL(raw, window.location.origin + '/');
       if (url.origin !== window.location.origin) return;
       var match = url.pathname.match(/^\/(privateinit|tracks|tmdbproxy|cubproxy|online|dorama|timecode|homelab-sync)(?:\.js|\/js\/.+)$/) ||
-        url.pathname.match(/^\/plugins\/homelab\/(account-sync|torrserver-audio|chapters|playback-status|intro-skip|common-sources|playlist-thumbnails)\.js$/);
+        url.pathname.match(/^\/plugins\/homelab\/(account-sync|torrserver-audio|chapters|trackpad|playback-status|intro-skip|common-sources|playlist-thumbnails)\.js$/);
       if (!match) return;
       url.hash = '';
       url.searchParams.delete('reset');

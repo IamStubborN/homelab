@@ -11,6 +11,12 @@ Plugin changes need no Lampac restart: `/plugins/homelab/` is served with
 `Cache-Control: no-cache`, so a client picks up a deployed plugin on its next
 start or reload.
 
+On desktop, **Интерфейс → Жесты тачпада** controls `plugins/trackpad.js`.
+Vertical gestures follow rows and horizontal gestures follow the row under
+the pointer. Lists scroll by pixels. **Авто** leaves conventional wheel steps
+to Lampa. Browsers can report a fast swipe as a wheel step, so use **Тачпад**
+to handle all unmodified pixel gestures or **Выключено** for native behavior.
+
 ## Sources and build
 
 Large plugins live as ordered parts in `src/` and helpers shared by several plugins in

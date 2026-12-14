@@ -9,6 +9,7 @@ var temporary = Directory.CreateTempSubdirectory("resume-test-");
 try
 {
     Directory.SetCurrentDirectory(temporary.FullName);
+    await HistoryRouteTests.Run();
     const string scope = "fixture";
     long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     ResumeItem Change(string revision, int position, long when = 0) => new ResumeItem {

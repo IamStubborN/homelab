@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../../mods/HomelabSync/HistoryRoute.cs" Link="HistoryRoute.cs" />
     <Compile Include="../../mods/HomelabSync/ResumeStore.cs" Link="ResumeStore.cs" />
     <Compile Include="../../mods/HomelabSync/HomeStore.cs" Link="HomeStore.cs" />
   </ItemGroup>

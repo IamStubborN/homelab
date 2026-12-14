@@ -49,7 +49,23 @@ revisions. This establishes prior use of the shared area, not authorship of
 individual records. The check runs once. It never grants access from a new
 login, a guest session, an empty cache or a different profile.
 
-An explicit mapping takes priority. For a replacement device or missing
+For devices that share one verified main profile, the server can route that
+exact CUB account and profile to the original history, including on fresh
+installs. Before enabling this, verify ownership, back up both stores and
+check that the separate profile has no progress or pending writes to merge.
+Place the uppercase SHA-256 digest of the UTF-8 string consisting of the
+resolved Lampac user ID, one LF and the exact `cub-<account>-<profile>` value
+(no final LF) in private `database/homelab-sync-history.sha256`. Restart Lampac
+to register the MVC filter. Removing the file and restarting restores the
+previous routing. This selector is not authentication. Keep the instance private.
+
+Only TimeCode history reads and writes, home rows and resume requests use
+this alias. Preferences, local slot ownership, guests and other profiles keep
+their existing routes. No records are copied. Confirm both routes return
+the same progress and resume data after restarting. Clients with an existing
+incremental cursor may need a reload for a full refresh.
+
+An explicit local mapping takes priority over cache detection. For a replacement device or missing
 cache, verify the owner of the old area first. While signed in to that
 main account, set the local mapping in the Lampa console and reload.
 

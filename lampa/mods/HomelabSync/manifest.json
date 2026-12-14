@@ -4,6 +4,7 @@
   "tree": [
     "Controller.cs",
     "ModInit.cs",
+    "HistoryRoute.cs",
     "ResumeStore.cs",
     "QualityStore.cs",
     "PreferencesStore.cs",

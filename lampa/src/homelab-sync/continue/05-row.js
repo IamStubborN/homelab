@@ -104,7 +104,7 @@
         }, onDestroy: function () { alive = false; clearTimeout(timer); }});
         native.create();
         var tile = native.render().addClass('homelab-resume-card');
-        var progress = window.$('<div class="card-watched homelab-resume-progress"><div class="card-watched__inner"><div class="homelab-resume-head"></div><div class="card-watched__body"></div></div></div>');
+        var progress = window.$('<div class="card-watched homelab-resume-progress"><div class="card-watched__inner"><div class="card-watched__body"></div></div></div>');
         var bar = window.$('<div class="homelab-resume-bar"><div></div></div>'), badge = window.$('<div class="homelab-resume-badge"></div>');
         // Native progress of the other episodes of the shown season, so the
         // overlay can mark watched and started ones.
@@ -121,14 +121,13 @@
           if (!alive || destroyed) return;
           displayed = rows;
           var body = progress.find('.card-watched__body').empty(), known = rows.length ? states() : {};
-          progress.find('.homelab-resume-head').text(hasEpisode(item) ? item.season === 0 ? 'Спецвыпуски' : 'Сезон ' + item.season : '');
           (rows.length ? rows : [null]).forEach(function (episode) {
             var number = episode ? episode.episode_number : item.episode, current = !episode || number === item.episode;
             var state = current ? null : known[number], done = !!state && state.percent >= 90, percent = current ? percentOf(item) : state && !done ? state.percent : 0;
             var line = window.$('<div class="card-watched__item homelab-ep"><span></span></div>');
             if (current) line.addClass(item.advance ? 'homelab-ep--current homelab-ep--next' : 'homelab-ep--current');
             if (done) line.addClass('homelab-ep--watched');
-            line.find('span').text(episode ? number + ' · ' + plain(episode.name || 'Серия ' + number) : progressText(item));
+            line.find('span').text(episode ? episodeLabel(item.season, number) + (episode.name ? ' · ' + plain(episode.name) : '') : progressText(item));
             if (current ? percent > 0 : percent > 1) line.append(track(Math.min(100, percent)));
             body.append(line);
           });
@@ -200,7 +199,7 @@
     function menu(item) {
       if (!L.Select || typeof L.Select.show !== 'function') return;
       var owner = context(), revision = cursorFor(item.card).revision;
-      var previous = L.Controller.enabled().name, tv = item.card.indexOf('tv_') === 0, shown = hasEpisode(item) ? episodeLabel(item.season, item.episode) : '';
+      var previous = L.Controller.enabled().name, tv = item.card.indexOf('tv_') === 0, shown = tv ? episodeLabel(item.season, item.episode) : '';
       function back() { L.Controller.toggle(previous); }
       var options = titleActions(tv, shown);
       if (watchedRecord(item)) options.push({title: 'Отметить просмотренным', subtitle: tv ? (shown ? shown + ' · ' : '') + 'в ряду останется следующая' : 'Фильм уйдёт из ряда', action: 'watched'});
@@ -336,8 +335,6 @@
     '.homelab-resume-bar.hide,.homelab-resume-badge.hide{display:none}' +
     '.homelab-resume-badge.is-new{background:#ffd66b;color:#000;font-weight:600}' +
     '.homelab-resume-progress .card-watched__inner{padding:.7em .8em .8em}' +
-    '.homelab-resume-head{font-size:.75em;opacity:.6;padding-top:.2em}' +
-    '.homelab-resume-head:empty{display:none}' +
     '.homelab-resume-progress .card-watched__item.homelab-ep{margin-top:.55em;color:rgba(255,255,255,.65)}' +
     '.homelab-resume-progress .card-watched__item.homelab-ep--current{color:#fff;font-weight:600}' +
     '.homelab-resume-progress .card-watched__item.homelab-ep--watched{color:rgba(255,255,255,.45)}' +
@@ -356,7 +353,22 @@
       resolve({title: 'Продолжить просмотр', results: [{}], params: {createInstance: function () { return new ResumeRow(params && params.activity && params.activity.component); }}});
       sync.pull(function () { load(); });
     }; }});
-  window.homelabContinue = {list: list, find: findEntry, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
+  // The merged record still names the actual viewing, before the home row
+  // projects a completed episode onto the next one or hides the finale.
+  function episodeProgress(cardKey, season) {
+    var result = {};
+    if (!/^tv_\d+$/.test(cardKey) || !Number.isInteger(season) || season < 0) return result;
+    var current = merged().find(function (entry) { return entry.card === cardKey; });
+    var known = history().episodes[cardKey + ':' + season] || {};
+    Object.keys(known).forEach(function (number) {
+      result[number] = Math.min(100, Math.max(0, known[number].percent));
+    });
+    if (current && !current.deleted && current.season === season && hasEpisode(current) && current.duration > 0) {
+      result[current.episode] = percentOf(current);
+    }
+    return result;
+  }
+  window.homelabContinue = {list: list, find: findEntry, episodeProgress: episodeProgress, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) {
       listeners.push(fn);
       return function () { listeners = listeners.filter(function (listener) { return listener !== fn; }); };

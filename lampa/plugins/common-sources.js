@@ -1175,6 +1175,13 @@
     delete value.params;
     return value;
   }
+  // Display only. A missing season is different from season zero (specials).
+  function episodeLabel(season, episode) {
+    if (!/^\d+$/.test(episode) || +episode < 1) return '';
+    return (/^\d+$/.test(season) ? 'S' + (+season) + ' ' : '') + 'E' + (+episode);
+  }
+  // Only short-lived season metadata, never the activity, viewing or provider data.
+  var seasonCache = [];
   function Common(object) {
     var self = this, movie = movieCard(object.movie), tv = !!movie.name;
     var recovery = object.homelab_recovery, pref = preferences();
@@ -1353,7 +1360,7 @@
     // Keep an explicit label for settings even when a season or quality is selected.
     function updateSummary() {
       var parts = [];
-      if (tv) part.text(seasonTitle(selection.season) + ' · Серия ' + selection.episode);
+      if (tv) part.text(episodeLabel(selection.season, selection.episode));
       if (episodes) episodeText.text(part.text() + '  ▾');
       if (!recovery && kind !== 'all') parts.push(kind === 'torrent' ? 'Торренты' : 'Онлайн');
       if (q) parts.push(qualityLabel(q));
@@ -1363,14 +1370,63 @@
     }
     // Keep episode positions stable until the user actually changes pages.
     function seasonEntry(season) { return Array.isArray(movie.seasons) ? movie.seasons.find(function (entry) { return entry && entry.season_number === season; }) : null; }
-    function askSeasons() {
-      if (!tv || recovery || seasonsAsked || Array.isArray(movie.seasons) && movie.seasons.length) return;
-      seasonsAsked = true;
-      L.Api.sources.tmdb.get('tv/' + movie.id, {}, function (data) {
-        if (dead || !data || +data.id !== movie.id || !Array.isArray(data.seasons)) return;
-        movie.seasons = data.seasons; drawStrip();
-        if (settingsOpen && active()) { renderSettings(); focusSetting(); }
-      }, function () {});
+    var seasonJob = null, seasonRetry = null, seasonMenuReady = null, seasonAttempts = 0;
+    function knownCount() {
+      var entry = seasonEntry(selection.season);
+      return entry && Number.isInteger(entry.episode_count) && entry.episode_count >= selection.episode ? Math.min(entry.episode_count, 999) : 0;
+    }
+    function cacheSeasons() {
+      if (!tv || recovery) return;
+      var now = Date.now();
+      seasonCache = seasonCache.filter(function (item) { return item.scope === currentScope && item.until > now; });
+      var cached = seasonCache.find(function (item) { return item.id === movie.id; });
+      if (!knownCount()) {
+        if (cached && !(movie.seasons && movie.seasons.length)) movie.seasons = cached.seasons;
+        return;
+      }
+      var seasons = movie.seasons.filter(validSeason).map(function (entry) {
+        return {season_number: entry.season_number, episode_count: entry.episode_count, name: entry.name};
+      });
+      if (cached) seasonCache.splice(seasonCache.indexOf(cached), 1);
+      seasonCache.push({id: movie.id, scope: currentScope, until: now + 900000, seasons: seasons});
+      if (seasonCache.length > 32) seasonCache.shift();
+    }
+    function validSeason(entry) {
+      return entry && Number.isInteger(entry.season_number) && entry.season_number >= 0 && entry.season_number <= 999;
+    }
+    function stopSeasons() {
+      if (seasonJob) clearTimeout(seasonJob.timer);
+      clearTimeout(seasonRetry);
+      seasonRetry = seasonJob = seasonMenuReady = null;
+    }
+    function askSeasons(menu, force) {
+      if (!tv || recovery || !active() || sync.scope() !== currentScope) return;
+      if (menu) seasonMenuReady = menu;
+      if (seasonJob || !menu && !force && (knownCount() || seasonAttempts >= 2)) return;
+      clearTimeout(seasonRetry);
+      var job = seasonJob = {};
+      seasonAttempts++;
+      function finish(data) {
+        if (seasonJob !== job || !active() || sync.scope() !== currentScope) return;
+        clearTimeout(job.timer); seasonJob = null;
+        var seasons = data && +data.id === movie.id && Array.isArray(data.seasons) && data.seasons.filter(validSeason);
+        if (seasons && seasons.length) {
+          var previous = movie.seasons, hadCount = knownCount();
+          movie.seasons = seasons;
+          if (hadCount && !knownCount()) movie.seasons = previous;
+          cacheSeasons();
+          drawStrip();
+          if (settingsOpen) { renderSettings(); focusSetting(); }
+        }
+        var ready = seasonMenuReady;
+        seasonMenuReady = null;
+        if (!knownCount() && seasonAttempts < 2) seasonRetry = setTimeout(askSeasons, 1500);
+        if (ready) ready(movie);
+      }
+      job.timer = setTimeout(finish, 5000);
+      var tmdb = L.Api.sources && L.Api.sources.tmdb;
+      if (tmdb && typeof tmdb.get === 'function') tmdb.get('tv/' + movie.id, {}, finish, function () { finish(); });
+      else finish();
     }
     var narrowStrip = tv && !recovery && window.matchMedia && window.matchMedia('(max-width:600px)');
     function resizeStrip() {
@@ -1382,22 +1438,22 @@
     // Positive numbers identify episodes, negative numbers identify the season and page controls.
     function drawStrip(keep) {
       if (!tv || recovery) return;
-      var entry = seasonEntry(selection.season);
-      var count = entry && Number.isInteger(entry.episode_count) && entry.episode_count > 0 ? Math.min(entry.episode_count, 999) : 0;
-      var limit = count ? Math.max(count, selection.episode) : 999, size = !count || (narrowStrip ? narrowStrip.matches : window.innerWidth <= 600) ? 10 : 20;
+      var count = knownCount(), limit = count || selection.episode;
+      var size = (narrowStrip ? narrowStrip.matches : window.innerWidth <= 600) ? 10 : 20;
       var center = Math.min(stripPage || selection.episode, limit);
-      var from = Math.floor((center - 1) / size) * size + 1, to = Math.min(limit, from + size - 1);
-      var focused = keep || (last && strip[0].contains(last) ? last.homelabEpisode : 0), target = null, seen = continued();
+      var from = count ? Math.floor((center - 1) / size) * size + 1 : selection.episode, to = Math.min(limit, from + size - 1);
+      var focused = keep || (last && strip[0].contains(last) ? last.homelabEpisode : 0), target = null;
       var top = $('<div class="homelab-common-eps-top"></div>'), grid = $('<div class="homelab-common-eps-grid"></div>');
       var seasonButton = button(seasonTitle(selection.season), 'homelab-common-season', function () { seasonMenu(); });
       seasonButton[0].homelabEpisode = -1;
       top.append(seasonButton);
-      var counter = 'Серия ' + selection.episode + (count >= selection.episode ? ' из ' + count : '');
+      var counter = episodeLabel(selection.season, selection.episode) + (count ? ' из ' + count : ' · Количество серий уточняется');
       top.append($('<span class="homelab-common-eps-total"></span>').text(counter));
-      if (from > 1) top.append(stripArrow('‹', from - 1, 'Предыдущие серии'));
+      if (count && from > 1) top.append(stripArrow('‹', from - 1, 'Предыдущие серии'));
       if (to < limit) top.append(stripArrow('›', to + 1, 'Следующие серии'));
-      for (var ep = from; ep <= to; ep++) grid.append(episodeTile(ep, limit, seen));
+      for (var ep = from; ep <= to; ep++) grid.append(episodeTile(ep, limit));
       strip.empty().removeClass('hide').append(top).append(grid);
+      refreshEpisodeProgress();
       Array.prototype.forEach.call(strip[0].querySelectorAll('.selector'), function (node) { if (focused && node.homelabEpisode === focused) target = node; });
       if (focused && ownList()) {
         last = target || grid[0].querySelectorAll('.is-current')[0] || grid[0].querySelectorAll('.selector')[0] || seasonButton[0];
@@ -1405,6 +1461,7 @@
       }
     }
     function collapseStrip() {
+      seasonMenuReady = null;
       strip.removeClass('is-expanded');
       last = episodes[0]; focus(false);
     }
@@ -1422,12 +1479,33 @@
       arrow[0].homelabEpisode = text === '‹' ? -2 : -3;
       return arrow;
     }
-    function episodeTile(ep, limit, seen) {
-      var cls = 'homelab-common-ep' + (ep === selection.episode ? ' is-current' : ''), started = 0;
-      if (seen && seen.season === selection.season) {
-        if (ep < seen.episode) cls += ' is-watched';
-        else if (ep === seen.episode && Number(seen.duration) > 0) started = Math.min(1, Math.max(0, Number(seen.position) / Number(seen.duration)));
+    function seasonProgress() {
+      var api = window.homelabContinue;
+      if (api && typeof api.episodeProgress === 'function') return api.episodeProgress('tv_' + movie.id, selection.season);
+      // Older sync bundles only know one viewing. Never infer earlier episodes.
+      var seen = continued(), episode = seen && (seen.advance || seen), result = {};
+      if (episode && episode.season === selection.season && episode.episode > 0) {
+        result[episode.episode] = seen.advance ? 100 : seen.duration > 0 ? 100 * seen.position / seen.duration : 0;
       }
+      return result;
+    }
+    function refreshEpisodeProgress() {
+      if (!tv || recovery) return;
+      var progress = seasonProgress();
+      Array.prototype.forEach.call(strip[0].querySelectorAll('.homelab-common-ep'), function (node) {
+        var percent = progress[node.homelabEpisode] || 0;
+        if (node.homelabPercent === percent) return;
+        node.homelabPercent = percent;
+        var tile = $(node), bar = node.querySelectorAll('.homelab-common-ep-bar')[0];
+        tile.toggleClass('is-watched', percent >= 90);
+        if (percent > 0 && percent < 90) {
+          var fill = bar ? $(bar) : $('<span class="homelab-common-ep-bar"></span>').appendTo(tile);
+          fill.css('width', Math.max(1, Math.round(percent)) + '%');
+        } else if (bar) $(bar).remove();
+      });
+    }
+    function episodeTile(ep, limit) {
+      var cls = 'homelab-common-ep' + (ep === selection.episode ? ' is-current' : '');
       var tile = button(String(ep), cls, function () {
         if (!active()) return;
         if (strip.hasClass('is-expanded')) collapseStrip();
@@ -1437,7 +1515,6 @@
       tile[0].homelabEpisode = ep;
       tile[0].homelabLimit = limit;
       tile.attr('aria-label', 'Серия ' + ep).attr('aria-current', ep === selection.episode ? 'true' : 'false');
-      if (started > 0) tile.append($('<span class="homelab-common-ep-bar"></span>').css('width', Math.round(started * 100) + '%'));
       return tile;
     }
     function seasonMenu(preferred) {
@@ -1445,7 +1522,7 @@
       function complete(data) {
         if (!active() || token !== uiIntent || !ownList() || sync.scope() !== currentScope) return;
         var seasons = data && Array.isArray(data.seasons) ? data.seasons : [];
-        var values = seasons.filter(function (entry) { return Number.isInteger(entry.season_number) && entry.season_number >= 0 && entry.season_number <= 999; }).map(function (entry) {
+        var values = seasons.filter(validSeason).map(function (entry) {
           return {title: entry.name || seasonTitle(entry.season_number), value: entry.season_number, selected: entry.season_number === marked};
         });
         if (!values.length) return L.Noty.show('Не удалось получить список сезонов');
@@ -1453,19 +1530,19 @@
         choose('Сезон', values, function (value) { selection.season = value.value; selection.episode = 1; untouched = true; restart(); });
       }
       if (Array.isArray(movie.seasons) && movie.seasons.length) return complete(movie);
-      L.Api.sources.tmdb.get('tv/' + movie.id, {}, function (data) { complete(data && +data.id === movie.id ? data : null); }, function () { complete(null); });
+      askSeasons(complete);
     }
     // The list of a season picked in the panel but not yet searched: choosing an episode applies both.
     function episodeMenu(wanted) {
       var season = wanted ? wanted.season : selection.season, marked = wanted ? wanted.episode : selection.episode, token = ++uiIntent, from = selection.season;
       L.Api.sources.tmdb.get('tv/' + movie.id + '/season/' + season, {}, function (data) {
         if (!active() || token !== uiIntent || from !== selection.season || !ownList() || sync.scope() !== currentScope) return;
-        choose('Серия', (data.episodes || []).map(function (episode) { return {title: episode.episode_number + ' · ' + episode.name, value: episode.episode_number, selected: episode.episode_number === marked}; }), function (value) { selection.season = season; selection.episode = value.value; untouched = true; restart(); });
+        choose('Серия', (data.episodes || []).map(function (episode) { return {title: episodeLabel(season, episode.episode_number) + (episode.name ? ' · ' + episode.name : ''), value: episode.episode_number, selected: episode.episode_number === marked}; }), function (value) { selection.season = season; selection.episode = value.value; untouched = true; restart(); });
       }, function () { if (active()) L.Noty.show('Не удалось получить список серий'); });
     }
     // ── Parameters and extended filters ──
     var SETTINGS = 'homelab_common_settings', panel = $('<div class="homelab-common-settings hide"></div>'), panelList = $('<div class="homelab-common-settings-list"></div>');
-    var settingsOpen = false, settingIndex = 0, settingRows = [], pending = null, seasonsAsked = false;
+    var settingsOpen = false, settingIndex = 0, settingRows = [], pending = null;
     panel.append($('<div class="homelab-common-settings-title"></div>').text('Параметры')).append(panelList)
       .append($('<div class="homelab-common-settings-hint"></div>').text('↑↓ выбор · ←→ значение · ОК — список · Назад — закрыть'));
     root.append(panel);
@@ -1492,7 +1569,7 @@
       if (tv && !recovery) {
         list.push({label: 'Сезон', values: seasonList().map(function (value) { return {value: value, title: seasonTitle(value)}; }), current: pending.season,
           set: function (value) { pending.season = value; pending.episode = 1; }, enter: function (wanted) { seasonMenu(wanted.season); }, edge: true});
-        list.push({label: 'Серия', values: episodeList().map(function (value) { return {value: value, title: 'Серия ' + value}; }), current: pending.episode,
+        list.push({label: 'Серия', values: episodeList().map(function (value) { return {value: value, title: episodeLabel(pending.season, value)}; }), current: pending.episode,
           set: function (value) { pending.episode = value; }, enter: episodeMenu, edge: true});
       }
       list.push({label: 'Что искать', values: [['all', 'Всё'], ['online', 'Онлайн'], ['torrent', 'Торренты']].filter(function (value) { return !recovery || value[0] !== 'torrent'; }).map(function (value) { return {value: value[0], title: value[1]}; }),
@@ -1562,8 +1639,6 @@
       touch(); settingsOpen = true; pending = {season: selection.season, episode: selection.episode}; settingIndex = 0;
       panel.removeClass('hide'); root.addClass('is-settings'); renderSettings();
       L.Controller.toggle(SETTINGS);
-      // Seasons and their episode counts come from the title's metadata, asked once.
-      askSeasons();
     }
     // Closing applies a changed episode; discard drops it (a full season or episode list replaces it).
     // quiet: apply the episode but leave the search to the caller.
@@ -1582,8 +1657,20 @@
       if (tv && row.match && ((row.match.voice_name || '').length > 200 || (row.match.translate || '').length > 200)) return false;
       return /^[a-z0-9_.-]{1,80}$/i.test(row.provider) && typeof row.identityVoice === 'string' && row.identityVoice.length <= 200 && Number.isInteger(row.seasonIndex) && row.seasonIndex >= 0 && row.seasonIndex <= 999;
     }
-    function openNative(row) {
-      L.Activity.push({component: 'lampac', movie: movie, title: 'Онлайн', search: movie.title || movie.name, search_one: movie.title || movie.name, search_two: movie.original_title || movie.original_name, page: 1, lampac_custom_select: row.provider});
+    function openNative(row, item) {
+      var point = resumePoint(item), title = movie.name || movie.title;
+      if (!recovery && !browsing) {
+        var saved = continued();
+        point = selectedEpisode(saved) && saved.online && saved.online.provider === row.provider ? browsePoint(saved, movie, progressCursor(saved.card, saved.revision)) : null;
+      }
+      var menu = {scope: currentScope, provider: row.provider, card: (tv ? 'tv_' : 'movie_') + movie.id,
+        season: selection.season, episode: selection.episode, linked: browsing ? linked : !!point && !recovery,
+        observed: point && point.observed, position: point && point.position, duration: point && point.duration, cursor: point && point.cursor};
+      // Some providers expose only their own picker, with no episode identifiers.
+      if (tv) L.Noty.show('Выберите ' + episodeLabel(menu.season, menu.episode) + ' в источнике');
+      else if (!row.native) L.Noty.show('Выберите озвучку в источнике');
+      pushPicker({component: 'lampac', movie: Object.assign({}, movie, {title: title}), title: 'Онлайн', search: title, search_one: title,
+        search_two: movie.original_title || movie.original_name, page: 1, lampac_custom_select: row.provider}, {homelab_provider: menu});
     }
     // A user may seek backwards or switch provider without closing this screen.
     // Time, duration and the write predecessor always come from the same viewing.
@@ -1624,18 +1711,18 @@
         var release = Object.assign({}, row.release, {title: row.release.Title, poster: movie.img || (movie.poster_path ? L.Api.img(movie.poster_path) : '')});
         var cursor = progressCursor((tv ? 'tv_' : 'movie_') + movie.id);
         var point = start && resumePoint(item);
-        torrentSelection = {owner: object, cursor: point && point.cursor || cursor, point: point, tv: tv, voiceKey: item.torrentVoice && item.torrentVoice.key || '', hash: magnetKey(voiceLink(release))};
+        clearTorrentSelection();
+        var operation = torrentSelection = {owner: object, scope: currentScope, cursor: point && point.cursor || cursor, point: point,
+          tv: tv, season: selection.season, episode: selection.episode, voiceKey: item.torrentVoice && item.torrentVoice.key || '', hash: magnetKey(voiceLink(release))};
         L.Torrent.back(function () {
-          if (torrentSelection && torrentSelection.owner === object) torrentSelection = null;
+          if (torrentSelection !== operation) return;
+          clearTorrentSelection();
           if (active()) self.start();
         });
-        L.Torrent.start(release, movie);
-      } else if (row.native) {
-        openNative(row);
-      } else if (!directIdentity(row)) {
+        launchTorrent(operation, release, movie);
+      } else if (row.native || !directIdentity(row)) {
         // The bridge only accepts bounded identities; open the provider natively rather than claim it is loading.
-        L.Noty.show('Этот вариант откроется в источнике');
-        openNative(row);
+        openNative(row, item);
       } else if (!window.HomelabOnlineResume || !window.HomelabOnlineResume.select(row, movie, selection, q || recovery && recovery.quality, resumePoint(item))) {
         L.Noty.show('Онлайн-источник ещё загружается. Повторите выбор');
       }
@@ -2287,6 +2374,7 @@
     }
     function changed() { if (!refresh) refresh = setTimeout(function () { refresh = null; draw(); }, 150); }
     function cancel() {
+      stopSeasons();
       if (preparation) {
         clearTimeout(preparation.timer);
         preparation = null;
@@ -2319,7 +2407,7 @@
         }
         summary.removeClass('hide');
         if (episodes) episodes.removeClass('hide');
-        seasonsAsked = true;
+        seasonAttempts = 1;
         prepared = true;
         self.start();
       }
@@ -2333,9 +2421,10 @@
       var shortcut = episodes && last === episodes[0];
       var keep = last && strip[0].contains(last) ? last.homelabEpisode : 0;
       cancel(); currentScope = sync.scope(); resetList();
+      if (fresh) seasonAttempts = 0;
       toggled = false; torrentsOpen = null; unknownOpen = null;
       if (shortcut) last = episodes[0];
-      stopPick(true); body.empty(); heroBox.empty().addClass('hide'); more = null; placeholder = null; placeholderState = ''; detail.addClass('hide'); updateSummary(); stripPage = 0; drawStrip(keep);
+      stopPick(true); body.empty(); heroBox.empty().addClass('hide'); more = null; placeholder = null; placeholderState = ''; detail.addClass('hide'); updateSummary(); stripPage = 0; drawStrip(keep); askSeasons(null, fresh);
       var options = {torrents: !recovery, fresh: fresh === true}, warmed = fresh === true ? null : adoptWarm(searchKey(movie, selection, options.torrents));
       if (warmed) { search = warmed; search.follow(changed); }
       else { search = new Search(Object.assign({}, movie), selection, changed, options); search.start(); }
@@ -2352,7 +2441,7 @@
       // Left/Right follow episode numbers across row and page boundaries.
       if (dx && strip.hasClass('is-expanded') && from.homelabEpisode > 0) {
         var next = from.homelabEpisode + dx;
-        if (next < 1) L.Controller.collectionFocus(strip[0].querySelectorAll('.homelab-common-season')[0], root, true);
+        if (next < 1 || dx < 0 && !knownCount()) L.Controller.collectionFocus(strip[0].querySelectorAll('.homelab-common-season')[0], root, true);
         else if (next <= from.homelabLimit) showEpisode(next);
         return true;
       }
@@ -2408,19 +2497,21 @@
       L.Controller.add(SETTINGS, {link: self, invisible: true, toggle: focusSetting, up: function () { if (settingIndex > 0) { settingIndex--; focusSetting(); } },
         down: function () { if (settingIndex < settingRows.length - 1) { settingIndex++; focusSetting(); } }, left: function () { stepSetting(-1, true); }, right: function () { stepSetting(1); }, back: function () { closeSettings(); }});
       L.Controller.toggle('content');
-      if (!started) { started = true; askSeasons(); restart(); }
-      else { search.resumeVoices(); draw(); }
+      if (!started) { started = true; cacheSeasons(); restart(); }
+      else { askSeasons(); search.resumeVoices(); refreshEpisodeProgress(); draw(); }
     };
     this.pause = cancel;
     this.stop = function () {};
     var unsubscribe = sync.subscribe(function () { if (sync.scope() !== currentScope) { cancel(); if (active()) L.Activity.backward(); } });
     var resumeApi = window.homelabContinue;
-    var unsubscribeProgress = browsing && resumeApi && typeof resumeApi.subscribe === 'function' && resumeApi.subscribe(function () {
-      if (started && active() && currentScope === sync.scope()) changed();
+    var unsubscribeProgress = (browsing || tv && !recovery) && resumeApi && typeof resumeApi.subscribe === 'function' && resumeApi.subscribe(function () {
+      if (!started || !active() || currentScope !== sync.scope()) return;
+      refreshEpisodeProgress();
+      if (browsing) changed();
     });
     this.destroy = function () {
       if (typeof unsubscribeProgress === 'function') unsubscribeProgress();
-      if (torrentSelection && torrentSelection.owner === object) torrentSelection = null;
+      if (torrentSelection && torrentSelection.owner === object) clearTorrentSelection();
       if (narrowStrip && narrowStrip.removeListener) narrowStrip.removeListener(resizeStrip);
       dead = true; cancel(); unsubscribe(); scroll.destroy(); root.remove();
     };
@@ -2519,6 +2610,81 @@
   // torrent file. Attach the selection to the finished work and its playlist
   // copy here, keeping it out of torrent metadata and history.
   var torrentSelection = null;
+  function clearTorrentSelection() {
+    if (torrentSelection && torrentSelection.restore) torrentSelection.restore();
+    torrentSelection = null;
+  }
+  function currentTorrent(operation) {
+    return torrentSelection === operation && sync.scope() === operation.scope && L.Activity.active() === operation.owner;
+  }
+  function manualTorrent(operation) {
+    if (operation.warned) return;
+    operation.warned = true;
+    L.Noty.show('Не удалось подтвердить файл. Выберите файл и озвучку вручную');
+  }
+  // The native connection check and files poll are bounded by 5 and 90 seconds.
+  // Stop observing on completion, cancellation or timeout. Never remove another
+  // plugin's wrapper, or intercept an unrelated call it forwards later.
+  function observeServer(operation, name, timeout, matches, capture) {
+    var server = L.Torserver, original = server && server[name], timer;
+    if (typeof original !== 'function') return;
+    function restore() {
+      clearTimeout(timer);
+      if (server[name] === observe) server[name] = original;
+      operation.restore = null;
+    }
+    function observe(params, done, fail) {
+      // Native list polling uses two arguments. Continue's separate, three-
+      // argument lookup must remain independent even for the same torrent.
+      var add = name === 'hash', settled = false;
+      if (operation.restore !== restore || !matches(params) || !add && fail) return original.apply(this, arguments);
+      if (add) restore();
+      return original.call(this, params, function (result) {
+        if (settled || !currentTorrent(operation) || !add && operation.restore !== restore) return;
+        settled = true;
+        if (operation.restore === restore) restore();
+        capture(result);
+        return done.apply(this, arguments);
+      }, function () { if (!settled && currentTorrent(operation) && fail) { settled = true; return fail.apply(this, arguments); } });
+    }
+    try { server[name] = observe; } catch (_) {}
+    if (server[name] === observe) {
+      operation.restore = restore;
+      timer = setTimeout(restore, timeout);
+    }
+  }
+  function launchTorrent(operation, release, movie) {
+    var link = release.MagnetUri || release.Link;
+    if (!/^https?:\/\//i.test(link)) return L.Torrent.start(release, movie);
+    // Lampa hashes release.Title for release.hash. The real hash is available
+    // only in the native add response. Match the private launch movie and link.
+    operation.http = true;
+    operation.hash = '';
+    var launched = Object.assign({}, movie);
+    var expected = release.InfoHash || release.infoHash || release.infohash || release.info_hash;
+    observeServer(operation, 'hash', 7000, function (params) {
+      return params && params.link === link && params.data && params.data.movie === launched;
+    }, function (result) {
+      var hash = String(result && result.hash || '').toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(hash) || expected && magnetKey('magnet:?xt=urn:btih:' + expected) !== hash) return manualTorrent(operation);
+      operation.hash = hash;
+      // show() waits for seasons; a late list may be stamped with the next
+      // launch's global SERVER.hash. Native params.files keeps the original array.
+      observeServer(operation, 'files', 95000, function (key) {
+        return String(key).toLowerCase() === hash;
+      }, function (json) {
+        if (json && Array.isArray(json.file_stats) && (!json.hash || String(json.hash).toLowerCase() === hash)) operation.files = json.file_stats;
+        else manualTorrent(operation);
+      });
+    });
+    try { L.Torrent.start(release, launched); }
+    catch (error) { if (operation.restore) operation.restore(); throw error; }
+  }
+  function ambiguousTorrentPath(path) {
+    if (typeof path !== 'string' || !path || /(?:^|[\\/ ._-])(?:samples?|trailers?|трейлеры?|пробник)(?:[\\/ ._-]|$)/i.test(path)) return true;
+    var name = path.split(/[\\/]/).pop();
+    return /(?:s\d+e\d+|ep?\d+|\d+x\d+)(?:[ ._&,+–-]*(?:s\d+)?ep?\d+\b|[ ._&,+–-]+\d+x\d+\b|\s*[-–+&]\s*\d{1,3}\b)/i.test(name);
+  }
   // The matcher travels with this playlist only. A later manual choice
   // disables it for every episode without retaining the picker activity.
   function torrentVoice(hash, key) {
@@ -2531,9 +2697,27 @@
   }
   L.Listener.follow('torrent_file', function (event) {
     var selection = torrentSelection;
-    if (!selection || !event || event.type !== 'render' || L.Activity.active() !== selection.owner) return;
+    if (!selection || !event || event.type !== 'render' || !currentTorrent(selection)) return;
     var element = event.element, list = element && element.playlist, resumeGroup;
-    [element, list && list[list.length - 1]].forEach(function (work) {
+    var copy = list && list[list.length - 1];
+    if (selection.http) {
+      // Native render fills the files in order. Only the last event has a
+      // complete playlist, so duplicate encodes cannot steal each other's seek.
+      var items = event.items;
+      if (!items || !items.length || element !== items[items.length - 1] || !event.params || event.params.movie !== selection.owner.movie) return;
+      if (!selection.hash || !selection.files) return manualTorrent(selection);
+      if (selection.files !== event.params.files || String(element.torrent_hash).toLowerCase() !== selection.hash) return;
+      var matches = items.filter(function (file) {
+        return selection.tv ? file.season === selection.season && file.episode === selection.episode : !file.episode && items.length === 1;
+      });
+      if (matches.length !== 1 || !list || list.length !== items.length) return manualTorrent(selection);
+      element = matches[0]; copy = list[items.indexOf(element)];
+      if (!copy || !Number.isInteger(element.id) || element.id < 1 || selection.files.indexOf(element) < 0 ||
+          ambiguousTorrentPath(element.path) || copy.id !== element.id || copy.path !== element.path ||
+          copy.season !== element.season || copy.episode !== element.episode ||
+          String(element.torrent_hash).toLowerCase() !== selection.hash || copy.torrent_hash !== element.torrent_hash) return manualTorrent(selection);
+    }
+    [element, copy].forEach(function (work) {
       if (!work) return;
       if (selection.cursor) Object.defineProperty(work, 'homelab_cursor', {value: selection.cursor, configurable: true});
       if (!selection.hash || selection.hash !== String(work.torrent_hash).toLowerCase()) return;

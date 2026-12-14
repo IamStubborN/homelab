@@ -32,6 +32,11 @@ The episode shortcut opens a numbered grid with the season selector and
 current episode above it. Longer seasons use pages of 20 episodes, or 10
 on narrow screens. Left and Right cross page boundaries. Moving the focus
 preserves the current search until an episode is selected.
+The grid shows watched and partial progress per episode, including specials.
+Returning from the player or syncing the profile updates the existing buttons.
+Season counts are cached for 15 minutes (up to 32 titles). Until a count is
+known, only the selected episode appears. A failed request gets one automatic
+retry. **Обновить поиск** requests fresh counts and keeps usable data on failure.
 **Параметры** controls source type,
 quality, subtitles, background torrent checks and grouping. The default groups online results by voice.
 Studio aliases, language, original audio and subtitle qualifiers are normalized separately.
@@ -47,6 +52,9 @@ screens and grouped releases use the native menu. The best match is
 highlighted. Confirming a specific source starts it. Left or Back restores
 the row. If a selected source disappears, select again. In the ungrouped
 view a concrete item can start directly. The native title search is unchanged.
+When only the provider's own menu is available, the picker prompts for the
+requested episode. The provider can preselect a matching season and episode.
+Playback still requires explicit selection and a matching file for seeking.
 
 The recommendation keeps focus until the first key press. A check beside
 the quality badge marks a measured stream. Rows

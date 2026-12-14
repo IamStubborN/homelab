@@ -10,12 +10,12 @@
   }
   function watched(item) { return item.duration > 0 && item.position / item.duration >= .9; }
   // @include shared/remaining.js
-  function episodeLabel(season, episode) { return season === 0 ? 'Спецвыпуск ' + episode : 'С' + season + ' · Е' + episode; }
+  // @include shared/episode-label.js
   function hasEpisode(item) { return item.card.indexOf('tv_') === 0 && Number.isInteger(item.season) && item.season >= 0 && item.episode > 0; }
   function percentOf(item) { return item.advance || !(item.duration > 0) ? 0 : Math.max(0, Math.min(100, item.position / item.duration * 100)); }
   function progressText(item) {
-    var label = hasEpisode(item) ? episodeLabel(item.season, item.episode) : '';
-    if (item.advance) return (item.fresh ? 'Новая серия: ' : 'Следующая: ') + (!label ? 'серия' : item.season === item.advance.season && item.season !== 0 ? 'Е' + item.episode : label);
+    var label = item.card.indexOf('tv_') === 0 ? episodeLabel(item.season, item.episode) : '';
+    if (item.advance) return (item.fresh ? 'Новая серия: ' : 'Следующая: ') + (label || 'серия');
     return (label ? label + ' · ' : '') + remaining(item.position, item.duration);
   }
   function sourceLabel(item) {

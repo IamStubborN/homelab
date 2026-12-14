@@ -133,7 +133,7 @@ for (const action of ['open', 'source', 'changed']) test('home menu after late s
   h.choose(h.select().items.find(item => item.action === (action === 'open' ? 'open' : 'source')));
   if (action === 'changed') {
     assert.equal(opened.length,0);
-    assert.match(h.select().items[0].subtitle,/Е3/);
+    assert.match(h.select().items[0].subtitle,/S1 E3/);
     h.choose(h.select().items[0]);
   }
   assert.deepEqual(opened, action === 'open' ? [['full',42]] : [[episode,78,'r2']]);

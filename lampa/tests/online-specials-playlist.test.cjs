@@ -281,7 +281,7 @@ for (const abandon of [false, true]) test('defer failed Next behind subtitles, a
   if (abandon) { h.profile('other'); h.profile('a'); }
   h.L.Select.closeAll(); h.L.Controller.toggle('player'); h.tick(31000);
   if (abandon) return assert.equal(h.menu(), null);
-  assert.match(h.menu().title, /Спецвыпуск 3/);
+  assert.match(h.menu().title, /Спецвыпуск S0 E3/);
 });
 
 test('Back after profile switch releases the stale Select controller without launching anything', async t => {

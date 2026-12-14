@@ -422,7 +422,7 @@ test('history cards and panel events show the same progress wording as Continue,
   const node = {}, item = { render() { return node; } };
   hooks.onCreate.call(item);
   const [line, when] = node.children, bar = node.find('.card__view');
-  assert.equal(line.value, 'С1 · Е2 · осталось 12 мин');
+  assert.equal(line.value, 'S1 E2 · осталось 12 мин');
   assert.equal(when.value, 'Серии: 2 · только что');
   assert.equal(bar.children[0].find('div').styles.width, '28%');
   h.historyEvents([{ season: 1, episode: 2, watched_at: 99000 }, { season: 1, episode: 1, watched_at: 100000 - 86400000 }]);
@@ -1157,7 +1157,7 @@ test('history offers full search before details and progress actions, updating a
   h.start(); h.resolve([row(1)]); h.open(h.built.results[0]); h.resolve([row(1)]);
   const actions = h.selection.items.filter(x => x.action);
   assert.deepEqual(Array.from(actions.slice(0,5), x => x.action), ['source', 'open', 'resume', 'mark', 'hide']);
-  assert.match(actions[0].subtitle, /С4 · Е7/);
+  assert.match(actions[0].subtitle, /S4 E7/);
   position = 120; h.pull(); h.resolve([row(1)]);
   h.selection.onSelect(actions[0]);
   assert.equal(calls[0].item.position, 120); assert.ok(calls[0].options.choose);
@@ -1210,7 +1210,7 @@ test('late Continue updates repaint just the history menu and release the subscr
   old.onFocus(previous);
   update({...first, episode:5, position:622, observed:15000, revision:'new'});
   assert.equal(h.historyCalls, count);
-  assert.match(action('source').subtitle, /С1 · Е5/);
+  assert.match(action('source').subtitle, /S1 E5/);
   assert.ok(action('source').selected);
   old.onSelect(previous);
   assert.equal(calls.length, 0);
@@ -1232,7 +1232,7 @@ for (const name of ['source','resume']) test('history rechecks ' + name + ' on s
   update({...first, episode:3, position:0}, false);
   old.onSelect(selected);
   assert.equal(calls.length, 0);
-  assert.match(action(name).subtitle, /С1 · Е3/);
+  assert.match(action(name).subtitle, /S1 E3/);
   assert.ok(action(name).selected);
   update({...first, episode:3, position:120, revision:'fresh'}, false);
   h.selection.onSelect(action(name));
@@ -1243,8 +1243,8 @@ for (const name of ['source','resume']) test('history rechecks ' + name + ' on s
 test('history search follows a newer CUB episode without reusing the captured episode position', () => {
   const first = {card:'tv_42', season:1, episode:2, position:420, observed:3000};
   const {h, calls, action} = historyMenu(first, [{season:'1', episode:'3', watched_at:4000}]);
-  assert.match(action('source').subtitle, /С1 · Е3/);
-  assert.equal(action('resume').subtitle, 'С1 · Е2');
+  assert.match(action('source').subtitle, /S1 E3/);
+  assert.equal(action('resume').subtitle, 'S1 E2');
   h.selection.onSelect(action('source'));
   assert.equal(calls[0].item.episode, 3);
   assert.equal(calls[0].item.position, undefined);
@@ -1254,7 +1254,7 @@ test('incomplete Continue and TimeCode rows cannot mask a known CUB episode or t
   const first = {card:'tv_42', episode:0, position:420, observed:6000};
   const {h, calls, action} = historyMenu(first, [{season:0, episode:3, watched_at:4000}],
     [row(2, {extra:'{}', position:420, watched_at:6000})]);
-  assert.match(action('source').subtitle, /Спецвыпуск 3/);
+  assert.match(action('source').subtitle, /S0 E3/);
   assert.equal(action('resume'), undefined);
   h.selection.onSelect(action('source'));
   assert.equal(calls[0].item.season, 0);
@@ -1283,10 +1283,10 @@ test('Continue notifications preserve a pending CUB request and stop on profile 
   h.L.Account.Api.watchHistoryCard = (_, done) => { receive = done; };
   h.pull(); h.resolve([]);
   update({...first, episode:4, observed:4000});
-  assert.equal(action('resume').subtitle, 'С1 · Е4');
+  assert.equal(action('resume').subtitle, 'S1 E4');
   receive([{season:1, episode:5, watched_at:5000}]);
-  assert.match(action('source').subtitle, /С1 · Е5/);
-  assert.equal(action('resume').subtitle, 'С1 · Е4');
+  assert.match(action('source').subtitle, /S1 E5/);
+  assert.equal(action('resume').subtitle, 'S1 E4');
   switchProfile(h, 2);
   assert.equal(subscribers.size, 0);
   assert.equal(h.selection, null);

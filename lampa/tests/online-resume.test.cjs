@@ -18,7 +18,7 @@ function setup(t, options = {}) {
       if (options.buttons) {
         const choice = choices.kinobase || {}, name = options.buttons.includes(choice.voice_name) ? choice.voice_name : options.buttons[0];
         choices.kinobase = {...choice, voice_name: name}; file.voice_name = name;
-      } file.timeline = {hash: '123'}; file.mark = () => {}; params.onRender?.(file, options.html?.(file) || {}, {}); })); };
+      } file.timeline = {hash: '123'}; file.mark = () => {}; params.onRender?.(file, options.noRowElement ? undefined : options.html?.(file) || {}, {}); })); };
     this.destroy = () => {};
     this.parseJsonDate = str => Array.isArray(str) ? str : [];
     this.parse = function (str) { assert.equal(this, component); parsed.push(choices.kinobase?.season); };
@@ -419,9 +419,16 @@ test('continue focuses the saved voice and episode row without starting it; Ente
 
 test('series play elements carry the episode number for the player and its playlist', async t => {
   const h = setup(t), c = await h.open();
-  assert.equal(c.toPlayElement(file()).title, 'Серия 3 · Episode');
-  assert.equal(c.toPlayElement({...file(), title: '3 серия'}).title, '3 серия', 'a title that already has the number is kept');
-  assert.equal(c.toPlayElement({...file(5), season: 0, title: 'Recap'}).title, 'Спецвыпуск 5 · Recap');
+  assert.equal(c.toPlayElement(file()).title, 'S2 E3 · Episode');
+  assert.equal(c.toPlayElement({...file(), title: '3 серия'}).title, 'S2 E3');
+  assert.equal(c.toPlayElement({...file(), title: 'S2 E3 · Name'}).title, 'S2 E3 · Name');
+  assert.equal(c.toPlayElement({...file(), title: 'Серия 3 · Name'}).title, 'S2 E3 · Name');
+  for (const prefix of ['С2 · Е3', 'Сезон 2 · Серия 3', 'S02E03']) {
+    assert.equal(c.toPlayElement({...file(), title: prefix + ' · Name'}).title, 'S2 E3 · Name');
+  }
+  assert.equal(c.toPlayElement({...file(), title: '3 дня'}).title, 'S2 E3 · 3 дня');
+  assert.equal(c.toPlayElement({...file(), season: undefined, title: 'Name'}).title, 'E3 · Name');
+  assert.equal(c.toPlayElement({...file(5), season: 0, title: 'Recap'}).title, 'S0 E5 · Recap');
 });
 
 test('Enter on another row after a Continue landing drops the saved point instead of spending it on the playlist', async t => {
@@ -568,6 +575,147 @@ test('the episode just played here is not focused again by its own progress', as
 
 const seasons = (...list) => list.map(([id, name, url, season]) => ({method: 'link', id, name, url: url || 'season-url', ...(season === undefined ? {} : {season})}));
 const seasonAfter = (h, list) => { const c = h.plain(); c.parse(list); return h.parsed.at(-1); };
+
+async function providerMenu(h, overrides = {}) {
+  const menu = {card: 'tv_42', provider: 'kinobase', scope: 'a', season: 2, episode: 7, position: 234, duration: 1200, cursor: {revision: 'before'}, ...overrides};
+  const activity = {component: 'lampac', movie: h.movie, lampac_custom_select: menu.provider};
+  Object.defineProperty(activity, 'homelab_provider', {value: menu, configurable: true});
+  h.L.Activity.push(activity);
+  const c = h.component();
+  await c.startSource();
+  return c;
+}
+
+test('provider menu uses the requested season index and episode instead of newer household progress, without autoplay', async t => {
+  const h = setup(t), c = await providerMenu(h);
+  h.syncRows([progress(9, 500, 3)]);
+  h.choices.kinobase = {voice_name: 'Kept', episodes_view: {1: 2}};
+  c.parse(seasons([3], [0], [2]));
+  assert.equal(h.parsed.at(-1), 2);
+  let params;
+  const rows = [file(1), file(7)];
+  c.draw(rows, {onRender() { params = this; }, onEnter(row) { h.starts.push(row); }});
+  h.render(); h.tick(60000);
+  assert.equal(h.choices.kinobase.voice_name, 'Kept');
+  assert.deepEqual({...h.choices.kinobase.episodes_view}, {1: 2, 2: 7});
+  assert.deepEqual(h.starts, []);
+  assert.equal(c.toPlayElement(rows[1]).homelab_resume_at, undefined);
+  params.onEnter(rows[1]);
+  assert.equal(c.toPlayElement(rows[0]).homelab_resume_at, undefined);
+  const work = c.toPlayElement(rows[1]);
+  assert.equal(work.homelab_resume_at, 234);
+  assert.equal(work.homelab_resume_from_duration, 1200);
+  assert.equal(work.homelab_cursor.revision, 'before');
+  assert.equal(work.timeline.time, 0);
+  assert.equal(c.toPlayElement(rows[1]).homelab_resume_at, undefined);
+});
+
+for (const mismatch of ['episode', 'provider', 'profile', 'card', 'unknown']) test('provider menu never transfers progress to a mismatched ' + mismatch, async t => {
+  const h = setup(t), c = await providerMenu(h, mismatch === 'provider' ? {provider: 'other'} : mismatch === 'card' ? {card: 'tv_9'} : {});
+  const row = mismatch === 'unknown' ? {voice_name: 'Unknown'} : file(mismatch === 'episode' ? 8 : 7);
+  let params;
+  c.parse(seasons([2], [2]));
+  assert.equal(h.parsed.at(-1), undefined);
+  c.draw([row], {onRender() { params = this; }, onEnter() {}});
+  h.render();
+  if (mismatch === 'profile') h.profile('other');
+  else assert.equal(h.choices.kinobase?.episodes_view, undefined);
+  params.onEnter(row);
+  const work = c.toPlayElement(row);
+  assert.equal(work.homelab_resume_at, undefined);
+  assert.equal(work.homelab_cursor, undefined);
+  assert.equal(work.timeline.time, 50);
+});
+
+test('provider menu refreshes a backwards seek and the version together at Enter, once', async t => {
+  const h = setup(t), c = await providerMenu(h, {linked: true, observed: 100});
+  const row = file(7);
+  let params;
+  c.draw([row], {onRender() { params = this; }, onEnter() {}});
+  h.render();
+  const saved = {card: 'tv_42', season: 2, episode: 7, position: 58, duration: 900, revision: 'newer', observed: 200};
+  h.window.homelabContinue = {find: () => saved, cursor: (card, revision) => ({card, revision})};
+  params.onEnter(row);
+  saved.position = 345;
+  const work = c.toPlayElement(row);
+  assert.equal(work.homelab_resume_at, 58);
+  assert.equal(work.homelab_resume_from_duration, 900);
+  assert.equal(work.homelab_cursor.revision, 'newer');
+  params.onEnter(row);
+  assert.equal(c.toPlayElement(row).homelab_resume_at, undefined);
+});
+
+for (const count of [1, 2]) test('provider movie menu transfers time only for a single unambiguous row, count ' + count, async t => {
+  const {h} = movieSetup(t), c = await providerMenu(h, {card: 'movie_42'});
+  const rows = dubs().slice(0, count);
+  let params;
+  c.draw(rows, {onRender() { params = this; }, onEnter() {}});
+  h.render();
+  params.onEnter(rows.at(-1));
+  const work = c.toPlayElement(rows.at(-1));
+  assert.equal(work.homelab_resume_at, count === 1 ? 234 : undefined);
+  assert.equal(work.homelab_cursor?.revision, count === 1 ? 'before' : undefined);
+});
+
+test('manual Enter still resolves when the provider supplies no row element', async t => {
+  const h = setup(t, {noRowElement: true}), c = await providerMenu(h), row = file(7);
+  let params;
+  c.draw([row], {onRender() { params = this; }, onEnter(chosen) {
+    c.getFileUrl(chosen, () => h.L.Player.play(c.toPlayElement(chosen)));
+  }});
+  h.render(); params.onEnter(row); h.resolve();
+  assert.equal(h.work().homelab_resume_at, 234);
+});
+
+for (const swap of ['provider', 'list']) test('provider menu retires a delayed resolver when switching ' + swap, async t => {
+  const h = setup(t), c = await providerMenu(h), row = file(7);
+  let params;
+  c.draw([row], {onRender() { params = this; }, onEnter(chosen) {
+    h.starts.push(chosen);
+    c.getFileUrl(chosen, () => h.L.Player.play(c.toPlayElement(chosen)));
+  }});
+  h.render(); params.onEnter(row);
+  if (swap === 'provider') {
+    const loading = c.startSource();
+    h.L.Storage.set('active_balanser', 'other');
+    await loading;
+  } else {
+    c.draw([file(8)], {}); h.render();
+  }
+  h.resolve();
+  assert.equal(h.work(), null);
+  params.onEnter(row);
+  assert.equal(h.starts.length, 1, 'a stale Enter callback cannot reopen the old row');
+});
+
+for (const [label, list, expected] of [
+  ['season label', seasons([1, 'Сезон 2'], [2, 'Сезон 3']), 0],
+  ['URL', seasons([1, '', '/watch?s=2'], [2, '', '/watch?s=3']), 0],
+  ['s attribute', seasons([1, 'Сезон 3', '', 2], [2, 'Сезон 2', '', 3]), 0],
+  ['conflicting id', seasons([1, 'Сезон 3'], [2]), undefined],
+]) test('provider menu resolves season numbers with ' + label, async t => {
+  const h = setup(t), c = await providerMenu(h);
+  c.parse(list);
+  assert.equal(h.parsed.at(-1), expected);
+});
+
+test('provider menu seeks even if the voice is too long to persist', async t => {
+  const h = setup(t), row = file(7, 'x'.repeat(201));
+  h.run('mods/HomelabSync/continue.js');
+  const cursor = h.window.homelabContinue.cursor('tv_42');
+  const c = await providerMenu(h, {cursor, duration: 120, position: 58});
+  let params;
+  c.draw([row], {onRender() { params = this; }, onEnter() {}});
+  h.render(); params.onEnter(row);
+  const work = c.toPlayElement(row);
+  assert.equal(work.homelab_online, undefined);
+  assert.equal(work.homelab_cursor, cursor);
+  assert.equal(work.homelab_resume_at, 58);
+  h.start(work);
+  assert.equal(h.video().currentTime, 58);
+  h.videoEvent('timeupdate');
+  assert.equal(h.calls.some(call => call.options.method === 'POST'), false);
+});
 
 test('the season list opens at the newest season of the household', async t => {
   const h = setup(t);

@@ -101,6 +101,22 @@ function setup(t, options = {}) {
   };
 }
 
+test('opening a provider menu carries the selected episode and progress only in the live activity', async t => {
+  const h = setup(t, {deferred: true, browse: true}), cursor = {card: 'tv_42', revision: 'session-only'};
+  h.window.HomelabSources.browse({card: 'tv_42', season: 2, episode: 7, position: 234, duration: 1200}, h.movie, cursor);
+  h.openScreen();
+  await h.finish('/lite/events', [{balanser: 'one', name: 'One', show: true, url: '/lite/one'}]);
+  await h.finish('/lite/one', {rch: true});
+  h.fire(h.rows()[0], 'hover:enter');
+  const activity = h.L.Activity.active(), point = activity.homelab_provider;
+  assert.equal(activity.component, 'lampac');
+  assert.equal(activity.lampac_custom_select, 'one');
+  assert.deepEqual([point.card, point.provider, point.season, point.episode, point.position, point.duration], ['tv_42', 'one', 2, 7, 234, 1200]);
+  assert.equal(point.cursor, cursor);
+  assert.doesNotMatch(JSON.stringify(activity), /homelab_provider|session-only|position|duration/);
+  assert.match(h.notices.at(-1), /Выберите S2 E7/);
+});
+
 test('unknown-quality native sources remain reachable under a saved quality and identify the uncertainty', async t => {
   const h = setup(t, {quality: 1080});
   await h.finish('/lite/events', [{balanser: 'one', name: 'One', show: true, url: '/lite/one'}]);
@@ -123,13 +139,13 @@ for (const event of ['hover:hover', 'hover:touch']) test(`${event} freezes exist
 });
 
 test('native Watch season zero stays zero and the season list uses only actual metadata', t => {
-  const h = setup(t, {season: 0, movie: {seasons: [{season_number: 0, name: 'Спецвыпуски'}, {season_number: 2, name: 'Сезон 2'}]}}), c = h.L.Controller.controllers;
+  const h = setup(t, {season: 0, movie: {seasons: [{season_number: 0, episode_count: 7, name: 'Спецвыпуски'}, {season_number: 2, episode_count: 7, name: 'Сезон 2'}]}}), c = h.L.Controller.controllers;
   c.content.right(); assert.equal(h.setting('Сезон'), 'Спецвыпуски'); assert.equal(h.metadata.length, 0, 'known seasons are not asked again');
   h.fire(h.settingRow('Сезон'), 'hover:enter');
   assert.deepEqual(Array.from(h.select().items, item => item.value), [0, 2]);
-  h.select().onSelect(h.select().items[1]); assert.match(h.episodeChip().children[0].text(), /^Сезон 2 · Серия 1/);
+  h.select().onSelect(h.select().items[1]); assert.match(h.episodeChip().children[0].text(), /^S2 E1/);
   c.content.right(); h.fire(h.settingRow('Сезон'), 'hover:enter');
-  h.select().onSelect(h.select().items[0]); assert.match(h.episodeChip().children[0].text(), /^Спецвыпуски · Серия 1/);
+  h.select().onSelect(h.select().items[0]); assert.match(h.episodeChip().children[0].text(), /^S0 E1/);
   c.content.right(); h.fire(h.settingRow('Серия'), 'hover:enter');
   assert.equal(h.metadata.at(-1).url, 'tv/42/season/0');
 });
@@ -149,12 +165,12 @@ test('Right opens the parameters; arrows step the episode within the season and 
   const h = setup(t, {movie: {seasons: [{season_number: 1, episode_count: 3}, {season_number: 2, episode_count: 8}]}}), c = h.L.Controller.controllers;
   c.content.right(); assert.equal(h.L.Controller.enabled().name, 'homelab_common_settings');
   h.toSetting('Серия'); c.homelab_common_settings.right(); c.homelab_common_settings.right();
-  assert.equal(h.setting('Серия'), 'Серия 3');
-  c.homelab_common_settings.right(); assert.equal(h.setting('Серия'), 'Серия 3', 'stops at the last episode of the season');
-  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 1/, 'nothing is searched while the value is being picked');
+  assert.equal(h.setting('Серия'), 'S1 E3');
+  c.homelab_common_settings.right(); assert.equal(h.setting('Серия'), 'S1 E3', 'stops at the last episode of the season');
+  assert.match(h.episodeChip().children[0].text(), /^S1 E1/, 'nothing is searched while the value is being picked');
   const searches = h.parser.length;
   c.homelab_common_settings.back();
-  assert.equal(h.L.Controller.enabled().name, 'content'); assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 3/);
+  assert.equal(h.L.Controller.enabled().name, 'content'); assert.match(h.episodeChip().children[0].text(), /^S1 E3/);
   assert.equal(h.parser.length, searches + 1, 'closing the panel searches the new episode');
 });
 
@@ -641,7 +657,7 @@ test('«Обновить поиск» searches the episode picked in the panel; 
   assert.equal(h.L.Controller.enabled().name, 'homelab_common_settings', 'a held Left stops at the first episode');
   c.homelab_common_settings.right(); const searches = h.parser.length;
   h.fire(h.settingRow('Обновить поиск'), 'hover:enter');
-  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 2/); assert.equal(h.parser.length, searches + 1, 'one search, for the new episode');
+  assert.match(h.episodeChip().children[0].text(), /^S1 E2/); assert.equal(h.parser.length, searches + 1, 'one search, for the new episode');
   assert.equal(h.L.Controller.enabled().name, 'content');
 });
 
@@ -861,7 +877,7 @@ test('the hero offers a source choice and says which episode it resumes; the lis
   assert.equal(hero, h.rows()[0]); assert.equal(voice(hero), 'Studio B'); assert.equal(h.focused(), hero);
   assert.ok(isMine(hero));
   assert.equal(hero.find('.homelab-common-action').text(), 'Выбрать источник');
-  assert.equal(h.component.render().find('.homelab-common-part').text(), 'Сезон 1 · Серия 1');
+  assert.equal(h.component.render().find('.homelab-common-part').text(), 'S1 E1');
   assert.equal(hero.find('.homelab-common-time').text(), h.L.Utils.secondsToTime(700).replace(/^00:/, '') + ' · Осталось 12 мин');
   const played = [];
   h.window.HomelabOnlineResume = {select(row, movie, selection, quality, point) { played.push([row.provider, point?.position, point?.duration]); return true; }};
@@ -905,38 +921,131 @@ test('the whole season stays visible with the current episode, watched marks and
   const h = setup(t, {movie: {seasons: [{season_number: 1, episode_count: 10}]}, watching: {card: 'tv_42', kind: 'online', online: {provider: 'one', voice: 'X'}, season: 1, episode: 3, position: 600, duration: 1200}});
   const eps = () => h.component.render()[0].querySelectorAll('.homelab-common-ep');
   assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
-  assert.ok(eps()[0].classes.has('is-watched') && eps()[1].classes.has('is-watched') && !eps()[2].classes.has('is-watched'));
+  assert.ok(eps().every(node => !node.classes.has('is-watched')), 'an isolated resume point says nothing about earlier episodes');
   assert.ok(eps()[2].classes.has('is-current')); assert.equal(eps()[2].find('.homelab-common-ep-bar').attrs['style:width'], '50%');
   assert.equal(h.metadata.length, 0, 'known seasons are not asked');
   const searches = h.parser.length;
   h.fire(eps()[4], 'hover:enter');
-  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 5/); assert.equal(h.parser.length, searches + 1, 'OK on an episode searches it');
+  assert.match(h.episodeChip().children[0].text(), /^S1 E5/); assert.equal(h.parser.length, searches + 1, 'OK on an episode searches it');
   assert.equal(eps().length, 10);
   assert.equal(eps()[4].attrs['aria-current'], 'true');
-  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-eps-total')[0].text(), 'Серия 5 из 10');
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-eps-total')[0].text(), 'S1 E5 из 10');
   assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-eps-arrow').length, 0);
+});
+
+test('season progress refreshes in place on return and sync without changing the open page', t => {
+  const h = setup(t, {deferred: true, movie: {seasons: [{season_number: 1, episode_count: 40}]}});
+  let progress = {21: 100, 23: 20}, notify;
+  h.window.homelabContinue = {list: () => [], episodeProgress(card, season) {
+    assert.equal(card, 'tv_42'); assert.equal(season, 1); return progress;
+  }, subscribe(fn) { notify = fn; return () => { notify = null; }; }};
+  h.openScreen();
+  const view = h.component.render()[0], tiles = () => view.querySelectorAll('.homelab-common-ep');
+  h.fire(h.episodeChip(), 'hover:enter');
+  h.fire(view.querySelectorAll('.homelab-common-eps-arrow')[0], 'hover:enter');
+  const [first, skipped, partial] = tiles(), width = () => partial.find('.homelab-common-ep-bar').attrs['style:width'];
+  assert.equal(first.text(), '21'); assert.ok(first.hasClass('is-watched')); assert.ok(!skipped.hasClass('is-watched'));
+  assert.equal(width(), '20%');
+  h.L.Controller.collectionFocus(partial, view);
+  h.component.pause(); progress = {23: 55}; h.component.start();
+  assert.equal(width(), '55%'); assert.ok(!first.hasClass('is-watched'));
+  progress = {22: 90, 23: 8}; notify(); h.tick(200);
+  assert.ok(skipped.hasClass('is-watched')); assert.equal(width(), '8%');
+  assert.equal(h.focused(), partial); assert.equal(tiles()[0], first);
+  progress = {23: 100}; notify(); h.tick(200);
+  assert.ok(partial.hasClass('is-watched')); assert.equal(partial.querySelectorAll('.homelab-common-ep-bar').length, 0);
+  assert.equal(h.parser.length, 1); h.component.destroy(); assert.equal(notify, null);
+});
+
+test('the legacy Continue fallback marks only the completed episode when advance crosses a season', t => {
+  const h = setup(t, {movie: {seasons: [{season_number: 1, episode_count: 4}]}, season: 1, watching: {card: 'tv_42', season: 2, episode: 1, advance: {season: 1, episode: 4}}});
+  const tiles = h.component.render()[0].querySelectorAll('.homelab-common-ep');
+  assert.deepEqual(tiles.filter(node => node.hasClass('is-watched')).map(node => node.text()), ['4']);
 });
 
 test('without season metadata the strip asks it once and fills in the count', t => {
   const h = setup(t), eps = () => h.component.render()[0].querySelectorAll('.homelab-common-ep');
   assert.equal(h.metadata.length, 1); assert.equal(h.metadata[0].url, 'tv/42');
-  assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+  assert.deepEqual(eps().map(node => node.text()), ['1']);
   const counter = () => h.component.render()[0].querySelectorAll('.homelab-common-eps-total')[0].text();
-  assert.equal(counter(), 'Серия 1');
+  assert.equal(counter(), 'S1 E1 · Количество серий уточняется');
   h.metadata[0].done({id: 42, seasons: [{season_number: 1, episode_count: 4}]});
   assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4']);
-  assert.equal(counter(), 'Серия 1 из 4');
+  assert.equal(counter(), 'S1 E1 из 4');
   h.L.Controller.controllers.content.right(); assert.equal(h.metadata.length, 1, 'the parameters do not ask again');
+});
+
+test('the unknown strip shows only the current episode and retries once, then on explicit refresh', t => {
+  const h = setup(t, {watching: {card: 'tv_42', season: 2, episode: 7}});
+  const root = h.component.render()[0], episodes = () => root.querySelectorAll('.homelab-common-ep').map(node => node.text());
+  h.fire(h.episodeChip(), 'hover:enter');
+  assert.deepEqual(episodes(), ['7']);
+  assert.equal(root.querySelectorAll('.homelab-common-eps-arrow').length, 0);
+  h.L.Controller.controllers.content.left();
+  assert.equal(h.focused(), root.querySelectorAll('.homelab-common-season')[0]);
+  h.tick(5000); h.tick(1600);
+  assert.equal(h.metadata.length, 2);
+  h.metadata[0].done({id:42, seasons:[{season_number:2, episode_count:10}]});
+  h.metadata[1].done({id:43, seasons:[{season_number:2, episode_count:11}]});
+  h.tick(10000);
+  assert.equal(h.metadata.length, 2);
+  assert.deepEqual(episodes(), ['7']);
+  h.L.Controller.controllers.content.back();
+  h.fire(parametersButton(h), 'hover:enter');
+  h.fire(h.settingRow('Обновить поиск'), 'hover:enter');
+  assert.equal(h.metadata.length, 3);
+  h.metadata[2].done({id:42, seasons:[{season_number:2, episode_count:8}]});
+  assert.equal(episodes().length, 8);
+});
+
+test('Back dismisses a pending season menu but still accepts its metadata', t => {
+  const h = setup(t), root = h.component.render()[0];
+  h.fire(h.episodeChip(), 'hover:enter');
+  h.fire(root.querySelectorAll('.homelab-common-season')[0], 'hover:enter');
+  assert.equal(h.metadata.length, 1);
+  h.L.Controller.controllers.content.back();
+  h.metadata[0].done({id:42, seasons:[{season_number:1, episode_count:3}]});
+  assert.equal(h.select(), null);
+  assert.equal(root.querySelectorAll('.homelab-common-ep').length, 3);
+  assert.equal(h.focused(), h.episodeChip());
+});
+
+test('manual refresh bypasses cached counts and keeps the last good value on failure', t => {
+  const h = setup(t);
+  h.metadata[0].done({id:42, seasons:[{season_number:1, episode_count:6}]});
+  h.component.destroy(); h.openScreen();
+  function refresh() {
+    h.fire(parametersButton(h), 'hover:enter');
+    h.fire(h.settingRow('Обновить поиск'), 'hover:enter');
+  }
+  refresh(); h.metadata[1].fail();
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-ep').length, 6);
+  refresh(); h.metadata[2].done({id:42, seasons:[{season_number:1, episode_count:7}]});
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-ep').length, 7);
+});
+
+test('successful season counts are reused briefly for this title only', t => {
+  const h = setup(t);
+  h.metadata[0].done({id:42, seasons:[{season_number:1, episode_count:6}]});
+  h.component.destroy(); h.openScreen();
+  assert.equal(h.metadata.length, 1);
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-ep').length, 6);
+  h.component.destroy(); h.movie.id = 43; h.openScreen();
+  assert.equal(h.metadata[1].url, 'tv/43');
+  h.metadata[1].fail(); h.component.destroy(); h.tick(2000);
+  assert.equal(h.metadata.length, 2);
+  h.movie.id = 42; h.tick(901000); h.openScreen();
+  assert.equal(h.metadata.length, 3);
 });
 
 for (const count of [8, 30]) {
   test('late metadata restores focus after receiving ' + count + ' episodes', t => {
     const h = setup(t), root = h.component.render();
     h.fire(h.episodeChip(), 'hover:enter');
-    h.L.Controller.collectionFocus(root[0].querySelectorAll('.homelab-common-eps-arrow')[0], root);
+    h.L.Controller.collectionFocus(root[0].querySelectorAll('.homelab-common-ep')[0], root);
     h.metadata[0].done({id: 42, seasons: [{season_number: 1, episode_count: count}]});
     assert.ok(root[0].contains(h.focused()));
-    assert.equal(h.focused().text(), count === 8 ? '1' : '›');
+    assert.equal(h.focused().text(), '1');
   });
 }
 
@@ -964,15 +1073,15 @@ test('the episode shortcut expands and collapses without losing focus, including
   h.L.Controller.controllers.content.back();
   assert.equal(h.focused(), h.episodeChip());
   h.fire(h.episodeChip(), 'hover:enter');
+  h.metadata[0].done({id: 42, seasons: [{season_number: 1, episode_count: 12}]});
   h.L.Controller.collectionFocus(eps()[2], h.component.render()); h.fire(eps()[2], 'hover:enter');
-  assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 3/); assert.equal(h.focused(), h.episodeChip());
+  assert.match(h.episodeChip().children[0].text(), /^S1 E3/); assert.equal(h.focused(), h.episodeChip());
   h.parser.at(-1).done({Results: [{Title: 'Series S01 720p', Link: 'magnet:a', Tracker: 'T'}]}); h.tick(150);
   assert.equal(h.focused(), h.rows()[0], 'its results bring the focus to the hero');
   h.fire(h.episodeChip(), 'hover:enter');
   const season = () => h.component.render()[0].querySelectorAll('.homelab-common-season')[0];
   h.L.Controller.collectionFocus(season(), h.component.render()); h.fire(season(), 'hover:hover');
-  h.metadata[0].done({id: 42, seasons: [{season_number: 1, episode_count: 12}]});
-  assert.equal(h.focused(), season(), 'the redrawn season button takes the focus');
+  assert.equal(h.focused(), season());
   h.parser.at(-1).done({Results: [{Title: 'Series S01 1080p', Link: 'magnet:b', Tracker: 'T'}]}); h.tick(150);
   assert.equal(h.focused(), season(), 'once the user moved, results do not pull focus away');
 });
@@ -1037,7 +1146,7 @@ test('page controls stay within the season and only OK starts a search', t => {
   assert.equal(h.focused().text(), '40');
   assert.equal(h.parser.length, searches);
   h.fire(h.focused(), 'hover:enter');
-  assert.match(h.episodeChip().children[0].text(), /Серия 40/);
+  assert.match(h.episodeChip().children[0].text(), /E40/);
   assert.equal(h.parser.length, searches + 1);
 });
 
@@ -1451,7 +1560,7 @@ test('browse paints cached details immediately and starts a single search after 
   assert.equal(h.L.Controller.controllers.content.invisible, true, 'empty picker must clear Enter on the old poster');
   const view = h.component.render()[0];
   assert.equal(view.querySelectorAll('.homelab-common-heading')[0].text(), 'Series');
-  assert.match(view.querySelectorAll('.homelab-common-part')[0].text(), /Сезон 2 · Серия 7/);
+  assert.match(view.querySelectorAll('.homelab-common-part')[0].text(), /S2 E7/);
   assert.equal(view.querySelectorAll('.homelab-common-skeleton').length, 4);
   h.metadata[0].done({...h.movie, name: 'Updated', external_ids: {imdb_id: 'tt42'}});
   await flush(); h.tick(5100); await flush();
@@ -1643,4 +1752,177 @@ test('a different profile cannot seek from the previous torrent playlist', t => 
   play(playlist[0]);
   assert.equal(original.timeline.time, 0);
   assert.equal(h.video().currentTime, 0);
+});
+
+function httpTorrent(t, info = {}) {
+  const h = setup(t, {deferred:true, browse:true}), requests = [], opens = [], backs = [];
+  const link = 'https://example.test/download/fixture.torrent', hash = 'a'.repeat(40);
+  const target = {card:'tv_42', season:1, episode:7, position:660, duration:1800};
+  h.window.HomelabSources.browse(target, h.movie, {card:'tv_42', revision:'r1'});
+  h.openScreen();
+  const nativeHash = h.L.Torserver.hash = (params, success) => { requests.push({params, success}); };
+  const nativeFiles = h.L.Torserver.files = (key, success) => success({hash:key,file_stats:pendingFiles});
+  let pendingFiles;
+  h.L.Torrent = {
+    back(fn) { backs.push(fn); },
+    start(release, movie) {
+      // The native connected callback forwards the exact server movie to Torserver.hash.
+      opens.push(() => h.L.Torserver.hash({link:release.Link, data:{movie}}, () => {}));
+    }
+  };
+  h.parser[0].done({Results:[{Title:'Series S01 720p', Link:link, hash:'title-hash', Seeders:10, info:{voices:['LostFilm','AniLibria']}, ...info}]});
+  h.tick(150);
+  function open() {
+    h.fire(h.rows().find(row => voice(row) === 'AniLibria'), 'hover:enter');
+    h.pick();
+  }
+  function files(torrent_hash = hash, episodes = [7,8]) {
+    pendingFiles = episodes.map((episode, i) => ({id:i+1, path:'Series.S01E0'+episode+'.mkv'}));
+    h.L.Torserver.files(torrent_hash, () => {});
+    return pendingFiles;
+  }
+  function render(torrent_hash = hash, episodes = [7,8], stats = files(torrent_hash, episodes)) {
+    const playlist = [], movie = h.L.Activity.active().movie, items = stats.slice();
+    for (const [i, element] of items.entries()) {
+      Object.assign(element, {season:1, episode:episodes[i], torrent_hash, card:{...movie}, timeline:{time:0}});
+      playlist.push({...element}); element.playlist = playlist;
+      h.emit('torrent_file',{type:'render', element, items, params:{movie,files:stats}});
+    }
+    return items;
+  }
+  open();
+  return {h, nativeHash, nativeFiles, link, hash, open, opens, backs, requests, files, render};
+}
+
+test('HTTP torrent confirms the actual hash for this launch without duplicating native requests', t => {
+  const {h, nativeHash, link, hash, opens, requests, render} = httpTorrent(t);
+  h.L.Torserver.hash({link, data:{movie:h.movie}}, () => {});
+  requests[0].success({hash:'c'.repeat(40)});
+  opens[0]();
+  assert.equal(h.L.Torserver.hash, nativeHash);
+  assert.equal(requests.length, 2);
+  requests[1].success({hash:hash.toUpperCase()});
+  const [picked, next] = render();
+  for (const file of [picked, picked.playlist[0]]) {
+    assert.equal(file.homelab_resume_at, 660);
+    assert.equal(file.homelab_torrent_voice.hash, hash);
+    assert.equal(file.homelab_cursor.revision,'r1');
+    assert.doesNotMatch(JSON.stringify(file), /example\.test/);
+  }
+  assert.equal(next.homelab_resume_at, undefined);
+  assert.equal(h.notices.length, 0);
+});
+
+for (const reason of ['mismatched hash','unknown hash','duplicated episode','different episode']) {
+  test('HTTP torrent keeps manual selection on '+reason, t => {
+    const {h, hash, opens, requests, render} = httpTorrent(t, {InfoHash:'a'.repeat(40)});
+    opens[0]();
+    const actual = reason === 'mismatched hash' ? 'b'.repeat(40) : hash;
+    requests[0].success({hash:reason === 'unknown hash' ? 'invalid' : actual});
+    const rows = render(actual, reason === 'duplicated episode' ? [7,7] : reason === 'different episode' ? [8,9] : [7,8]);
+    for (const file of rows.concat(rows[0].playlist)) {
+      assert.equal(file.homelab_resume_at, undefined);
+      assert.equal(file.homelab_torrent_voice, undefined);
+    }
+    assert.equal(h.notices.filter(text => /вручную/.test(text)).length, 1);
+  });
+}
+
+test('HTTP torrent ignores a late result, a superseded Back and a different render hash', t => {
+  const {hash, open, opens, requests, render, backs} = httpTorrent(t);
+  opens[0](); open(); opens[1]();
+  requests[1].success({hash});
+  requests[0].success({hash:'b'.repeat(40)});
+  backs[0]();
+  assert.equal(render('b'.repeat(40))[0].homelab_resume_at, undefined);
+  assert.equal(render()[0].homelab_resume_at, 660);
+  backs[1]();
+  assert.equal(render()[0].homelab_resume_at, undefined);
+});
+
+test('HTTP torrent cancellation before the server connects restores native hash lookup', t => {
+  const {h, nativeHash, backs} = httpTorrent(t);
+  backs[0]();
+  assert.equal(h.L.Torserver.hash, nativeHash);
+});
+
+for (const action of ['timeout','destroy','foreign wrapper']) test('HTTP hash observer cleanup: '+action, t => {
+  const {h, nativeHash, backs, requests, link} = httpTorrent(t);
+  const observer = h.L.Torserver.hash;
+  assert.notEqual(observer, nativeHash);
+  if (action === 'foreign wrapper') {
+    const other = h.L.Torserver.hash = (...args) => observer(...args);
+    backs[0]();
+    assert.equal(h.L.Torserver.hash, other);
+    h.L.Torserver.hash({link, data:{movie:h.movie}}, () => {});
+    assert.equal(requests.length, 1);
+  } else {
+    if (action === 'timeout') h.tick(7100);
+    else h.component.destroy();
+    assert.equal(h.L.Torserver.hash, nativeHash);
+  }
+});
+
+test('HTTP hash response cannot resume after switching profile', t => {
+  const {h, hash, opens, requests, render} = httpTorrent(t);
+  opens[0](); h.profile('other');
+  requests[0].success({hash});
+  const first = render()[0];
+  assert.equal(first.homelab_resume_at, undefined);
+  assert.equal(first.homelab_torrent_voice, undefined);
+});
+
+test('HTTP hash identity stays pinned after a duplicate server reply', t => {
+  const {hash, opens, requests, render} = httpTorrent(t, {InfoHash:'a'.repeat(40)});
+  opens[0](); requests[0].success({hash}); requests[0].success({hash:'b'.repeat(40)});
+  assert.equal(render()[0].homelab_resume_at,660);
+});
+
+test('late season lookup from A cannot adopt the global hash of HTTP torrent B', t => {
+  const {h, hash, nativeFiles, open, opens, requests, files, render, backs} = httpTorrent(t);
+  opens[0](); requests[0].success({hash});
+  const old = files();
+  assert.equal(h.L.Torserver.files, nativeFiles);
+  backs[0](); open(); opens[1]();
+  const next = 'b'.repeat(40);
+  requests[1].success({hash:next});
+  const active = files(next);
+  const stale = render(next, [7,8], old)[0];
+  assert.equal(stale.homelab_cursor, undefined);
+  assert.equal(stale.homelab_resume_at, undefined);
+  assert.equal(stale.homelab_torrent_voice, undefined);
+  assert.equal(render(next, [7,8], active)[0].homelab_resume_at, 660);
+});
+
+test('HTTP torrent restores the files observer on Back and ignores a different file list', t => {
+  const {h, hash, nativeFiles, opens, requests, files, backs} = httpTorrent(t);
+  opens[0](); requests[0].success({hash});
+  files('c'.repeat(40));
+  assert.notEqual(h.L.Torserver.files, nativeFiles);
+  backs[0]();
+  assert.equal(h.L.Torserver.files, nativeFiles);
+});
+
+for (const path of ['Series.S01E07.E08.mkv','S01E07.S01E08.mkv','Series.S01E07 & E08.mkv','Series.S01E07.SAMPLE.mkv','Trailers/S01E07.mkv','Series.S01E07.1080p.mkv']) {
+  test('HTTP file disambiguation: ' + path, t => {
+    const {h, hash, opens, requests, files, render} = httpTorrent(t);
+    opens[0](); requests[0].success({hash});
+    const stats = files();
+    stats[0].path = path;
+    const work = render(hash, [7,8], stats)[0], safe = path.includes('1080p');
+    assert.equal(work.homelab_resume_at, safe ? 660 : undefined);
+    assert.equal(!!work.homelab_torrent_voice, safe);
+    assert.equal(h.notices.length, safe ? 0 : 1);
+  });
+}
+
+test('Continue can look up the same HTTP hash without claiming the pending native file list', t => {
+  const {h, nativeFiles, hash, opens, requests, render} = httpTorrent(t);
+  opens[0](); requests[0].success({hash});
+  let lookup = false;
+  h.L.Torserver.files(hash, () => { lookup = true; }, () => {});
+  assert.equal(lookup,true);
+  assert.notEqual(h.L.Torserver.files, nativeFiles);
+  assert.equal(render()[0].homelab_resume_at, 660);
+  assert.equal(h.L.Torserver.files, nativeFiles);
 });

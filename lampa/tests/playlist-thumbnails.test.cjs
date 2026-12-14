@@ -293,6 +293,30 @@ test('the Next card shows the episode name without the number prefix', t => {
   assert.equal(title.text(), 'Когда-нибудь');
 });
 
+test('compact episode labels survive Next and do not repeat in playlist metadata', t => {
+  const h = lampa(t);
+  const title = h.L.PlayerPanel.render().find('.player-next__episode-title');
+  title.text('S1 E2 · Story');
+  h.playlist[1].title = 'S1 E2 · Story';
+  h.lampacStart(); h.tick(0);
+  assert.equal(title.text(), 'S1 E2 · Story');
+  const row = openCinema(h).rows[1];
+  assert.equal(row.find('.selectbox-item__title').text(), 'Story');
+  assert.match(row.find('.homelab-playlist-meta').text(), /^S1 E2(?: · |$)/);
+});
+
+test('older special titles preserve season zero and movie titles are left alone', t => {
+  const h = lampa(t);
+  h.playlist[1] = {url:'special', title:'Спецвыпуск 3 · Bonus', card:h.playlist[0].card};
+  h.playlist[2] = {url:'movie', title:'E5 · Film', card:{id:99, title:'E5 · Film'}};
+  h.lampacStart();
+  const {rows} = openCinema(h);
+  assert.equal(rows[1].find('.selectbox-item__title').text(), 'Bonus');
+  assert.match(rows[1].find('.homelab-playlist-meta').text(), /^S0 E3/);
+  assert.equal(rows[2].find('.selectbox-item__title').text(), 'E5 · Film');
+  assert.equal(rows[2].find('.homelab-playlist-meta').text(), '');
+});
+
 test('the playing item is found through its quality map when titles do not help', t => {
   const h = lampa(t), card = h.playlist[0].card;
   const list = [1, 2, 3].map(n => ({url: 'master-' + n, title: 'Same', card}));
@@ -363,7 +387,7 @@ test('cinema keeps native selection, jumps seasons and only loads frames around 
   assert.equal(rows[150].find('.homelab-playlist-image').attr('src'), undefined);
   html.find('.homelab-playlist-season').trigger('hover:enter');
   assert.equal(rows[150].find('.homelab-playlist-image').attr('src'), '/frame-150');
-  assert.match(rows[150].find('.homelab-playlist-meta').text(), /Сезон 2 · Серия 1/);
+  assert.match(rows[150].find('.homelab-playlist-meta').text(), /S2 E1/);
   h.L.Select.listener.send('hide', {active});
   assert.ok(!html.hasClass('homelab-playlist'));
   active.onSelect(active.items[150]);
@@ -378,7 +402,7 @@ test('spoiler protection masks unwatched titles and stills while keeping progres
   h.playlist[2].timeline = {percent: 98};
   h.lampacStart(); h.stills(0, all);
   const {rows, toggle} = openCinema(h);
-  assert.equal(rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  assert.equal(rows[1].find('.selectbox-item__title').text(), 'S1 E2');
   assert.equal(rows[1].find('.homelab-playlist-image').attr('src'), undefined);
   assert.equal(rows[2].find('.homelab-playlist-image').attr('src'), '/image/three.jpg');
   toggle.trigger('hover:enter');
@@ -395,7 +419,7 @@ test('spoiler fallback is profile specific and removes already loaded frames', t
   view.toggle.trigger('hover:enter');
   assert.equal(view.rows[1].find('.homelab-playlist-image').attr('src'), undefined);
   h.L.Select.listener.send('hide', {active: view.active});
-  assert.equal(openCinema(h).rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  assert.equal(openCinema(h).rows[1].find('.selectbox-item__title').text(), 'S1 E2');
   h.profile('other');
   assert.equal(openCinema(h).rows[1].find('.selectbox-item__title').text(), 'Episode 2');
 });
@@ -475,7 +499,7 @@ test('timeline-only numbering resolves repeated titles, native Next, TMDB stills
   assert.equal(h.renders.at(-1), '/image/nine.jpg');
   const {rows, html, active} = openCinema(h);
   assert.ok(active.items[1].selected);
-  assert.match(rows[0].find('.homelab-playlist-meta').text(), /Сезон 3 · Серия 7/);
+  assert.match(rows[0].find('.homelab-playlist-meta').text(), /S3 E7/);
   assert.equal(rows[2].find('.homelab-playlist-image').attr('src'), '/image/nine.jpg');
   assert.match(html.find('.homelab-playlist-season').text(), /4/);
   assert.equal(h.lookups[1].seasons[0], 4);
@@ -494,7 +518,7 @@ test('reopening a playlist under another owner never reveals the old timeline or
   b.active.onSelect(b.active.items[1]);
   assert.ok(!b.rows.some(row => row.hasClass('homelab-playlist-item--watched')));
   assert.ok(!b.active.items.some(item => item.selected));
-  assert.equal(b.rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  assert.equal(b.rows[1].find('.selectbox-item__title').text(), 'S1 E2');
   assert.equal(b.rows[1].find('.homelab-playlist-image').attr('src'), undefined);
   assert.ok(h.L.PlayerPanel.render().find('.player-next').hasClass('homelab-playlist-mask'));
   h.profile('a');
@@ -554,7 +578,7 @@ test('a bonus keeps its own title and frame without disabling episode spoiler pr
   h.playlist.push(bonus);
   h.lampacStart(); h.stills(0, all);
   const {active, rows, html} = openCinema(h);
-  assert.equal(rows[1].find('.selectbox-item__title').text(), 'Серия 2');
+  assert.equal(rows[1].find('.selectbox-item__title').text(), 'S1 E2');
   assert.equal(rows[1].find('.homelab-playlist-image').attr('src'), undefined);
   assert.equal(rows[4].find('.selectbox-item__title').text(), 'EXTRA');
   assert.equal(rows[4].find('.homelab-playlist-meta').text(), '');

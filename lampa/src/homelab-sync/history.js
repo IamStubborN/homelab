@@ -40,7 +40,7 @@
   var panel, nextOptions = {}, metadata = {}, cachedPages = {}, cacheScope = '';
   var icon = '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3a9 9 0 1 1-8.5 12h2.2A7 7 0 1 0 5 10h3l-4 4-4-4h3a9 9 0 0 1 9-7m-1 4h2v5l4 2-1 1.7-5-3z"/></svg>';
   function label(value) { return $('<div></div>').text(value); }
-  // Same wording as the Continue row: «С1 · Е29 · осталось 12 мин», «вчера».
+  // Same wording as the Continue row: «S1 E29 · осталось 12 мин», «вчера».
   var DAY = 86400000, MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
   function plural(n, forms) { var a = Math.abs(n) % 100, b = a % 10; return forms[a > 10 && a < 20 ? 2 : b === 1 ? 0 : b > 1 && b < 5 ? 1 : 2]; }
   function daysAgo(stamp) {
@@ -64,7 +64,7 @@
   function dayTitle(stamp) { var days = daysAgo(stamp); return days <= 0 ? 'Сегодня' : days === 1 ? 'Вчера' : calendar(stamp); }
   function clock(stamp) { var date = new Date(stamp); return date.getHours() + ':' + ('0' + date.getMinutes()).slice(-2); }
   // @include shared/remaining.js
-  function episodeLabel(season, episode) { return +season === 0 ? 'Спецвыпуск ' + episode : 'С' + season + ' · Е' + episode; }
+  // @include shared/episode-label.js
   function percentOf(row) { var value = row.duration > 0 ? row.position / row.duration * 100 : +row.percent || 0; return Math.round(Math.max(0, Math.min(100, value)) * 10) / 10; }
   function stateText(row) { var percent = percentOf(row); return percent >= 90 ? 'просмотрено' : row.duration > 0 ? remaining(row.position, row.duration) : Math.round(percent) + '%'; }
   var PAGE = 20;
@@ -311,7 +311,7 @@
     return list.sort(function (a, b) { return b.watched_at - a.watched_at; }).map(function (event) {
       var name = episodeKey(event), row = event.row;
       var identity = event.id != null ? 'cub_' + event.id : row ? 'position_' + name + '/' + (row.id || row.hash) : 'watch_' + key(event);
-      return {id: identity, day: dayTitle(event.watched_at), title: name === 'movie' ? 'Просмотр' : episodeLabel(event.season, event.episode),
+      return {id: identity, day: dayTitle(event.watched_at), title: episodeLabel(event.season, event.episode) || 'Просмотр',
         time: clock(event.watched_at), text: row ? capital(stateText(row)) : '', percent: row ? percentOf(row) : 0};
     });
   }

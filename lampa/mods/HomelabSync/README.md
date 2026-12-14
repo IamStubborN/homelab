@@ -100,7 +100,7 @@ Closing Lampa before that retry can lose a pending change.
   the latest resume position, even when its label stays the same.
   Background polls repaint the progress line of shown cards in place, so TV
   focus, scroll and loaded pages are kept; new cards appear on the next visit.
-  Cards show the newest position in Continue wording («С1 · Е20 · осталось
+  Cards show the newest position in Continue wording («S1 E20 · осталось
   12 мин»), the watched-episode count with relative time («вчера») and a poster
   progress bar. The per-card panel groups events under day headers («Сегодня»,
   «Вчера», «5 ноября») with the clock time; the newest event of each episode
@@ -137,7 +137,7 @@ row. A torrent continuation finds that episode in the same release; online keeps
 the provider/voice within the season.
 
 Each tile is drawn from the cached record alone (no request): a poster progress
-bar, «С1 · Е29 · осталось 12 мин» (or «Следующая: Е30» once the previous episode
+bar, «S1 E29 · осталось 12 мин» (or «Следующая: S1 E30» once the previous episode
 is past 90%), a source badge (online provider or «Торрент») and relative time
 («вчера», «3 дня назад») with the year. The focus overlay lists up to five
 episodes from the current one: the current episode is highlighted with its
@@ -158,6 +158,10 @@ On return, during sync and before launch, the picker checks the same profile,
 title and episode for updated progress, including deliberate backward seeks.
 The initial torrent seek is shared by the file and its playlist copy and
 consumed once. Later playlist selections follow the episode timeline.
+For HTTP torrent links, the picker verifies the native TorrServer add response
+and its file list before passing a seek or voice selection to one matching
+file and its playlist copy. Ambiguous files, samples and multi-episode releases
+require manual selection.
 
 The open history panel follows Continue updates and keeps the selected action.
 When a different episode arrives during selection, confirm the updated episode

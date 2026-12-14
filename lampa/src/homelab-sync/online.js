@@ -42,6 +42,8 @@
   }
   function cancel() { if (pending) { pending.cancelled = true; clearTimeout(pending.timer); pending = null; } }
   // @include shared/quality.js
+  // @include shared/episode-label.js
+  // @include shared/episode-prefix.js
   // Any key, click or touch in the opened component hands control to the user.
   function interrupted() {
     var intent = pending;
@@ -58,6 +60,12 @@
   }
   function sameFile(item, file) {
     return item.card.indexOf('movie_') === 0 || Number.isInteger(file.season) && file.season >= 0 && Number.isInteger(file.episode) && file.episode > 0 && file.season === item.season && file.episode === item.episode;
+  }
+  function setPosition(work, position, duration) {
+    if (!Number.isFinite(position)) return;
+    work.homelab_resume_at = position;
+    if (duration > 0) work.homelab_resume_from_duration = duration;
+    if (work.timeline) { work.timeline.percent = 0; work.timeline.time = 0; }
   }
   function wrap() {
     var Original = L.Component.get('lampac');
@@ -82,6 +90,29 @@
       }
       var playedFiles = typeof WeakMap === 'function' ? new WeakMap() : null;
       var selection = null, specials = null, disposed = false, requestId = 0, resolveTimer, afterMenu, drawn = null, rows = [], lastPlayed = null;
+      // «Общий» can open a provider without a known voice. This request is
+      // never an autoplay intent. Only the user's first explicit Enter owns it.
+      var menu = object.homelab_provider;
+      if (menu) delete object.homelab_provider;
+      function currentMenu(target) {
+        var movie = object.movie;
+        return target && !disposed && movie && target.scope === sync.scope() && L.Activity.active() === object &&
+          target.provider === provider && target.card === (movie.name ? 'tv_' : 'movie_') + movie.id;
+      }
+      function menuTarget(file, api) {
+        if (!currentMenu(menu) || !drawn || drawn.indexOf(file) < 0 || file.similar || file.method === 'link' || !sameFile(menu, file)) return null;
+        // A movie page can contain separate parts of a collection. In a
+        // provider-only menu we have no row identity to distinguish them.
+        if (!object.movie.name && (drawn.length !== 1 || file.episode > 0)) return null;
+        // Re-read Continue at Enter, then pin time and predecessor together
+        // for the whole resolver delay, even when the viewer sought backwards.
+        if (!menu.linked || !api || typeof api.find !== 'function') return menu;
+        var saved = api.find(menu.card);
+        if (!saved || saved.card !== menu.card || saved.advance || !sameFile(menu, saved)) return null;
+        if (saved.observed && menu.observed && saved.observed < menu.observed) return menu;
+        return Object.assign({}, menu, {position: saved.position, duration: saved.duration,
+          cursor: typeof api.cursor === 'function' ? api.cursor(saved.card, saved.revision) : null});
+      }
       var prefetchOwner = {scope: sync.scope(), active: true};
       function retirePlaylist() {
         cancelSpecial();
@@ -146,8 +177,9 @@
         return best;
       }
       function openAtNewest() {
-        var last = newest(); if (!last) return;
-        seen = Math.max(seen, last.at); place = last.season + ':' + last.episode;
+        if (menu && (!currentMenu(menu) || !object.movie.name || !drawn || !drawn.some(function (file) { return sameFile(menu, file); }))) return;
+        var last = menu || newest(); if (!last) return;
+        seen = Math.max(seen, last.at || 0); place = last.season + ':' + last.episode;
         var choice = comp.getChoice(provider) || {}, view = Object.assign({}, choice.episodes_view || {});
         if (view[last.season] === last.episode) return;
         view[last.season] = last.episode;
@@ -156,23 +188,28 @@
       // Lampac picks the season by its position in the provider's season list, stored per device.
       // Before it reads that choice, point it at the household's newest season. A Continue launch
       // brings its own season, and a season picked in the filter loads its episodes directly.
-      // Lampac's own «s» attribute first, then the provider's season id, the title, the url.
+      // Season ids can be opaque, even a small integer. Use them only when
+      // the list's explicit season numbers do not contradict that numbering.
       function seasonOf(item) {
         if (Number.isInteger(item.season)) return item.season;
-        if (Number.isInteger(item.id) && item.id >= 0 && item.id < 1000) return item.id;
         var title = String(item.name || item.text || ''), match = /^\s*(\d+)\s*сезон/i.exec(title) || /(?:сезон|season)\s*(\d+)/i.exec(title) || /[?&]s=(\d+)(?:&|$)/.exec(String(item.url || ''));
         return match ? +match[1] : null;
       }
+      function seasonId(item) { return Number.isInteger(item.id) && item.id >= 0 && item.id < 1000 ? item.id : null; }
       // Once per opened list: a later season list (a voice switch, a replay) keeps a season picked here.
       var seasonPlaced = false;
       function openSeason(str) {
         if (seasonPlaced || intent && !intent.finished && !intent.cancelled || typeof comp.parseJsonDate !== 'function') return;
+        if (menu && (!currentMenu(menu) || !object.movie.name || manual)) return;
         var items = comp.parseJsonDate(str, '.videos__item');
         if (!Array.isArray(items) || items.length < 2 || items.some(function (item) { return !item || item.method !== 'link' || item.similar; })) return;
         seasonPlaced = true;
-        var seasons = items.map(seasonOf), last = newest();
+        var seasons = items.map(seasonOf), last = menu || newest();
+        if (!seasons.some(function (value, i) { return value !== null && seasonId(items[i]) !== null && seasonId(items[i]) !== value; })) {
+          seasons = seasons.map(function (value, i) { return value === null ? seasonId(items[i]) : value; });
+        }
         // A special the provider does not list: go by the newest regular episode.
-        if (last && seasons.indexOf(last.season) < 0 && last.season === 0) last = newest(true);
+        if (!menu && last && seasons.indexOf(last.season) < 0 && last.season === 0) last = newest(true);
         var index = last ? seasons.indexOf(last.season) : -1;
         if (index < 0 || seasons.lastIndexOf(last.season) !== index) return;
         var choice = comp.getChoice(provider) || {};
@@ -189,10 +226,10 @@
         if (disposed) return;
         if (sync.scope() !== seenScope) {
           retirePlaylist();
-          seenScope = sync.scope(); seen = 0; place = ''; manual = false; selection = null;
+          seenScope = sync.scope(); seen = 0; place = ''; manual = false; selection = null; menu = null;
           if (intent) { intent.cancelled = true; intent.armed = false; clearTimeout(intent.timer); }
         }
-        if (manual || L.Activity.active() !== object || L.Player.opened()) return;
+        if (menu || manual || L.Activity.active() !== object || L.Player.opened()) return;
         // Leave the list alone while a menu or filter is over it; the next pull retries.
         if (!L.Controller.enabled || L.Controller.enabled().name !== 'content') return;
         var last = newest(); if (!last || last.at <= seen) return;
@@ -270,7 +307,7 @@
           }
           function offerRecovery() {
             if (!current()) return;
-            var title = 'Спецвыпуск ' + file.episode + ' недоступен', picker = window.HomelabSources;
+            var title = 'Спецвыпуск ' + episodeLabel(0, file.episode) + ' недоступен', picker = window.HomelabSources;
             if (!L.Select || typeof L.Select.show !== 'function') return L.Noty.show(title);
             if (L.Select.opened && L.Select.opened()) {
               var events = L.Select.listener;
@@ -346,7 +383,13 @@
         });
       }
       comp.startSource = function () {
-        return Promise.resolve(source.apply(comp, arguments)).then(function (result) { provider = L.Storage.get('active_balanser', ''); return result; });
+        selection = null; drawn = null; rows = [];
+        return Promise.resolve(source.apply(comp, arguments)).then(function (result) {
+          provider = L.Storage.get('active_balanser', '');
+          if (selection && selection.provider !== provider) selection = null;
+          if (menu && menu.provider !== provider) menu = null;
+          return result;
+        });
       };
       comp.toPlayElement = function (file) {
         var work = play.apply(comp, arguments), movie = object.movie, choice = comp.getChoice(provider);
@@ -357,8 +400,13 @@
         // Record the row position for a later resume (never its resolver url).
         var position = movie && !movie.name && drawn ? drawn.indexOf(file) : -1;
         if (position >= 0) identity.match = {index: position, count: drawn.length, text: movieText(file, movie).slice(0, 200), translate: clean(file.translate).slice(0, 200), voice_name: clean(file.voice_name).slice(0, 200)};
-        if (movie && Number.isInteger(movie.id) && ['tmdb', 'cub'].indexOf(movie.source || 'tmdb') >= 0 && valid(identity)) {
-          work.card = movie; work.homelab_online = identity;
+        var point = selection && selection.file === file && selection.menu;
+        var canSave = valid(identity), canSeek = currentMenu(point) && sameFile(point, file);
+        if (movie && Number.isInteger(movie.id) && ['tmdb', 'cub'].indexOf(movie.source || 'tmdb') >= 0 && (canSave || canSeek)) {
+          work.card = movie;
+          // A long voice name cannot be saved, but explicit playback can
+          // still seek once without inventing a truncated online identity.
+          if (canSave) work.homelab_online = identity;
           if (movie.name && playedFiles) playedFiles.set(work, file);
           // Lampac builds the whole playlist after resolving the chosen row.
           if (selection && selection.cursor) hide(work, 'homelab_cursor', selection.cursor);
@@ -367,15 +415,15 @@
           if (specialSupport && movie.name && special(file) && specials && specials.files.indexOf(file) >= 0) {
             work.timeline = specialRoad(file); rememberSpecial(work, file, specials);
           }
+          if (canSeek) {
+            selection.menu = null;
+            if (point.position > 0) setPosition(work, point.position, point.duration);
+          }
           if (intent && !intent.positionApplied && sameFile(intent.item, file) && intent.chosen === file &&
             (intent.opening && live(intent, object) || intent.armed && sync.scope() === intent.scope && L.Activity.active() === object)) {
             intent.positionApplied = true;
             if (intent.cursor) hide(work, 'homelab_cursor', intent.cursor);
-            if (Number.isFinite(intent.item.position)) {
-              work.homelab_resume_at = intent.item.position;
-              if (intent.fromDuration > 0) work.homelab_resume_from_duration = intent.fromDuration;
-              if (work.timeline) { work.timeline.percent = 0; work.timeline.time = 0; }
-            }
+            setPosition(work, intent.item.position, intent.fromDuration);
           }
         }
         // A resolver row keeps its source so the next episode can be fetched ahead (see prefetch below).
@@ -383,18 +431,30 @@
         // Native rows show only the TMDB episode name; the player and its
         // playlist also need the number.
         if (movie && movie.name && Number.isInteger(file.episode) && file.episode > 0 && typeof work.title !== 'function') {
-          var label = (file.season === 0 ? 'Спецвыпуск ' : 'Серия ') + file.episode, text = String(work.title || '').trim();
-          if (!new RegExp('(^|\\D)' + file.episode + '(\\D|$)').test(text)) work.title = text ? label + ' · ' + text : label;
+          var text = String(work.title || '').trim(), prefix = episodePrefix(text);
+          var season = file.season;
+          if (prefix && prefix.episode === file.episode && (prefix.season === null || season == null || prefix.season === +season)) {
+            if (season == null) season = prefix.season;
+            text = prefix.name;
+          }
+          var label = episodeLabel(season, file.episode);
+          work.title = text ? label + ' · ' + text : label;
         }
         return work;
       };
+      function inCurrentDraw(file) {
+        // Older providers can omit onRender or call it without the row element.
+        if (!rows.length) return drawn && drawn.indexOf(file) >= 0;
+        return rows.some(function (row) { return row.file === file; });
+      }
       comp.getFileUrl = function (file, callback) {
         cancelSpecial();
         var args = Array.prototype.slice.call(arguments), guarded = intent && !intent.cancelled && intent.opening && !intent.finished;
         var chosen = selection && selection.file === file ? selection : null;
         if (guarded || chosen) args[1] = function () {
           if (guarded && !live(intent, object)) return;
-          if (chosen && (disposed || selection !== chosen || chosen.scope !== sync.scope() || L.Activity.active() !== object)) return;
+          if (chosen && (disposed || selection !== chosen || chosen.provider !== provider || chosen.scope !== sync.scope() ||
+            L.Activity.active() !== object || !inCurrentDraw(file) || chosen.menu && !currentMenu(chosen.menu))) return;
           callback.apply(this, arguments);
         };
         return resolve.apply(comp, args);
@@ -416,13 +476,14 @@
         };
       }
       comp.draw = function (items, params) {
-        retirePlaylist(); drawn = Array.isArray(items) ? items : null; rows = [];
+        retirePlaylist(); drawn = Array.isArray(items) ? items : null; selection = null; rows = [];
+        var list = rows;
         if (!manual) try { openAtNewest(); } catch (_) {}
         params = Object.assign({}, params || {});
         var shown = params.onRender;
         params.onRender = function (file, html) {
           if (file && html) {
-            rows.push({file: file, html: html});
+            list.push({file: file, html: html});
             if (file.episode && typeof html.on === 'function') html.on('mousemove mousedown touchstart wheel', takeControl);
           }
           var result = shown ? shown.apply(this, arguments) : undefined;
@@ -436,11 +497,15 @@
         // owns its version from Enter, before the provider resolves the URL.
         var entered = params.onEnter;
         if (typeof entered === 'function') params.onEnter = function (file) {
+          if (list !== rows || disposed) return;
           if (intent && intent.armed && file !== intent.chosen) intent.armed = false;
           var movie = object.movie, api = window.homelabContinue;
+          var target = menuTarget(file, api);
+          menu = null;
           var cursor = intent && !intent.cancelled && !intent.positionApplied && intent.chosen === file && (intent.armed || intent.opening && !intent.finished) && intent.cursor;
+          if (target) cursor = target.cursor;
           if (!cursor && movie && api && typeof api.cursor === 'function') cursor = api.cursor((movie.name ? 'tv_' : 'movie_') + movie.id);
-          selection = {scope: sync.scope(), file: file, cursor: cursor};
+          selection = {scope: sync.scope(), provider: provider, file: file, cursor: cursor, menu: target};
           return entered.apply(this, arguments);
         };
         if (!batch && (!intent || intent.finished || intent.cancelled)) return draw.apply(comp, args);

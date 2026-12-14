@@ -18,7 +18,7 @@ async function row(t, items, setup = () => {}, params) {
 test('a tile has no footer: episode and remaining time are in the focus overlay, progress and source on the poster', async t => {
   const h = await row(t, [saved]);
   assert.equal(h.all('homelab-resume-meta').length, 0);
-  assert.equal(h.overlay(), 'С1 · Е2 · осталось 2 мин');
+  assert.equal(h.overlay(), 'S1 E2 · осталось 2 мин');
   const bar = h.last('homelab-resume-bar');
   assert.equal(bar.hasClass('hide'), false); assert.equal(bar.find('div').attrs['style:width'], '25%');
   assert.equal(h.last('homelab-resume-badge').text(), 'Торрент');
@@ -27,9 +27,39 @@ test('a tile has no footer: episode and remaining time are in the focus overlay,
 
 test('a finished episode reads as the next one without a progress bar, and online records show their provider', async t => {
   const h = await row(t, [{...saved, position: 110, kind: 'online', torrent: null, index: 0, online: {provider: 'fictional', voice: 'Voice', season_index: 0}}]);
-  assert.equal(h.overlay(), 'Следующая: Е3');
+  assert.equal(h.overlay(), 'Следующая: S1 E3');
   assert.equal(h.last('homelab-resume-bar').hasClass('hide'), true);
   assert.equal(h.last('homelab-resume-badge').text(), 'Fictional');
+});
+
+test('episode progress combines the actual captured episode with individual synced rows, including specials', async t => {
+  function record(card, season, episode, position, watched_at, deleted) {
+    return {duration:100, position, watched_at, deleted, extra: JSON.stringify({card,season,episode})};
+  }
+  const h = await row(t, [saved], h => h.syncRows([
+    record('tv_42', 1, 2, 55, 10), record('tv_42', 1, 3, 92, 12), record('tv_42', 1, 3, 9, 8),
+    record('tv_42', 1, 5, 65, 16), record('tv_42', 0, 4, 76, 17), record('tv_42', 1, 6, 90, 19, true),
+    record('tv_43', 1, 4, 90, 20), record('tv_42', 2, 4, 90, 21)
+  ]));
+  const api = h.window.homelabContinue;
+  assert.deepEqual({...api.episodeProgress('tv_42', 1)}, {2:25, 3:92, 5:65});
+  assert.deepEqual({...api.episodeProgress('tv_42', 0)}, {4:76});
+  h.syncRows([record('tv_42', 1, 5, 5, 23)]); h.syncPublish();
+  assert.deepEqual({...api.episodeProgress('tv_42', 1)}, {2:25, 5:5});
+});
+
+test('auto-advance marks the completed episode, not the next episode', async t => {
+  const h = await row(t, [{...saved, position:120}]);
+  const api = h.window.homelabContinue;
+  assert.equal(api.find('tv_42').episode, 3);
+  assert.deepEqual({...api.episodeProgress('tv_42', 1)}, {2:100});
+});
+
+test('unknown season keeps an episode number without inventing a special', async t => {
+  const h = await row(t, [], h => h.syncRows([{hash: '9', watched_at: 5, position: 40, duration: 120, extra: JSON.stringify({card: 'tv_44', episode: 7})}]));
+  assert.match(h.overlay(), /^E7 · /);
+  h.last('homelab-resume-card').trigger('hover:long');
+  assert.match(h.select().items[0].subtitle, /^E7 · /);
 });
 
 test('long remaining time uses short human Russian copy in the overlay', async t => {
@@ -48,12 +78,11 @@ test('the focus overlay marks watched and started episodes of the season and hig
   h.L.Api.sources.tmdb.get = (path, params, done) => done({episodes: season});
   h.last('homelab-resume-card').addClass('focus').trigger('hover:focus'); h.tick(500);
   const lines = h.last('homelab-resume-progress').find('.card-watched__body').children;
-  assert.deepEqual(lines.map(x => x.find('span').content), ['2 · Episode 2', '3 · Episode 3', '4 · Episode 4', '5 · Episode 5', '6 · Episode 6']);
+  assert.deepEqual(lines.map(x => x.find('span').content), ['S1 E2 · Episode 2', 'S1 E3 · Episode 3', 'S1 E4 · Episode 4', 'S1 E5 · Episode 5', 'S1 E6 · Episode 6']);
   assert.ok(lines[0].hasClass('homelab-ep--current'));
   assert.ok(lines[1].hasClass('homelab-ep--watched')); assert.equal(lines[1].children.length, 0);
   assert.equal(lines[2].children[0].find('div').attrs['style:width'], '50%');
   assert.equal(lines[3].children.length, 0, 'another season never marks this one');
-  assert.equal(h.last('homelab-resume-progress').find('.homelab-resume-head').text(), 'Сезон 1');
 });
 
 test('long press puts browsing and details first; marking watched advances the series with its captured source', async t => {
@@ -132,7 +161,7 @@ test('titles, posters and the episode list from the last session render at once 
   });
   const shown = h.window.homelabContinue.list()[0];
   assert.equal(shown.title, 'Cached title'); assert.equal(shown.poster, '/cached.jpg');
-  assert.equal(h.overlay(), '2 · Second', 'the cached episode list is painted before any lookup');
+  assert.equal(h.overlay(), 'S1 E2 · Second', 'the cached episode list is painted before any lookup');
   const stored = h.storage.get('homelab_continue_cache');
   assert.deepEqual(Object.keys(stored.metadata), ['tv_42']);
   assert.equal(stored.metadata.tv_42.bad, undefined);
@@ -159,7 +188,7 @@ const cachedMeta = aired => h => {
 
 test('an episode released after the last viewing is marked new', async t => {
   const h = await row(t, [finished], cachedMeta({season: 1, episode: 3, date: '2026-10-08'}));
-  assert.equal(h.overlay(), 'Новая серия: Е3');
+  assert.equal(h.overlay(), 'Новая серия: S1 E3');
   const badge = h.last('homelab-resume-badge');
   assert.equal(badge.text(), 'Новая серия'); assert.equal(badge.hasClass('is-new'), true);
 });
@@ -181,12 +210,12 @@ test('a source season missing from TMDB keeps its next episode in Continue', asy
   assert.equal(item.season, 2);
   assert.equal(item.episode, 6);
   assert.equal(item.fresh, undefined);
-  assert.equal(h.overlay(), 'Следующая: Е6');
+  assert.equal(h.overlay(), 'Следующая: S2 E6');
 });
 
 test('an older release is the plain next episode', async t => {
   const h = await row(t, [finished], cachedMeta({season: 1, episode: 10, date: '2026-09-01'}));
-  assert.equal(h.overlay(), 'Следующая: Е3');
+  assert.equal(h.overlay(), 'Следующая: S1 E3');
   assert.equal(h.last('homelab-resume-badge').hasClass('is-new'), false);
 });
 
@@ -344,7 +373,7 @@ test('new episodes use the displayed episode with zero position on explicit sear
   const h = await row(t, [{...saved, position: 115, aired: {season: 1, episode: 3, date: '2024-01-01'}}],
     h => { h.window.HomelabSources = {browse(item) { picks.push(item); return true; }}; });
   h.all('homelab-resume-card').at(-1).trigger('hover:long');
-  assert.match(h.select().items[0].subtitle, /С1 · Е3/);
+  assert.match(h.select().items[0].subtitle, /S1 E3/);
   h.choose(h.select().items[0]);
   assert.equal(picks[0].episode, 3); assert.equal(picks[0].position, 0); assert.ok(picks[0].fresh);
 });

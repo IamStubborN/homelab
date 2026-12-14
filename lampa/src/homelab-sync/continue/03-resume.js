@@ -36,7 +36,7 @@
         return {label: plain(other.path.split('/').slice(1, -1).join(' - ')), index: subtitleIndex++, url: L.Torserver.stream(other.path, item.torrent, other.id).replace('&preload', '&play')};
       });
       var work = {id: file.id, path: file.path, card: value, season: season, episode: episode,
-        title: (episode ? 'Серия ' + episode + ' · ' : '') + plain(file.path_human), first_title: plain(item.title),
+        title: (episode > 0 ? episodeLabel(season, episode) + ' · ' : '') + plain(file.path_human), first_title: plain(item.title),
         torrent_hash: item.torrent, homelab_file_index: file.id, timeline: road,
         url: L.Torserver.stream(file.path, item.torrent, file.id), subtitles: subtitles.length ? subtitles : false, launch_player: 'inner'};
       if (selected) {

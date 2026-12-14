@@ -92,6 +92,81 @@
   // torrent file. Attach the selection to the finished work and its playlist
   // copy here, keeping it out of torrent metadata and history.
   var torrentSelection = null;
+  function clearTorrentSelection() {
+    if (torrentSelection && torrentSelection.restore) torrentSelection.restore();
+    torrentSelection = null;
+  }
+  function currentTorrent(operation) {
+    return torrentSelection === operation && sync.scope() === operation.scope && L.Activity.active() === operation.owner;
+  }
+  function manualTorrent(operation) {
+    if (operation.warned) return;
+    operation.warned = true;
+    L.Noty.show('Не удалось подтвердить файл. Выберите файл и озвучку вручную');
+  }
+  // The native connection check and files poll are bounded by 5 and 90 seconds.
+  // Stop observing on completion, cancellation or timeout. Never remove another
+  // plugin's wrapper, or intercept an unrelated call it forwards later.
+  function observeServer(operation, name, timeout, matches, capture) {
+    var server = L.Torserver, original = server && server[name], timer;
+    if (typeof original !== 'function') return;
+    function restore() {
+      clearTimeout(timer);
+      if (server[name] === observe) server[name] = original;
+      operation.restore = null;
+    }
+    function observe(params, done, fail) {
+      // Native list polling uses two arguments. Continue's separate, three-
+      // argument lookup must remain independent even for the same torrent.
+      var add = name === 'hash', settled = false;
+      if (operation.restore !== restore || !matches(params) || !add && fail) return original.apply(this, arguments);
+      if (add) restore();
+      return original.call(this, params, function (result) {
+        if (settled || !currentTorrent(operation) || !add && operation.restore !== restore) return;
+        settled = true;
+        if (operation.restore === restore) restore();
+        capture(result);
+        return done.apply(this, arguments);
+      }, function () { if (!settled && currentTorrent(operation) && fail) { settled = true; return fail.apply(this, arguments); } });
+    }
+    try { server[name] = observe; } catch (_) {}
+    if (server[name] === observe) {
+      operation.restore = restore;
+      timer = setTimeout(restore, timeout);
+    }
+  }
+  function launchTorrent(operation, release, movie) {
+    var link = release.MagnetUri || release.Link;
+    if (!/^https?:\/\//i.test(link)) return L.Torrent.start(release, movie);
+    // Lampa hashes release.Title for release.hash. The real hash is available
+    // only in the native add response. Match the private launch movie and link.
+    operation.http = true;
+    operation.hash = '';
+    var launched = Object.assign({}, movie);
+    var expected = release.InfoHash || release.infoHash || release.infohash || release.info_hash;
+    observeServer(operation, 'hash', 7000, function (params) {
+      return params && params.link === link && params.data && params.data.movie === launched;
+    }, function (result) {
+      var hash = String(result && result.hash || '').toLowerCase();
+      if (!/^[0-9a-f]{40}$/.test(hash) || expected && magnetKey('magnet:?xt=urn:btih:' + expected) !== hash) return manualTorrent(operation);
+      operation.hash = hash;
+      // show() waits for seasons; a late list may be stamped with the next
+      // launch's global SERVER.hash. Native params.files keeps the original array.
+      observeServer(operation, 'files', 95000, function (key) {
+        return String(key).toLowerCase() === hash;
+      }, function (json) {
+        if (json && Array.isArray(json.file_stats) && (!json.hash || String(json.hash).toLowerCase() === hash)) operation.files = json.file_stats;
+        else manualTorrent(operation);
+      });
+    });
+    try { L.Torrent.start(release, launched); }
+    catch (error) { if (operation.restore) operation.restore(); throw error; }
+  }
+  function ambiguousTorrentPath(path) {
+    if (typeof path !== 'string' || !path || /(?:^|[\\/ ._-])(?:samples?|trailers?|трейлеры?|пробник)(?:[\\/ ._-]|$)/i.test(path)) return true;
+    var name = path.split(/[\\/]/).pop();
+    return /(?:s\d+e\d+|ep?\d+|\d+x\d+)(?:[ ._&,+–-]*(?:s\d+)?ep?\d+\b|[ ._&,+–-]+\d+x\d+\b|\s*[-–+&]\s*\d{1,3}\b)/i.test(name);
+  }
   // The matcher travels with this playlist only. A later manual choice
   // disables it for every episode without retaining the picker activity.
   function torrentVoice(hash, key) {
@@ -104,9 +179,27 @@
   }
   L.Listener.follow('torrent_file', function (event) {
     var selection = torrentSelection;
-    if (!selection || !event || event.type !== 'render' || L.Activity.active() !== selection.owner) return;
+    if (!selection || !event || event.type !== 'render' || !currentTorrent(selection)) return;
     var element = event.element, list = element && element.playlist, resumeGroup;
-    [element, list && list[list.length - 1]].forEach(function (work) {
+    var copy = list && list[list.length - 1];
+    if (selection.http) {
+      // Native render fills the files in order. Only the last event has a
+      // complete playlist, so duplicate encodes cannot steal each other's seek.
+      var items = event.items;
+      if (!items || !items.length || element !== items[items.length - 1] || !event.params || event.params.movie !== selection.owner.movie) return;
+      if (!selection.hash || !selection.files) return manualTorrent(selection);
+      if (selection.files !== event.params.files || String(element.torrent_hash).toLowerCase() !== selection.hash) return;
+      var matches = items.filter(function (file) {
+        return selection.tv ? file.season === selection.season && file.episode === selection.episode : !file.episode && items.length === 1;
+      });
+      if (matches.length !== 1 || !list || list.length !== items.length) return manualTorrent(selection);
+      element = matches[0]; copy = list[items.indexOf(element)];
+      if (!copy || !Number.isInteger(element.id) || element.id < 1 || selection.files.indexOf(element) < 0 ||
+          ambiguousTorrentPath(element.path) || copy.id !== element.id || copy.path !== element.path ||
+          copy.season !== element.season || copy.episode !== element.episode ||
+          String(element.torrent_hash).toLowerCase() !== selection.hash || copy.torrent_hash !== element.torrent_hash) return manualTorrent(selection);
+    }
+    [element, copy].forEach(function (work) {
       if (!work) return;
       if (selection.cursor) Object.defineProperty(work, 'homelab_cursor', {value: selection.cursor, configurable: true});
       if (!selection.hash || selection.hash !== String(work.torrent_hash).toLowerCase()) return;

@@ -46,7 +46,7 @@ test('torrent continue restores the naturally ordered full release and keeps the
   assert.deepEqual(Array.from(h.L.playlistData, work => work.id), [41, 77, 23]);
   assert.equal(h.L.playlistData[1], h.work()); assert.equal(h.work().url, '/gst/session/master.m3u8');
   assert.equal(h.work().timeline.hash, '123'); assert.equal(h.video().currentTime, 112);
-  assert.ok(h.work().title.includes('Серия 2')); assert.equal(h.work().subtitles[0].label, 'Subs');
+  assert.ok(h.work().title.includes('S1 E2')); assert.equal(h.work().subtitles[0].label, 'Subs');
   assert.equal(h.L.playlistData[0].timeline.hash, "Canonical's series:1:1", 'siblings preserve the original canonical title and punctuation used by native parsing');
   assert.equal(h.work().card.poster_path, '/canonical.jpg');
   assert.equal(h.L.playlistData[2].homelab_resume_at, undefined);

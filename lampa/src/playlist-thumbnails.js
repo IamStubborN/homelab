@@ -131,12 +131,25 @@
     var value = entry[key] === undefined && entry.timeline ? entry.timeline[key] : entry[key];
     return value !== null && value !== '' && Number.isInteger(+value) && +value >= 0 ? +value : null;
   }
-  function seasonOf(entry) { return coordinate(entry, 'season'); }
+  // @include shared/episode-label.js
+  // @include shared/episode-prefix.js
+  function titlePrefix(entry) {
+    if (!entry) return null;
+    var card = entry.card;
+    if (card && (card.media_type === 'movie' || card.title && !card.name && !card.original_name && card.media_type !== 'tv')) return null;
+    return episodePrefix(entry.title);
+  }
+  function seasonOf(entry) {
+    var season = coordinate(entry, 'season');
+    if (season !== null) return season;
+    var prefix = titlePrefix(entry);
+    return prefix ? prefix.season : null;
+  }
   function episodeOf(entry) {
     var episode = coordinate(entry, 'episode');
     if (episode > 0) return episode;
-    var prefix = entry && /^(?:Серия|Спецвыпуск) (\d+)(?: · |$)/.exec(entry.title);
-    return prefix ? +prefix[1] : null;
+    var prefix = titlePrefix(entry);
+    return prefix ? prefix.episode : null;
   }
   function isEpisode(entry) { return seasonOf(entry) > 0 || episodeOf(entry) > 0; }
   function original(entry) {
@@ -305,13 +318,13 @@
     function render(row) {
       var entry = row.entry, episode = episodeOf(entry) || row.index + 1;
       var season = row.season, meta = row.metadata || {};
-      var label = row.episodic ? (season === 0 ? 'Спецвыпуск ' : 'Серия ') + episode : '';
+      var label = row.episodic ? episodeLabel(season, episode) : '';
       var mask = row.episodic && hidden && !row.current && row.state.percent < 90;
-      var name = String(entry.title || '').replace(/^(?:Серия|Спецвыпуск) \d+(?: · |$)/, '');
+      var prefix = row.episodic && titlePrefix(entry);
+      var name = prefix && prefix.episode === episode && (prefix.season === null || prefix.season === season) ? prefix.name : String(entry.title || '');
       var duration = row.state.duration || +entry.duration || +meta.runtime * 60;
       row.title.text(mask ? label : name || meta.name || label);
-      var detail = season > 0 ? 'Сезон ' + season : '';
-      if (label && row.title.text() !== label) detail += (detail ? ' · ' : '') + label;
+      var detail = row.title.text() === label ? '' : label;
       if (duration > 0 && isFinite(duration)) detail += (detail ? ' · ' : '') + Math.ceil(duration / 60) + ' мин';
       row.meta.text(detail);
       row.node.toggleClass('homelab-playlist-mask', mask);
@@ -482,7 +495,7 @@
     try { L.PlayerPlaylist.url(entry.url); L.PlayerPlaylist.set(list); } finally { correcting = false; }
     return true;
   }
-  // The Next card already says «Следующая серия»; the episode number prefix only repeats it.
+  // Keep the compact S/E code. Strip the redundant legacy «Серия» prefix.
   function plainNext() {
     maskNext(protectedMode());
     var title = L.PlayerPanel && typeof L.PlayerPanel.render === 'function' ? L.PlayerPanel.render().find('.player-next__episode-title') : window.$('.player-next__episode-title');

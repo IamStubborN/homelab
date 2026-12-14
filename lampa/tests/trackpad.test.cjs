@@ -150,3 +150,131 @@ test('a native button strip keeps horizontal scrolling and does not move the enc
   h.wheel(0, 18, {target});
   assert.deepEqual(h.hits, [['y', 150]]);
 });
+
+test('renewed vertical acceleration starts another row before the idle timeout', () => {
+  for (const mode of ['auto', 'pad']) {
+    for (const direction of [1, -1]) {
+      for (const pause of [65, 105, 150, 190]) {
+        const h = harness();
+        h.setMode(mode);
+        for (const [ms, dy] of [[0, 4], [12, 18], [12, 10], [12, 3], [12, 1],
+          [pause, 5], [12, 19], [12, 10], [12, 2]]) {
+          h.tick(ms);
+          h.wheel(2, direction * dy);
+        }
+        h.tick(200);
+        assert.deepEqual(h.hits, [['y', 150 * direction], ['y', 150 * direction]], mode + ' ' + pause);
+      }
+    }
+  }
+});
+
+test('two isolated short vertical swipes each advance a row', () => {
+  const h = harness();
+  h.wheel(0, 18); h.tick(110); h.wheel(0, 18);
+  assert.deepEqual(h.hits, [['y', 150], ['y', 150]]);
+});
+
+test('a renewed push during continuous inertia works even after several rows', () => {
+  const h = harness();
+  for (let i = 1; i <= 5; i++) {
+    for (const dy of [4, 9, 17, 15, 8, 3, 1, 1]) {
+      h.wheel(0, dy); h.tick(16);
+    }
+    assert.equal(h.hits.length, i);
+  }
+});
+
+test('irregular timing, small fluctuations and a pause in a fading swipe keep a single row', () => {
+  const h = harness();
+  for (const [ms, dy] of [[0, 18], [110, 14], [12, 6], [12, 2], [12, 5],
+    [12, 6], [100, 4], [12, 2], [12, 1]]) {
+    h.tick(ms); h.wheel(0, dy);
+  }
+  assert.deepEqual(h.hits, [['y', 150]]);
+});
+
+test('a tiny opposite delta during inertia does not reset the row step', () => {
+  const h = harness();
+  for (const dy of [22, 16, -1, 13, 9, 3]) { h.wheel(0, dy); h.tick(16); }
+  assert.deepEqual(h.hits, [['y', 150]]);
+});
+
+test('a second light swipe can cross the threshold over several events', () => {
+  for (const mode of ['auto', 'pad']) {
+    const h = harness();
+    h.setMode(mode);
+    for (const [ms, dy] of [[0, 4], [12, 9], [12, 3], [12, 1],
+      [108, 4], [12, 9], [12, 3], [12, 1]]) {
+      h.tick(ms); h.wheel(0, dy);
+    }
+    assert.deepEqual(h.hits, [['y', 150], ['y', 150]]);
+  }
+});
+
+test('a strong new acceleration after a pause can interrupt a still moving row', () => {
+  const h = harness();
+  for (const [ms, dy] of [[0, 22], [12, 16], [12, 8], [130, 18], [12, 16], [12, 8]]) {
+    h.tick(ms); h.wheel(0, dy);
+  }
+  assert.deepEqual(h.hits, [['y', 150], ['y', 150]]);
+});
+
+test('a slow renewed push after a pause uses the same total distance as the first', () => {
+  const h = harness();
+  for (let swipe = 1; swipe <= 3; swipe++) {
+    for (const dy of [1, 2, 4, 3, 2, 1, 1]) { h.wheel(0, dy); h.tick(16); }
+    assert.equal(h.hits.length, swipe);
+    h.tick(60);
+  }
+});
+
+test('a second push starts a row while the first is still moving, with no idle frame', () => {
+  for (const mode of ['auto', 'pad']) {
+    for (const sign of [-1, 1]) {
+      for (const [ms, samples] of [
+        [45, [22, 10, 24]],
+        [16, [5, 18, 26, 21, 16, 12, 10, 16, 24, 17, 10, 5, 2]],
+        [16, [4, 18, 25, 20, 16, 14, 19, 25, 21, 10, 4]],
+        [16, [20, 18, 12, 10, 17, 25, 20, 15, 7, 3]]
+      ]) {
+        const h = harness();
+        h.setMode(mode);
+        for (const dy of samples) { h.wheel(0, sign * dy); h.tick(ms); }
+        assert.deepEqual(h.hits, [['y', sign * 150], ['y', sign * 150]]);
+      }
+    }
+  }
+});
+
+test('a small fluctuation in still-fast momentum is not a second swipe', () => {
+  const h = harness();
+  for (const dy of [20, 14, 10, 9, 8, 9, 11, 12, 10, 9, 6]) { h.wheel(0, dy); h.tick(16); }
+  assert.deepEqual(h.hits, [['y', 150]]);
+});
+
+test('auto lets a second push break out of a large native event’s tail', () => {
+  const h = harness();
+  assert.ok(!h.wheel(0, 60).stopped);
+  for (const dy of [36, 26, 18, 14, 9]) { h.tick(16); h.wheel(0, dy); }
+  assert.deepEqual(h.hits, []);
+  for (const dy of [16, 24, 17, 10, 5, 2]) { h.tick(16); h.wheel(0, dy); }
+  assert.deepEqual(h.hits, [['y', 150]]);
+});
+
+test('auto recognizes a second large swipe and deliberate reversal during a native tail', () => {
+  for (const [seq, expected] of [
+    [[60, 36, 26, 18, 14, 9, 55, 35, 22, 10, 5], [['y', 150]]],
+    [[60, 50, 45, 33, 26, 22, 16, -14, -13, -10, -6, -2], [['y', -150]]],
+    [[60, 36, 26, 18, 14, 9, -2, 4, 3, 1], []]
+  ]) {
+    const h = harness();
+    for (const dy of seq) { h.wheel(0, dy); h.tick(16); }
+    assert.deepEqual(h.hits, expected);
+  }
+  const mouse = harness();
+  for (const dy of [100, 100, -100, 100]) {
+    assert.ok(!mouse.wheel(0, dy).stopped);
+    mouse.tick(100);
+  }
+});

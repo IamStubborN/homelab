@@ -7,7 +7,7 @@
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) return;
 
   var key = 'homelab_trackpad', gesture, idle, frame, lastHandled = -Infinity;
-  var gap = 155, mouseUntil = 0;
+  var gap = 155, mouseTail;
   Lampa.SettingsApi.addParam({
     component: 'interface',
     param: {name: key, type: 'select', default: 'auto',
@@ -21,7 +21,7 @@
     clearTimeout(idle);
     if (frame) window.cancelAnimationFrame(frame);
     gesture = frame = null;
-    mouseUntil = 0;
+    mouseTail = null;
     lastHandled = -Infinity;
   }
 
@@ -88,15 +88,45 @@
     if (first) api.update(first);
   }
 
+  function renewedSwipe(g, size, now) {
+    var pause = now - g.lastStepEvent;
+    // Some devices deliver a short swipe as a single wheel event.
+    if (!g.travel && pause >= 100 && size >= Math.max(12, g.previous)) return true;
+
+    // After a pause count the whole push, including gentle movements.
+    // During continuous inertia count only the rising part after a low.
+    if (pause >= 60 || (size < g.previous && !(g.paused && g.accelerated))) {
+      g.paused = pause >= 60;
+      g.low = Math.min(size, g.previous);
+      g.accelerated = false;
+      g.rise = 0;
+    }
+    if (!g.low || (!g.paused && size <= g.low)) return false;
+    // A second swipe can overtake substantial momentum. Look for a distinct
+    // dip and rebound relative to the first peak, even with no quiet frames.
+    var moving = g.low > 6;
+    if (moving && !g.paused && g.low > g.peak * 0.8) return false;
+    var threshold = moving ? Math.max(g.low + 6, g.low * 1.5) : Math.max(4, g.low * 2);
+    if (size >= threshold) g.accelerated = true;
+    g.rise += size;
+    return now - g.moved >= (moving ? 60 : 80) && g.accelerated && g.rise >= 12;
+  }
+
   function step(g, delta, now) {
     var sign = delta > 0 ? 1 : -1, size = Math.abs(delta);
-    if (g.sign && sign !== g.sign) {
+    var vertical = g.axis === 'y';
+    var reversing = g.sign && sign !== g.sign;
+    if (reversing) {
       // Ignore the tiny rebound at the end of a macOS gesture.
       g.reverse += size;
       if (g.reverse < 14) return;
       size = g.reverse;
+    }
+    var renewed = !reversing && vertical && g.count && renewedSwipe(g, size, now);
+    if (reversing || renewed) {
       g.count = g.travel = g.peak = g.previous = 0;
     }
+    g.lastStepEvent = now;
     g.reverse = 0;
     g.sign = sign;
     // A decaying delta may stay at the same rounded pixel value for a frame.
@@ -106,14 +136,15 @@
     g.previous = size;
     g.peak = Math.max(g.peak, size);
     g.travel += size;
-    var vertical = g.axis === 'y';
     if (!g.count) {
-      if (g.travel < 12) return;
+      if (!renewed && g.travel < 12) return;
     } else {
       // A decaying tail should never turn an ordinary swipe into a second row.
       if (g.steady < 4 || g.count >= (vertical ? 3 : 6) || now - g.moved < (vertical ? 135 : 65)) return;
       if (g.travel < (vertical ? 300 : 90) || size < Math.max(vertical ? 18 : 4, g.peak * 0.6)) return;
     }
+    g.paused = g.accelerated = false;
+    g.low = g.rise = 0;
     g.moved = now;
     g.travel = 0;
     g.count++;
@@ -140,16 +171,27 @@
       return;
     }
     if (gesture && (gesture.y !== scrolls.y || (gesture.axis !== 'y' && gesture.x !== scrolls.x))) finish();
+    var resumed = false;
     if (!gesture && mode !== 'pad' && Math.abs(e.deltaX) < Math.abs(e.deltaY)) {
       // A large first event may already have moved a native row. Don't let
       // the smaller events of its tail start a second, precision gesture.
-      if (notch(e)) {
-        mouseUntil = now + gap;
+      var size = Math.abs(e.deltaY), sign = e.deltaY > 0 ? 1 : -1;
+      var tail = mouseTail && now - mouseTail.lastStepEvent < gap ? mouseTail : null;
+      // Once a native step has a pixel tail, recognize the next push before
+      // handing large deltas back to Lampa's throttled mouse handler.
+      if (tail && tail.travel && scrolls.y && scrolls.y.Scroll.onWheel) {
+        tail.reverse = sign === tail.sign ? 0 : tail.reverse + size;
+        resumed = tail.reverse ? tail.reverse >= 14 : renewedSwipe(tail, size, now);
+      }
+      if (!resumed && notch(e)) {
+        mouseTail = {moved: now, lastStepEvent: now, previous: size, peak: size, travel: 0, sign: sign, reverse: 0};
         lastHandled = -Infinity;
         return;
       }
-      if (now < mouseUntil) {
-        mouseUntil = now + gap;
+      if (tail && !resumed) {
+        tail.lastStepEvent = now;
+        if (!tail.reverse) tail.previous = size;
+        tail.travel += size;
         lastHandled = now;
         e.stopPropagation();
         if (e.cancelable) e.preventDefault();
@@ -157,7 +199,8 @@
       }
     }
     if (!gesture) {
-      gesture = {x: scrolls.x, y: scrolls.y, dx: 0, dy: 0, count: 0, travel: 0, peak: 0, pending: 0, reverse: 0};
+      mouseTail = null;
+      gesture = {x: scrolls.x, y: scrolls.y, dx: 0, dy: 0, count: 0, travel: resumed ? 12 : 0, peak: 0, pending: 0, reverse: 0};
     }
     var g = gesture;
     g.time = lastHandled = now;

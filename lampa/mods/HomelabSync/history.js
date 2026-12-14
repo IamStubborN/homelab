@@ -345,6 +345,23 @@
       {action: 'open', title: 'Открыть карточку', subtitle: tv ? 'Описание, сезоны и актёры' : 'Описание и актёры'}
     ];
   }
+
+  // Lampa reuses the Select header. Only style its replaceable text node so
+  // opening a different menu restores the native title without a global hook.
+  function drawActionTitle(scroll) {
+    if (!scroll || typeof scroll.render !== 'function') return;
+    var root = scroll.render(true);
+    var menu = root && root.closest && root.closest('.selectbox');
+    var heading = menu && menu.querySelector('.selectbox__title');
+    if (!heading || !heading.textContent) return;
+    var text = heading.textContent, label = document.createElement('span');
+    label.textContent = text;
+    label.title = text;
+    label.style.cssText = 'display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.22;max-height:2.44em';
+    if (text.length > 32) label.style.fontSize = '.72em';
+    heading.textContent = '';
+    heading.appendChild(label);
+  }
   function knownEpisode(item) {
     return item && /^\d+$/.test(item.season) && /^\d+$/.test(item.episode) && +item.episode > 0;
   }
@@ -439,7 +456,7 @@
       items.forEach(function (item) { if (state.focus && item.action === state.focus) item.selected = true; });
       if (L.Select.opened()) L.Select.closeAll();
     }
-    var selection = state.selection = {title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
+    var selection = state.selection = {title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true, onFullDraw: drawActionTitle,
       onFocus: function (item) { state.focus = item.action; },
       onBack: function () { if (state.selection === selection && ownsPanel(state)) { closePanel(); L.Controller.toggle('content'); } },
       onSelect: function (item) {

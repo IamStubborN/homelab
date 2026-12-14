@@ -204,7 +204,7 @@
       var options = titleActions(tv, shown);
       if (watchedRecord(item)) options.push({title: 'Отметить просмотренным', subtitle: tv ? (shown ? shown + ' · ' : '') + 'в ряду останется следующая' : 'Фильм уйдёт из ряда', action: 'watched'});
       options.push({title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true});
-      L.Select.show({title: plain(item.title || 'Продолжить просмотр'), items: options,
+      L.Select.show({title: plain(item.title || 'Продолжить просмотр'), items: options, onFullDraw: drawActionTitle,
         onBack: back,
         onSelect: function (choice) {
           back();

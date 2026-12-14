@@ -59,11 +59,6 @@
     var episodeText = $('<span></span>');
     if (episodes) filters.append(episodes.append(episodeText));
     var otherButton = button('', 'homelab-common-filter homelab-common-other-voices hide', otherVoices); filters.append(otherButton);
-    var torrentView = button('', 'homelab-common-filter homelab-common-view hide', function () {
-      byRelease = !byRelease; last = this; draw();
-    });
-    var voiceTab = $('<span></span>').text('По озвучкам'), releaseTab = $('<span></span>').text('По раздачам');
-    filters.append(torrentView.append(voiceTab).append(releaseTab));
     // Torrent-only lists have no disclosure to opt in to a check.
     var batchRequested = false;
     var checkButton = button('Проверить раздачи', 'homelab-common-filter homelab-common-check-releases hide', function () {
@@ -74,6 +69,9 @@
     summary.append($('<span class="homelab-common-summary-icon"></span>')).append(summaryText).append($('<span class="homelab-common-summary-go"></span>').text('›'));
     filters.append(summary); root.append(art).append(filters).append(strip).append(head);
     // The hero: the top recommendation; the list continues under it.
+    var recommendation = '', hoveredKey = '', torrentsFirst = false, onlineDeadline = 0, recommendationTimer;
+    var waiting = $('<div class="homelab-common-wait hide" role="status"></div>').text('Подбираем источник…');
+    root.append(waiting);
     var heroBox = $('<div class="homelab-common-herobox hide"></div>'); root.append(heroBox);
     // A finger scroll started between rows fixes the order like a touch on a row.
     scroll.render().on('touchmove', function () { locked = true; });
@@ -91,7 +89,7 @@
     function ownList() { return L.Controller.own(self) && !settingsOpen && !picking; }
     // With nothing focused yet: the top of the list, else the parameters (never the episode strip by accident).
     function focus(background) { restoringFocus = !!background; L.Controller.collectionSet(root, false, true); L.Controller.collectionFocus(last && root[0].contains(last) ? last : listNodes()[0] || summary[0], root, true); restoringFocus = false; }
-    function touch() { untouched = false; }
+    function touch() { untouched = false; hoveredKey = ''; }
     function button(text, cls, fn) {
       return $('<div class="selector ' + cls + '"></div>').text(text).on('hover:focus', function () {
         last = this;
@@ -118,13 +116,14 @@
     }
     function resetList() {
       Object.keys(tiles).forEach(function (key) { tiles[key].remove(); }); tiles = {}; models = {};
-      locked = false; order = []; shown = 20; last = null; fresh = 0; freshKeys = {}; sequence = ''; sequenceKeys = []; scroll.reset();
+      recommendation = ''; hoveredKey = ''; torrentsFirst = false; locked = false; order = []; shown = 20; last = null; fresh = 0; freshKeys = {}; sequence = ''; sequenceKeys = []; scroll.reset();
     }
     // OK expands the torrent group below online voices. Torrent-only results remain visible.
     function section(count, open) {
       var tile = tiles['section:torrents'];
       if (!tile) tile = tiles['section:torrents'] = button('', 'homelab-common-section', function () {
-        torrentsOpen = !sectionOpen; toggled = true; batchRequested = torrentsOpen && autoVoices(); locked = true; draw();
+        last = this; torrentsOpen = !sectionOpen; toggled = true; batchRequested = torrentsOpen && autoVoices();
+        locked = true; draw();
       });
       if (!tile.hasClass('is-torrent')) {
         tile.addClass('is-torrent').append(rowIcon()).append($('<span class="homelab-common-voice"></span>').text('Торренты'))
@@ -135,6 +134,32 @@
       tile.attr('aria-expanded', String(open));
       return tile;
     }
+    // Keep the display choice inside the torrent list. Each segment has its
+    // own click target, while vertical navigation treats the pair as one row.
+    function torrentDisplay(count, standalone) {
+      var key = 'section:display', row = tiles[key];
+      if (!row) {
+        row = tiles[key] = $('<div class="homelab-common-display"></div>');
+        row.append($('<span class="homelab-common-display-title"></span>'));
+        var tabs = $('<div class="homelab-common-view" role="group" aria-label="Группировка торрентов"></div>');
+        ['По озвучкам', 'По раздачам'].forEach(function (label, i) {
+          var tab = button(label, 'homelab-common-tab', function () {
+            last = this;
+            if (byRelease === !!i) return;
+            byRelease = !!i; draw();
+          }).attr('role', 'button');
+          tab[0].homelabMode = i;
+          tabs.append(tab);
+        });
+        row.append(tabs);
+      }
+      row.find('.homelab-common-display-title').text(standalone ? 'Торренты · ' + plural(count, ['раздача', 'раздачи', 'раздач']) : 'Группировка');
+      Array.prototype.forEach.call(row[0].querySelectorAll('.homelab-common-tab'), function (tab) {
+        var selected = tab.homelabMode === Number(byRelease);
+        $(tab).toggleClass('selected', selected).attr('aria-pressed', String(selected));
+      });
+    }
+    function modeTab(node) { return node && typeof node.homelabMode === 'number'; }
     var sectionOpen = false, voicesOpen = null;
     // Recovery keeps the voice: its sources are the list, other voices fold below.
     function voicesSection(count, open) {
@@ -392,7 +417,7 @@
       if (list.indexOf(pending.episode) < 0) list.push(pending.episode);
       return list.sort(function (a, b) { return a - b; });
     }
-    function reorder() { shown = 20; locked = false; order = []; scroll.reset(); }
+    function reorder() { hoveredKey = ''; shown = 20; torrentsFirst = false; locked = false; order = []; scroll.reset(); }
     function settingEntries() {
       var list = [];
       if (tv && !recovery) {
@@ -662,6 +687,17 @@
       labelsFor(row, voice).forEach(function (label) { details.push(label.warning, label.format); });
       return details.filter(function (value, index) { return value && details.indexOf(value) === index; }).join(' · ');
     }
+    // The adjacent voice and Right always open the list. Only a single,
+    // confirmed online source or the saved provider can skip that step.
+    function primaryChoice(item, point) {
+      var row = item.best, choice = choiceLabel(item);
+      if (item.heroChoice || !choice || row.release || item.rows.length !== 1 || !directIdentity(row) || unnamedOnline(row) || row.unavailable) return choice;
+      var saved = point && point.position > 0 && item.mine && mine && row.provider === mine.provider;
+      return saved || isChecked(item) ? '' : choice;
+    }
+    function primaryAction(item, point) {
+      return primaryChoice(item, point) || (item.best.release ? 'Открыть раздачу' : point && point.position > 0 ? 'Продолжить' : 'Смотреть');
+    }
     function finishModel(model, item, hero) {
       var tech = technicalDetails(item.best, item.torrentVoice);
       if (tech) model.badges.unshift([tech, soundPenalty(rankedRow(item.best, item.torrentVoice)) ? 'is-warn' : '']);
@@ -669,7 +705,8 @@
       if (hero) {
         model.cls += ' is-hero';
         var point = resumePoint(item), at = point && point.position, duration = point && point.duration;
-        model.action = model.choice || (item.best.release ? 'Открыть раздачу' : at > 0 ? 'Продолжить' : 'Смотреть');
+        model.action = primaryAction(item, point);
+        item.heroChoice = model.choice = primaryChoice(item, point);
         if (at > 0) {
           model.time = L.Utils.secondsToTime(at).replace(/^00:/, '');
           if (duration > at) {
@@ -724,16 +761,18 @@
         .append($('<div class="homelab-common-match hide"></div>').text('Та же студия · проверьте версию'));
       tile.append(play).append(rowIcon()).append(meta);
       tile.on('hover:focus', function () {
-        last = this; if (!restoringFocus) { locked = true; if (body[0].contains(this)) scroll.update(this, true); else scroll.reset(); }
+        last = this; if (!restoringFocus) { hoveredKey = ''; locked = true; if (body[0].contains(this)) scroll.update(this, true); else scroll.reset(); }
         strip.removeClass('is-expanded');
         showHints(models[key]);
       })
-        .on('hover:hover hover:touch', function () { locked = true; touch(); })
+        .on('hover:hover hover:touch', function () { locked = true; touch(); hoveredKey = key; })
+        .on('mouseleave', function () { if (hoveredKey === key) hoveredKey = ''; })
         .on('hover:enter', function () {
           var item = models[key];
           if (!item || picking || settingsOpen || !active()) return;
           touch(); last = tile[0];
-          if (choiceLabel(item) || key === 'native') startPick();
+          var choose = key === recommendation ? primaryChoice(item, resumePoint(item)) : choiceLabel(item);
+          if (choose || key === 'native') startPick();
           else open(item.best, item);
         })
         .on('hover:long', function () { touch(); if (models[key]) sourceMenu(models[key]); });
@@ -782,6 +821,7 @@
       var choice = row && choiceLabel(item);
       var point = row && resumePoint(item);
       var ok = action || choice || (!row ? 'Выбрать' : row.native ? 'Открыть источник' : row.release ? 'Открыть раздачу' : point && point.position > 0 ? 'Продолжить' : 'Смотреть');
+      if (item && item.key === recommendation) ok = primaryAction(item, point);
       var right = !row ? '' : choice || 'Подробнее';
       var key = ok + right;
       if (hint.data('keys') === key) return;
@@ -989,6 +1029,50 @@
       }
       body.append(placeholder);
     }
+    function checkedHD(row) {
+      return !!(row.measured || row.verified === 'play') && rankQuality(row) >= 1080 && !row.unavailable && !soundPenalty(row);
+    }
+    // Only the primary action uses this order. Keep the online list and the
+    // order within each torrent group independent of the recommendation.
+    function priority(item) {
+      var row = item.best;
+      if (item.other || row.native || row.unavailable) return Infinity;
+      if (item.mine) return 0;
+      if (row.release) {
+        if (!releaseLabels(row).length) return 6;
+        return seeded(row) ? 3 : 5;
+      }
+      if (unnamedOnline(row)) return 4;
+      return checkedHD(row) ? 1 : 2;
+    }
+    function recommend(items) {
+      clearTimeout(recommendationTimer);
+      waiting.addClass('hide');
+      if (recovery) return items.length && priority(items[0]) < Infinity ? items[0] : null;
+      var best = null, level = Infinity;
+      items.forEach(function (item) {
+        var next = priority(item);
+        if (next < level) { level = next; best = item; }
+      });
+      // Do not turn a late answer into a different button under the pointer.
+      if (locked) {
+        var current = items.find(function (item) { return item.key === recommendation; });
+        if (current && priority(current) < Infinity) return current;
+        if (!recommendation) {
+          if (torrentsFirst) waiting.text('Выберите источник').removeClass('hide');
+          return null;
+        }
+      }
+      var delay = onlineDeadline - Date.now();
+      if (kind === 'all' && search.onlinePending && level >= 3 && delay > 0) {
+        waiting.text('Подбираем источник…').removeClass('hide');
+        recommendationTimer = setTimeout(function () {
+          if (active() && currentScope === sync.scope()) draw();
+        }, delay);
+        return null;
+      }
+      return best;
+    }
     function draw() {
       if (dead || !search || sync.scope() !== currentScope) return;
       // Re-read each time: playing another voice from here makes it the watched one on return.
@@ -1009,6 +1093,10 @@
       var showOther = !sourceMode() && recovery && recovery.voice && candidates.length > 0 && (!exact || last === otherButton[0]);
       otherButton.text('Другие озвучки · ' + candidates.length).toggleClass('hide', !showOther);
       var byVoice = function (list) { return groupRows(list, byRelease, subsOnly && hasSubtitles).map(function (item) {
+        if (!recovery && !item.best.release && !item.best.native && !unnamedOnline(item.best) && !checkedHD(item.best)) {
+          var checked = item.rows.find(checkedHD);
+          if (checked) { item.rows.splice(item.rows.indexOf(checked), 1); item.rows.unshift(checked); item.best = checked; }
+        }
         // The watched voice plays from the source it played from, while that source still has the video.
         if (mine && item.key === mine.key) {
           var same = item.rows.find(function (entry) { return entry.provider === mine.provider && !entry.unavailable; });
@@ -1033,9 +1121,18 @@
       // A lookup can rename a focused torrent card or merge it into an existing voice.
       // Keep OK on the actual release under the cursor, even if another has more seeds.
       var focusedRow = models[focusedKey] && models[focusedKey].best;
-      if (locked && focusedRow && byKey[focusedKey]) {
-        var same = sameSource(byKey[focusedKey].rows, focusedRow);
-        if (same && !same.unavailable) byKey[focusedKey].best = same;
+      // A pointer can rest on another row without taking keyboard focus.
+      // Keep the displayed chooser even when a late probe confirms playback.
+      function preserve(key) {
+        var previous = models[key], item = byKey[key];
+        if (!previous || !previous.best || !item) return;
+        var same = sameSource(item.rows, previous.best);
+        if (same && !same.unavailable) item.best = same;
+        if (key === recommendation && previous.heroChoice) item.heroChoice = previous.heroChoice;
+      }
+      if (locked) {
+        preserve(focusedKey);
+        if (hoveredKey && hoveredKey !== focusedKey) preserve(hoveredKey);
       }
       if (grouped && focusedRow && focusedRow.release) {
         var target = byKey[focusedKey];
@@ -1059,13 +1156,17 @@
       }
       var items = order.map(function (key) { return byKey[key]; }), torrents = [];
       // The hero is the top playable item; it sits above the list, which goes on from the next one.
-      var heroItem = items[0] && !items[0].other && !items[0].best.native && !items[0].best.unavailable ? items[0] : null;
+      // A torrent list already under the pointer must stay in place when
+      // slower online results arrive. Append those results after the list.
+      if (locked && !recommendation && visibleItems[0] && visibleItems[0].key === 'section:display' && !modeTab(last)) torrentsFirst = true;
+      var heroItem = recommend(items);
+      recommendation = heroItem ? heroItem.key : '';
+      if (!grouped && heroItem && heroItem !== items[0]) {
+        items.splice(items.indexOf(heroItem), 1);
+        items.unshift(heroItem);
+      }
       var releaseCount = available.filter(function (row) { return row.kind === 'torrent'; }).length;
-      torrentView.toggleClass('hide', !grouped || !releaseCount);
-      voiceTab.toggleClass('selected', !byRelease); releaseTab.toggleClass('selected', byRelease);
-      torrentView.attr('aria-label', 'Торренты · ' + (byRelease ? 'По раздачам' : 'По озвучкам'));
       if (grouped && !sourceMode()) {
-        if (heroItem && unnamedOnline(heroItem.best)) heroItem = null;
         var rest = items.filter(function (item) { return item !== heroItem; });
         torrents = rest.filter(function (item) { return item.best.kind === 'torrent'; });
         var online = rest.filter(function (item) { return item.best.kind !== 'torrent' && !item.best.native; }), natives = rest.filter(function (item) { return item.best.native; });
@@ -1078,22 +1179,24 @@
           uncheckedShown = !!uncheckedOpen;
           list = [{key: 'label:checked', label: 'Проверенные · ' + plural(checked.length, ['озвучка', 'озвучки', 'озвучек'])}].concat(checked, [{key: 'section:unchecked', section: true, rows: unchecked}], uncheckedShown ? unchecked : []);
         }
-        var onlineCount = online.length + (heroItem && heroItem.best.kind !== 'torrent' ? 1 : 0);
+        var onlineCount = online.length + (heroItem && heroItem.best.kind !== 'torrent' && !unnamedOnline(heroItem.best) ? 1 : 0);
         if (unknown.length) {
           if (unknownOpen === null && locked && unknown.some(function (item) { return item.key === focusedKey; })) unknownOpen = true;
           unknownShown = unknownOpen === null ? !onlineCount : unknownOpen;
           list = list.concat([{key: 'section:unknown', section: true, rows: unknown}], unknownShown ? unknown : []);
           onlineCount += unknown.length;
         }
-        if (kind === 'all') {
-          // Never fold away a torrent the user already reached before online results arrived.
-          if (torrentsOpen === null && locked && torrents.some(function (item) { return item.key === focusedKey; })) torrentsOpen = true;
-          sectionOpen = !!torrentsOpen;
-          if (torrents.length && (onlineCount || toggled)) list = list.concat([{key: 'section:torrents', section: true, rows: torrents}], sectionOpen ? torrents : []);
-          else list = list.concat(torrents);
-        } else list = list.concat(torrents);
+        var fold = !torrentsFirst && kind === 'all' && torrents.length && (onlineCount || toggled);
+        // Never fold away a torrent the user reached before online results arrived.
+        if (fold && torrentsOpen === null && (modeTab(last) || locked && torrents.some(function (item) { return item.key === focusedKey; }))) torrentsOpen = true;
+        sectionOpen = !!torrentsOpen;
         // Keep the list heading separate from the primary action, even with no torrents.
         if (online.length && list[0] === online[0]) list.unshift({key: 'label:online', label: heroItem && heroItem.best.kind === 'online' ? 'Другие озвучки' : 'Онлайн'});
+        if (fold) list.push({key: 'section:torrents', section: true, rows: torrents});
+        if (releaseCount && (!fold || sectionOpen)) {
+          var block = [{key: 'section:display', section: true}].concat(torrents);
+          list = torrentsFirst ? block.concat(list) : list.concat(block);
+        }
         // Sources that keep their voices to themselves: one row each, opened in the source.
         var direct = [], named = {};
         natives.forEach(function (item) { item.rows.forEach(function (row) {
@@ -1124,6 +1227,15 @@
       fresh = items.filter(function (item) { return freshKeys[item.key]; }).length;
       var real = function (item) { return !item.section && !item.label; };
       showPlaceholder(items.length ? '' : loading ? 'loading' : 'empty:' + q + ':' + kind + ':' + subsOnly, loading);
+      // Late online rows may push the user's selection beyond the current page.
+      // Keep the expanded controls and their first release together as well.
+      var anchor = modeTab(last) ? 'section:display' : focusedKey;
+      var anchorIndex = anchor ? items.findIndex(function (item) { return item.key === anchor; }) : -1;
+      var keepThrough = anchorIndex + 1;
+      if (anchor === 'section:display' || anchor === 'section:torrents' && sectionOpen) {
+        keepThrough = Math.max(keepThrough, items.findIndex(function (item) { return item.key === 'section:display'; }) + 2);
+      }
+      if (keepThrough > shown) shown = Math.ceil(keepThrough / 20) * 20;
       var wanted = {}, page = items.slice(0, shown), keys = [];
       search.probe(page.filter(real).map(function (item) { return item.best; }));
       var heroKey = heroItem && page[0] === heroItem ? heroItem.key : '';
@@ -1133,12 +1245,14 @@
         if (item.key === 'section:voices') { voicesSection(item.rows.length, voicesShown); return; }
         if (item.key === 'section:unchecked') { uncheckedSection(item.rows.length, uncheckedShown); return; }
         if (item.key === 'section:unknown') { unknownSection(item.rows.length); return; }
+        if (item.key === 'section:display') { torrentDisplay(releaseCount, !hasSection); return; }
         if (item.section) { section(releaseCount, sectionOpen); return; }
         var tile = tiles[item.key] || (tiles[item.key] = card(item.key));
         fill(tile, view(item, item.key === heroKey));
         matchLabel(tile, item.best);
       });
       Object.keys(tiles).forEach(function (key) { if (!wanted[key]) { tiles[key].remove(); delete tiles[key]; } });
+      if (modeTab(last) && !wanted['section:display']) last = tiles['section:torrents'] ? tiles['section:torrents'][0] : null;
       heroBox.toggleClass('hide', !heroKey);
       // Re-append only when the sequence changed: moving a focused node replays Lampa's focus animation.
       var seq = heroKey + '#' + keys.join('\n'), moved = seq !== sequence;
@@ -1148,17 +1262,21 @@
       else if (focusedKey) {
         // The row now in its place, never a heading.
         var at = Math.max(0, Math.min(focusedIndex, page.length - 1)), heir = null;
-        for (var i = at; i < page.length && !heir; i++) if (real(page[i]) || page[i].section) heir = page[i];
-        for (var j = at - 1; j >= 0 && !heir; j--) if (real(page[j]) || page[j].section) heir = page[j];
+        for (var i = at; i < page.length && !heir; i++) if (real(page[i]) || page[i].section && page[i].key !== 'section:display') heir = page[i];
+        for (var j = at - 1; j >= 0 && !heir; j--) if (real(page[j]) || page[j].section && page[j].key !== 'section:display') heir = page[j];
         last = heir && tiles[heir.key] ? tiles[heir.key][0] : null; heirChanged = true;
       }
       if (items.length > shown) {
         if (!more) more = button('', 'homelab-common-more', function () {
           var first = visibleItems[shown]; shown += 20; draw();
-          if (first && tiles[first.key] && ownList()) L.Controller.collectionFocus(tiles[first.key][0], root, true);
+          if (first && tiles[first.key] && ownList()) {
+            var next = tiles[first.key][0];
+            if (first.key === 'section:display') next = next.querySelectorAll('.homelab-common-tab')[Number(byRelease)];
+            L.Controller.collectionFocus(next, root, true);
+          }
         });
         more.text('Показать ещё · ' + (items.length - shown));
-        if (moved || !body[0].contains(more[0]) || body.children().last()[0] !== more[0]) { body.append(more); moved = true; }
+        if (moved || !body[0].contains(more[0]) || body[0].lastElementChild !== more[0]) { body.append(more); moved = true; }
       } else if (more) { more.remove(); more = null; moved = true; }
       drawStatus(loading, items.filter(real), available, exact);
       hint.toggleClass('hide', !items.length);
@@ -1171,6 +1289,7 @@
         var before = last;
         if (untouched && top) last = top;
         if (moved || heirChanged || last !== before || !last) focus(true);
+        if (moved && anchorIndex >= 0 && anchorIndex !== focusedIndex && !untouched && last && body[0].contains(last)) scroll.update(last, true);
       }
     }
     function isChecked(item) { return !item.best.unavailable && (!!item.best.measured || item.best.verified === 'play'); }
@@ -1203,6 +1322,7 @@
     }
     function changed() { if (!refresh) refresh = setTimeout(function () { refresh = null; draw(); }, 150); }
     function cancel() {
+      clearTimeout(recommendationTimer);
       stopSeasons();
       if (preparation) {
         clearTimeout(preparation.timer);
@@ -1250,6 +1370,7 @@
       var shortcut = episodes && last === episodes[0];
       var keep = last && strip[0].contains(last) ? last.homelabEpisode : 0;
       cancel(); currentScope = sync.scope(); resetList();
+      onlineDeadline = Date.now() + 2000;
       if (fresh) seasonAttempts = 0;
       toggled = false; torrentsOpen = null; unknownOpen = null;
       if (shortcut) last = episodes[0];
@@ -1274,6 +1395,12 @@
         else if (next <= from.homelabLimit) showEpisode(next);
         return true;
       }
+      if (dx && modeTab(from)) {
+        var tab = tiles['section:display'][0].querySelectorAll('.homelab-common-tab')[from.homelabMode + dx];
+        if (tab) L.Controller.collectionFocus(tab, root, true);
+        return true;
+      }
+      if (dy) list = list.filter(function (node) { return !modeTab(node) || (modeTab(from) ? node === from : node.homelabMode === Number(byRelease)); });
       var index = list.indexOf(from);
       // Inside the single-column list, Up/Down follow list order (the tile's focus handler scrolls it into view).
       if (index >= 0 && dy && list[index + dy]) return L.Controller.collectionFocus(list[index + dy], root, true);
@@ -1312,7 +1439,7 @@
       stopPick(true);
       L.Controller.add('content', {link: self, invisible: true, toggle: function () { focus(locked && last && inList(last)); }, up: function () { move(0, -1); }, down: function () { move(0, 1); }, left: function () { move(-1, 0); },
         right: function () {
-          if (last && strip[0].contains(last)) { move(1, 0); return; }
+          if (last && (strip[0].contains(last) || modeTab(last))) { move(1, 0); return; }
           if (last && last !== summary[0] && filters[0].contains(last) && move(1, 0)) return;
           if (!startPick()) openSettings();
         },

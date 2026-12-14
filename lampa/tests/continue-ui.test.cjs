@@ -85,6 +85,17 @@ test('the focus overlay marks watched and started episodes of the season and hig
   assert.equal(lines[3].children.length, 0, 'another season never marks this one');
 });
 
+test('a long title stays intact and both actions use Latin S1 E10', async t => {
+  const title = 'Длинное название сериала с дополнительным описанием второго приключения';
+  const h = await row(t, [{...saved, title, episode: 10}]);
+  h.last('homelab-resume-card').trigger('hover:long');
+  const menu = h.select();
+  assert.equal(menu.title, title);
+  assert.equal(typeof menu.onFullDraw, 'function');
+  assert.equal(menu.items.find(x => x.action === 'source').subtitle, 'S1 E10 · Все озвучки, источники и торренты');
+  assert.equal(menu.items.find(x => x.action === 'watched').subtitle, 'S1 E10 · в ряду останется следующая');
+});
+
 test('long press puts browsing and details first; marking watched advances the series with its captured source', async t => {
   const h = await row(t, [saved, {...saved, card: 'tv_43', title: 'Other'}]);
   h.elements.find(e => e.classes.has('homelab-resume-card')).trigger('hover:long');

@@ -1334,6 +1334,23 @@
         {action: 'open', title: 'Открыть карточку', subtitle: tv ? 'Описание, сезоны и актёры' : 'Описание и актёры'}
       ];
     }
+
+    // Lampa reuses the Select header. Only style its replaceable text node so
+    // opening a different menu restores the native title without a global hook.
+    function drawActionTitle(scroll) {
+      if (!scroll || typeof scroll.render !== 'function') return;
+      var root = scroll.render(true);
+      var menu = root && root.closest && root.closest('.selectbox');
+      var heading = menu && menu.querySelector('.selectbox__title');
+      if (!heading || !heading.textContent) return;
+      var text = heading.textContent, label = document.createElement('span');
+      label.textContent = text;
+      label.title = text;
+      label.style.cssText = 'display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;line-height:1.22;max-height:2.44em';
+      if (text.length > 32) label.style.fontSize = '.72em';
+      heading.textContent = '';
+      heading.appendChild(label);
+    }
     function menu(item) {
       if (!L.Select || typeof L.Select.show !== 'function') return;
       var owner = context(), revision = cursorFor(item.card).revision;
@@ -1342,7 +1359,7 @@
       var options = titleActions(tv, shown);
       if (watchedRecord(item)) options.push({title: 'Отметить просмотренным', subtitle: tv ? (shown ? shown + ' · ' : '') + 'в ряду останется следующая' : 'Фильм уйдёт из ряда', action: 'watched'});
       options.push({title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true});
-      L.Select.show({title: plain(item.title || 'Продолжить просмотр'), items: options,
+      L.Select.show({title: plain(item.title || 'Продолжить просмотр'), items: options, onFullDraw: drawActionTitle,
         onBack: back,
         onSelect: function (choice) {
           back();

@@ -410,7 +410,7 @@
       items.forEach(function (item) { if (state.focus && item.action === state.focus) item.selected = true; });
       if (L.Select.opened()) L.Select.closeAll();
     }
-    var selection = state.selection = {title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
+    var selection = state.selection = {title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true, onFullDraw: drawActionTitle,
       onFocus: function (item) { state.focus = item.action; },
       onBack: function () { if (state.selection === selection && ownsPanel(state)) { closePanel(); L.Controller.toggle('content'); } },
       onSelect: function (item) {

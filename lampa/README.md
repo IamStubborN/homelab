@@ -41,12 +41,18 @@ retry. **Обновить поиск** requests fresh counts and keeps usable da
 quality, subtitles, background torrent checks and grouping. The default groups online results by voice.
 Studio aliases, language, original audio and subtitle qualifiers are normalized separately.
 A country, a video format or a subtitle marker alone cannot identify the dub.
-Unidentified providers stay under **Другие источники**, expanded when there are no named options.
+Unidentified online alternatives stay under **Другие источники**, expanded when there are no named options.
 At equal video quality, sources with a TS audio warning sort lower.
 Series rows keep the original file, voice, translation and listed quality for the
 handoff. Resolver URLs stay in memory. An ambiguous match requires another selection.
-Click, tap, OK or Right on a voice opens its sources, including the
-recommendation and voices with just one provider. On wide screens the
+The primary action prefers the saved voice, then verified named online
+streams at 1080p or higher, other named online streams, named torrents with
+at least three seeds, unnamed online streams and remaining torrents.
+In mixed searches, early torrents stay selectable while the recommendation
+waits up to two seconds for named online results. Navigation pins the choice.
+Clicking a voice or pressing Right opens its sources. The primary button
+and OK can play a single verified source or resume the saved provider.
+With multiple options they open the chooser. On wide screens the
 side panel lists online sources with quality and availability. Narrow
 screens and grouped releases use the native menu. The best match is
 highlighted. Confirming a specific source starts it. Left or Back restores
@@ -317,6 +323,9 @@ See [timing source configuration](mods/HomelabSync/README.md).
 
 ## Torrent voices from audio tracks
 
+The grouping buttons sit inside the expanded torrent section, or above
+the torrent list when it stands alone. Left and Right move between modes.
+OK applies the focused mode. The online list keeps its own grouping.
 **По озвучкам** lists a release under each identified voice across qualities.
 **По раздачам** lists each release once. An explicit voice choice can select
 a single matching audio track in the torrent player after discovery finishes.

@@ -28,7 +28,11 @@ its sources, rebuild, and `node --test tests/` fails while a built file is stale
 The **Общий** picker in `plugins/common-sources.js` uses the title backdrop
 and keeps the recommended voice above a scrolling list. **Продолжить** shows
 the saved position for this movie or episode and passes it to the player.
-The episode shortcut opens a season strip. **Параметры** controls source type,
+The episode shortcut opens a numbered grid with the season selector and
+current episode above it. Longer seasons use pages of 20 episodes, or 10
+on narrow screens. Left and Right cross page boundaries. Moving the focus
+preserves the current search until an episode is selected.
+**Параметры** controls source type,
 quality, subtitles and grouping. The default groups online results by voice.
 Click, tap, OK or Right on a voice opens its sources, including the
 recommendation and voices with just one provider. On wide screens the

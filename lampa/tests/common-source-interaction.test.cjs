@@ -721,30 +721,44 @@ test('clicking the information next to Play opens the drawer without starting pl
   h.L.Controller.controllers.homelab_common_pick.left(); assert.equal(h.focused(), hero);
 });
 
-test('the episode strip marks watched episodes, searches the chosen one and slides at its edges', async t => {
+test('the whole season stays visible with the current episode, watched marks and progress', async t => {
   const h = setup(t, {movie: {seasons: [{season_number: 1, episode_count: 10}]}, watching: {card: 'tv_42', kind: 'online', online: {provider: 'one', voice: 'X'}, season: 1, episode: 3, position: 600, duration: 1200}});
   const eps = () => h.component.render()[0].querySelectorAll('.homelab-common-ep');
-  assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4', '5', '6', '7']);
+  assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
   assert.ok(eps()[0].classes.has('is-watched') && eps()[1].classes.has('is-watched') && !eps()[2].classes.has('is-watched'));
   assert.ok(eps()[2].classes.has('is-current')); assert.equal(eps()[2].find('.homelab-common-ep-bar').attrs['style:width'], '50%');
   assert.equal(h.metadata.length, 0, 'known seasons are not asked');
   const searches = h.parser.length;
   h.fire(eps()[4], 'hover:enter');
   assert.match(h.episodeChip().children[0].text(), /^Сезон 1 · Серия 5/); assert.equal(h.parser.length, searches + 1, 'OK on an episode searches it');
-  assert.deepEqual(eps().map(node => node.text()), ['2', '3', '4', '5', '6', '7', '8']);
-  h.L.Controller.collectionFocus(eps()[6], h.component.render()); h.tick(1);
-  assert.deepEqual(eps().map(node => node.text()), ['4', '5', '6', '7', '8', '9', '10'], 'the window slides at its edge');
-  assert.equal(h.focused().text(), '8', 'focus stays on the episode');
+  assert.equal(eps().length, 10);
+  assert.equal(eps()[4].attrs['aria-current'], 'true');
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-eps-total')[0].text(), 'Серия 5 из 10');
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-eps-arrow').length, 0);
 });
 
 test('without season metadata the strip asks it once and fills in the count', t => {
   const h = setup(t), eps = () => h.component.render()[0].querySelectorAll('.homelab-common-ep');
   assert.equal(h.metadata.length, 1); assert.equal(h.metadata[0].url, 'tv/42');
-  assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4', '5', '6', '7']);
+  assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+  const counter = () => h.component.render()[0].querySelectorAll('.homelab-common-eps-total')[0].text();
+  assert.equal(counter(), 'Серия 1');
   h.metadata[0].done({id: 42, seasons: [{season_number: 1, episode_count: 4}]});
   assert.deepEqual(eps().map(node => node.text()), ['1', '2', '3', '4']);
+  assert.equal(counter(), 'Серия 1 из 4');
   h.L.Controller.controllers.content.right(); assert.equal(h.metadata.length, 1, 'the parameters do not ask again');
 });
+
+for (const count of [8, 30]) {
+  test('late metadata restores focus after receiving ' + count + ' episodes', t => {
+    const h = setup(t), root = h.component.render();
+    h.fire(h.episodeChip(), 'hover:enter');
+    h.L.Controller.collectionFocus(root[0].querySelectorAll('.homelab-common-eps-arrow')[0], root);
+    h.metadata[0].done({id: 42, seasons: [{season_number: 1, episode_count: count}]});
+    assert.ok(root[0].contains(h.focused()));
+    assert.equal(h.focused().text(), count === 8 ? '1' : '›');
+  });
+}
 
 test('checked voices lead; unchecked ones follow in an open, foldable section', async t => {
   const rows = {'one|1|studio a': {height: 1080, source: 'probe'}, 'two|1|studio b': {height: 1080, source: 'probe'}, 'three|1|studio c': {height: 720, source: 'probe'}};
@@ -812,11 +826,39 @@ test('reopening the episode shortcut after paging away restores the current epis
   const episodes = () => h.component.render()[0].querySelectorAll('.homelab-common-ep');
   h.fire(h.episodeChip(), 'hover:enter');
   h.L.Controller.collectionFocus(episodes().at(-1), h.component.render()); h.tick(1);
+  const c = h.L.Controller.controllers.content, searches = h.parser.length;
+  assert.equal(h.focused().text(), '20', 'hover alone never shifts the page');
+  c.right();
+  assert.equal(h.focused().text(), '21');
+  c.right();
+  assert.equal(h.L.Controller.enabled().name, 'content', 'Right at the end stays in the picker');
+  c.left();
+  assert.equal(h.focused().text(), '20');
+  c.right();
+  assert.equal(h.parser.length, searches, 'moving focus does not change sources');
   assert.ok(!episodes().some(e => e.classes.has('is-current')));
   h.L.Controller.controllers.content.back();
   h.fire(h.episodeChip(), 'hover:enter');
   assert.equal(h.focused().text(), '1');
   assert.ok(h.focused().classes.has('is-current'));
+});
+
+test('page controls stay within the season and only OK starts a search', t => {
+  const h = setup(t, {movie: {seasons: [{season_number: 1, episode_count: 45}]}});
+  const arrows = () => h.component.render()[0].querySelectorAll('.homelab-common-eps-arrow');
+  const searches = h.parser.length;
+  h.fire(h.episodeChip(), 'hover:enter');
+  h.fire(arrows()[0], 'hover:enter');
+  assert.equal(h.focused().text(), '21');
+  h.fire(arrows()[1], 'hover:enter');
+  assert.equal(h.focused().text(), '41');
+  assert.equal(arrows().length, 1);
+  h.fire(arrows()[0], 'hover:enter');
+  assert.equal(h.focused().text(), '40');
+  assert.equal(h.parser.length, searches);
+  h.fire(h.focused(), 'hover:enter');
+  assert.match(h.episodeChip().children[0].text(), /Серия 40/);
+  assert.equal(h.parser.length, searches + 1);
 });
 
 test('torrent autofocus, dwell and opening details never request tracks until the warned action is selected', async t => {

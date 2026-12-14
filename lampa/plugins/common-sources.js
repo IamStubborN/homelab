@@ -972,7 +972,7 @@
     if (tv) facts.append(part);
     var year = String(movie.release_date || movie.first_air_date || '').slice(0, 4), rating = Number(movie.vote_average);
     var genres = Array.isArray(movie.genres) ? movie.genres.map(function (genre) { return genre && typeof genre.name === 'string' ? genre.name.toLowerCase() : ''; }).filter(Boolean).slice(0, 2).join(' · ') : '';
-    var strip = $('<div class="homelab-common-eps hide"></div>'), stripCenter = 0, stripTimer = 0;
+    var strip = $('<div class="homelab-common-eps hide"></div>'), stripPage = 0;
     status.append($('<div class="homelab-common-spinner"></div>')).append(statusText).append(bar.append(barFill));
     [/^\d{4}$/.test(year) ? year : '', rating > 0 ? '★ ' + rating.toFixed(1) : '', genres].forEach(function (fact) { if (fact) facts.append($('<div class="homelab-common-year"></div>').text(fact)); });
     head.append(title).append(facts);
@@ -983,7 +983,7 @@
     var episodes = tv && !recovery ? button('', 'homelab-common-filter', function () {
       if (strip.hasClass('is-expanded')) return collapseStrip();
       strip.addClass('is-expanded');
-      stripCenter = selection.episode; drawStrip();
+      stripPage = selection.episode; drawStrip();
       last = strip[0].querySelectorAll('.is-current')[0] || episodes[0];
       focus(false);
     }) : null;
@@ -1109,7 +1109,7 @@
       if (!grouped) parts.push('все источники');
       summaryText.text(['Параметры'].concat(parts).join(' · '));
     }
-    // ── Episode strip: a window of the season's episodes; OK searches one, the edges slide the window ──
+    // Keep episode positions stable until the user actually changes pages.
     function seasonEntry(season) { return Array.isArray(movie.seasons) ? movie.seasons.find(function (entry) { return entry && entry.season_number === season; }) : null; }
     function askSeasons() {
       if (!tv || recovery || seasonsAsked || Array.isArray(movie.seasons) && movie.seasons.length) return;
@@ -1120,32 +1120,57 @@
         if (settingsOpen && active()) { renderSettings(); focusSetting(); }
       }, function () {});
     }
-    // keep: the strip node to refocus after a restart (an episode number, or -1 for the season button).
+    var narrowStrip = tv && !recovery && window.matchMedia && window.matchMedia('(max-width:600px)');
+    function resizeStrip() {
+      if (dead || !strip.hasClass('is-expanded')) return;
+      if (last && last.homelabEpisode > 0) stripPage = last.homelabEpisode;
+      drawStrip();
+    }
+    if (narrowStrip && narrowStrip.addListener) narrowStrip.addListener(resizeStrip);
+    // Positive numbers identify episodes, negative numbers identify the season and page controls.
     function drawStrip(keep) {
       if (!tv || recovery) return;
-      var entry = seasonEntry(selection.season), count = entry && Number.isInteger(entry.episode_count) ? Math.min(entry.episode_count, 999) : 0;
-      var total = count ? Math.max(count, selection.episode) : 0, center = stripCenter || selection.episode;
-      var from = Math.max(1, total ? Math.min(center - 3, total - 6) : center - 3), to = total ? Math.min(total, from + 6) : from + 6;
+      var entry = seasonEntry(selection.season);
+      var count = entry && Number.isInteger(entry.episode_count) && entry.episode_count > 0 ? Math.min(entry.episode_count, 999) : 0;
+      var limit = count ? Math.max(count, selection.episode) : 999, size = !count || (narrowStrip ? narrowStrip.matches : window.innerWidth <= 600) ? 10 : 20;
+      var center = Math.min(stripPage || selection.episode, limit);
+      var from = Math.floor((center - 1) / size) * size + 1, to = Math.min(limit, from + size - 1);
       var focused = keep || (last && strip[0].contains(last) ? last.homelabEpisode : 0), target = null, seen = continued();
-      strip.empty().removeClass('hide');
+      var top = $('<div class="homelab-common-eps-top"></div>'), grid = $('<div class="homelab-common-eps-grid"></div>');
       var seasonButton = button(seasonTitle(selection.season), 'homelab-common-season', function () { seasonMenu(); });
-      seasonButton[0].homelabEpisode = -1; strip.append(seasonButton);
-      // A tap gives no hover:focus, so on phones the arrows slide the window themselves.
-      strip.append(stripArrow(from > 1 ? '‹' : '', from));
-      for (var ep = from; ep <= to; ep++) strip.append(episodeTile(ep, from, to, total, seen));
-      strip.append(stripArrow(!total || to < total ? '›' : '', to));
-      if (count) strip.append($('<span class="homelab-common-eps-total"></span>').text('из ' + count));
+      seasonButton[0].homelabEpisode = -1;
+      top.append(seasonButton);
+      var counter = 'Серия ' + selection.episode + (count >= selection.episode ? ' из ' + count : '');
+      top.append($('<span class="homelab-common-eps-total"></span>').text(counter));
+      if (from > 1) top.append(stripArrow('‹', from - 1, 'Предыдущие серии'));
+      if (to < limit) top.append(stripArrow('›', to + 1, 'Следующие серии'));
+      for (var ep = from; ep <= to; ep++) grid.append(episodeTile(ep, limit, seen));
+      strip.empty().removeClass('hide').append(top).append(grid);
       Array.prototype.forEach.call(strip[0].querySelectorAll('.selector'), function (node) { if (focused && node.homelabEpisode === focused) target = node; });
-      if (focused && ownList()) { last = target || strip[0].querySelectorAll('.selector')[0]; focus(true); }
+      if (focused && ownList()) {
+        last = target || grid[0].querySelectorAll('.is-current')[0] || grid[0].querySelectorAll('.selector')[0] || seasonButton[0];
+        focus(true);
+      }
     }
     function collapseStrip() {
       strip.removeClass('is-expanded');
       last = episodes[0]; focus(false);
     }
-    function stripArrow(text, center) {
-      return $('<span class="homelab-common-eps-arrow"></span>').text(text).on('click', function () { if (text && !dead) { stripCenter = center; drawStrip(); } });
+    function showEpisode(ep) {
+      if (!active() || !strip.hasClass('is-expanded')) return;
+      var tiles = strip[0].querySelectorAll('.homelab-common-ep');
+      for (var i = 0; i < tiles.length; i++) {
+        if (tiles[i].homelabEpisode === ep) return L.Controller.collectionFocus(tiles[i], root, true);
+      }
+      stripPage = ep;
+      drawStrip(ep);
     }
-    function episodeTile(ep, from, to, total, seen) {
+    function stripArrow(text, ep, label) {
+      var arrow = button(text, 'homelab-common-eps-arrow', function () { showEpisode(ep); }).attr('aria-label', label);
+      arrow[0].homelabEpisode = text === '‹' ? -2 : -3;
+      return arrow;
+    }
+    function episodeTile(ep, limit, seen) {
       var cls = 'homelab-common-ep' + (ep === selection.episode ? ' is-current' : ''), started = 0;
       if (seen && seen.season === selection.season) {
         if (ep < seen.episode) cls += ' is-watched';
@@ -1155,15 +1180,12 @@
         if (!active()) return;
         if (strip.hasClass('is-expanded')) collapseStrip();
         if (ep === selection.episode) return;
-        selection.episode = ep; stripCenter = ep; untouched = true; restart();
+        selection.episode = ep; untouched = true; restart();
       });
       tile[0].homelabEpisode = ep;
+      tile[0].homelabLimit = limit;
+      tile.attr('aria-label', 'Серия ' + ep).attr('aria-current', ep === selection.episode ? 'true' : 'false');
       if (started > 0) tile.append($('<span class="homelab-common-ep-bar"></span>').css('width', Math.round(started * 100) + '%'));
-      // Reaching an edge slides the window so the next episodes come into view.
-      tile.on('hover:focus', function () {
-        if (!(ep === from && from > 1 || ep === to && (!total || to < total))) return;
-        clearTimeout(stripTimer); stripTimer = setTimeout(function () { if (!dead && last && last.homelabEpisode === ep) { stripCenter = ep; drawStrip(); } }, 0);
-      });
       return tile;
     }
     function seasonMenu(preferred) {
@@ -1928,7 +1950,7 @@
       var keep = last && strip[0].contains(last) ? last.homelabEpisode : 0;
       cancel(); currentScope = sync.scope(); resetList();
       if (shortcut) last = episodes[0];
-      stopPick(true); body.empty(); heroBox.empty().addClass('hide'); more = null; placeholder = null; placeholderState = ''; detail.addClass('hide'); updateSummary(); stripCenter = 0; drawStrip(keep);
+      stopPick(true); body.empty(); heroBox.empty().addClass('hide'); more = null; placeholder = null; placeholderState = ''; detail.addClass('hide'); updateSummary(); stripPage = 0; drawStrip(keep);
       var options = {torrents: !recovery, fresh: fresh === true}, warmed = fresh === true ? null : adoptWarm(searchKey(movie, selection, options.torrents));
       if (warmed) { search = warmed; search.follow(changed); }
       else { search = new Search(Object.assign({}, movie), selection, changed, options); search.start(); }
@@ -1942,6 +1964,13 @@
       touch();
       var all = Array.prototype.filter.call(root[0].querySelectorAll('.selector'), visibleNode), list = listNodes();
       var from = last && root[0].contains(last) && visibleNode(last) ? last : all[0]; if (!from) return;
+      // Left/Right follow episode numbers across row and page boundaries.
+      if (dx && strip.hasClass('is-expanded') && from.homelabEpisode > 0) {
+        var next = from.homelabEpisode + dx;
+        if (next < 1) L.Controller.collectionFocus(strip[0].querySelectorAll('.homelab-common-season')[0], root, true);
+        else if (next <= from.homelabLimit) showEpisode(next);
+        return true;
+      }
       var index = list.indexOf(from);
       // Inside the single-column list, Up/Down follow list order (the tile's focus handler scrolls it into view).
       if (index >= 0 && dy && list[index + dy]) return L.Controller.collectionFocus(list[index + dy], root, true);
@@ -1975,7 +2004,8 @@
       stopPick(true);
       L.Controller.add('content', {link: self, invisible: true, toggle: function () { focus(locked && last && inList(last)); }, up: function () { move(0, -1); }, down: function () { move(0, 1); }, left: function () { move(-1, 0); },
         right: function () {
-          if (last && last !== summary[0] && (strip[0].contains(last) || filters[0].contains(last)) && move(1, 0)) return;
+          if (last && strip[0].contains(last)) { move(1, 0); return; }
+          if (last && last !== summary[0] && filters[0].contains(last) && move(1, 0)) return;
           if (!startPick()) openSettings();
         },
         back: function () {
@@ -1996,7 +2026,8 @@
     var unsubscribe = sync.subscribe(function () { if (sync.scope() !== currentScope) { cancel(); if (active()) L.Activity.backward(); } });
     this.destroy = function () {
       if (torrentSelection && torrentSelection.owner === object) torrentSelection = null;
-      dead = true; clearTimeout(stripTimer); cancel(); unsubscribe(); scroll.destroy(); root.remove();
+      if (narrowStrip && narrowStrip.removeListener) narrowStrip.removeListener(resizeStrip);
+      dead = true; cancel(); unsubscribe(); scroll.destroy(); root.remove();
     };
   }
   // ── Entry points: the card button, Continue resume and playback recovery ──
@@ -2154,17 +2185,25 @@
     '@-webkit-keyframes homelab-common-spin{to{-webkit-transform:rotate(360deg)}}@keyframes homelab-common-spin{to{transform:rotate(360deg)}}',
     '@-webkit-keyframes homelab-common-pulse{50%{opacity:.4}}@keyframes homelab-common-pulse{50%{opacity:.4}}',
     // Episode strip.
-    '.homelab-common-eps{display:none;align-items:center;margin-top:.8em;white-space:nowrap;overflow:hidden}',
-    '.homelab-common-eps.is-expanded{display:flex}',
-    '.homelab-common-season{padding:.38em .8em;margin-right:.3em;border-radius:.55em;font-size:.9em;opacity:.7}',
-    '.homelab-common-ep{position:relative;min-width:2.7em;padding:.38em .55em;margin-right:.4em;text-align:center;box-sizing:border-box;border-radius:.55em;background:rgba(0,0,0,.3);font-weight:600;font-size:.95em;color:rgba(255,255,255,.78)}',
-    '.homelab-common-ep.is-watched{color:rgba(255,255,255,.4)}',
-    '.homelab-common-ep.is-watched:after{content:"";position:absolute;left:.55em;right:.55em;bottom:.22em;height:.12em;border-radius:.1em;background:rgba(255,255,255,.35)}',
-    '.homelab-common-ep.is-current{background:rgba(255,255,255,.2);color:#fff}',
-    '.homelab-common-ep-bar{position:absolute;left:.55em;bottom:.22em;max-width:-webkit-calc(100% - 1.1em);max-width:calc(100% - 1.1em);height:.12em;border-radius:.1em;background:#fff}',
-    '.homelab-common .homelab-common-ep.focus,.homelab-common .homelab-common-season.focus{outline:0;opacity:1;background:#fff;color:#000}.homelab-common-ep.focus:after,.homelab-common-ep.focus .homelab-common-ep-bar{background:#000}',
-    '.homelab-common-eps-arrow{margin:0 .4em 0 .1em;opacity:.45}',
-    '.homelab-common-eps-total{font-size:.88em;opacity:.45;margin-left:.3em}',
+    '.homelab-common-eps{display:none;width:100%;max-width:36em;margin-top:1em;font-variant-numeric:tabular-nums}',
+    '.homelab-common-eps.is-expanded{display:block}',
+    '.homelab-common-eps-top{display:flex;align-items:center;flex-wrap:wrap;margin-bottom:.3em}',
+    '.homelab-common-eps-top>*{margin-bottom:.35em}',
+    '.homelab-common-season,.homelab-common-ep,.homelab-common-eps-arrow{box-sizing:border-box;position:relative;display:flex;align-items:center;justify-content:center;height:2.55em;border-radius:.58em;background:#202b33;color:#f6f7f8;font-weight:600;white-space:nowrap}',
+    '.homelab-common-season{padding:0 .9em;margin-right:auto}',
+    '.homelab-common-season:after{content:"";width:.38em;height:.38em;border:solid currentColor;border-width:0 .11em .11em 0;transform:rotate(45deg);margin:-.2em .08em 0 .8em}',
+    '.homelab-common-eps-total{font-size:.92em;color:#e3e8ec;text-shadow:0 .08em .25em #080b10;padding-left:.6em}',
+    '.homelab-common-eps-arrow{width:2.55em;margin-left:.45em}',
+    '.homelab-common-eps-grid{display:flex;flex-wrap:wrap;margin:0 -.2em -.4em}',
+    '.homelab-common-ep{width:calc(10% - .4em);margin:0 .2em .4em}',
+    '.homelab-common-ep.is-watched{color:#b6c1ca}',
+    '.homelab-common-ep.is-watched:after,.homelab-common-ep-bar{position:absolute;left:.48em;bottom:.22em;height:.14em;border-radius:.1em;background:currentColor}',
+    '.homelab-common-ep.is-watched:after{content:"";right:.48em;opacity:.65}',
+    '.homelab-common-ep-bar{max-width:calc(100% - .96em)}',
+    '.homelab-common-ep.is-current{background:#302c24;color:#f1ce7b;box-shadow:inset 0 0 0 .1em #f1ce7b}',
+    '.homelab-common .homelab-common-eps .selector.focus{outline:0;background:#fafbfc;color:#101419;box-shadow:none}',
+    '.homelab-common .homelab-common-eps .is-current.focus{box-shadow:inset 0 -.19em 0 #f1ce7b}',
+    '.homelab-common-eps.is-expanded+.homelab-common-head{padding-top:.85em}',
     // Filters.
     '.homelab-common-filters,.homelab-common-path{display:flex;align-items:center;white-space:nowrap}',
     '.homelab-common-path{margin-right:auto;letter-spacing:.145em;font-size:.77em;font-weight:700;text-transform:uppercase}',
@@ -2274,7 +2313,6 @@
     // (its list is picked with →) and the key hints are left out.
     'body.true--mobile .homelab-common-settings-list{overflow-y:auto;-webkit-overflow-scrolling:touch}',
     'body.true--mobile .homelab-common-detail,body.true--mobile .homelab-common-hint,body.true--mobile .homelab-common-keys,body.true--mobile .homelab-common-settings-hint{display:none!important}',
-    'body.true--mobile .homelab-common-eps-arrow{padding:.4em .7em;cursor:pointer}',
     '.homelab-common-setting{padding:.65em .8em .4em;border-radius:.9em;margin-bottom:.4em;border:.12em solid transparent}',
     '.homelab-common-setting-label{font-size:.7em;font-weight:600;letter-spacing:.14em;text-transform:uppercase;opacity:.5;margin-bottom:.45em}',
     '.homelab-common-setting-values{display:flex;flex-wrap:wrap}',
@@ -2292,8 +2330,9 @@
     '.homelab-common{padding:1em;font-size:14px}',
     '.homelab-common-filter,.homelab-common-summary{min-height:3.55em}',
     '.homelab-common-summary-icon{margin-right:.3em}',
-    '.homelab-common-ep,.homelab-common-season{min-width:2.2em;line-height:2em;padding:.35em}',
-    '.homelab-common-eps-total{display:none}',
+    '.homelab-common-ep,.homelab-common-season,.homelab-common-eps-arrow{height:44px}',
+    '.homelab-common-ep{width:calc(20% - .4em)}',
+    '.homelab-common-eps-arrow{width:44px}',
     '.homelab-common-path span,.homelab-common-path svg,.homelab-common-hint{display:none}',
     '.homelab-common-path{font-size:.72em;letter-spacing:.06em}',
     '.homelab-common-filters{flex-wrap:wrap}',
@@ -2301,7 +2340,6 @@
     '.homelab-common-filter,.homelab-common-summary{font-size:.84em;padding:.55em .72em;margin-left:.35em;max-width:100%}',
     '.homelab-common-summary-go{display:none}',
     '.homelab-common-summary{max-width:39%}',
-    '.homelab-common-eps{flex-wrap:wrap;font-size:.9em}',
     '.homelab-common-status{padding-left:0;margin-left:0}',
     '.homelab-common-settings{width:100%;max-width:100%}',
     '.homelab-common-text{flex-wrap:wrap}',

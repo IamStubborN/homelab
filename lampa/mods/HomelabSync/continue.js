@@ -502,12 +502,12 @@
     if (tv) { result.original_name = result.original_title; result.number_of_seasons = Math.max(1, item.season || 0); }
     return result;
   }
-  function fullCard(item, data) {
-    var tv = item.card.indexOf('tv_') === 0;
-    if (!data || +data.id !== +item.card.split('_')[1] || !!(data.name || data.original_name || data.number_of_seasons) !== tv) return null;
+  function withMetadata(base, data) {
+    var tv = !!base.name;
+    if (!data || +data.id !== base.id || !!(data.name || data.original_name || data.number_of_seasons) !== tv) return null;
     var original = data.original_title || (tv ? data.original_name : null);
     if (typeof original !== 'string' || !original || (tv && !(data.number_of_seasons > 0))) return null;
-    var value = Object.assign({}, card(item), data);
+    var value = Object.assign({}, base, data, {id: base.id});
     // Native torrent hashes depend on the canonical title, including punctuation.
     value.original_title = original;
     if (tv) { value.original_name = data.original_name || original; value.title = value.name; }
@@ -516,6 +516,7 @@
     delete value.params;
     return value;
   }
+  function fullCard(item, data) { return withMetadata(card(item), data); }
   function releasePlaylist(item, data, value) {
     var files = (data.file_stats || []).filter(function (file) { return file && Number.isInteger(file.id) && file.id > 0 && typeof file.path === 'string'; });
     var videos = files.filter(function (file) { return /\.(asf|wmv|divx|avi|mp4|m4v|mov|3gp|3g2|mkv|trp|tp|mts|mpg|mpeg|dat|vob|rm|rmvb|m2ts|ts|webm)$/i.test(file.path); }).map(function (file) { return Object.assign({}, file); });
@@ -586,7 +587,12 @@
         reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в списке' :
         reason === 'missing' ? 'Сохранённая серия не найдена. Выберите сезон и серию в списке' : 'Источник не ответил. Выберите вариант в списке');
     }
-    if (options && options.choose) return chooseSource('');
+    // The full picker owns its metadata request so Back works immediately.
+    if (options && options.choose) {
+      var picker = window.HomelabSources, base = card(item);
+      if (picker && typeof picker.browse === 'function' && picker.browse(item, base, selected)) return;
+      return L.Router.call('full', base);
+    }
     if (item.kind === 'online' && item.online) {
       var onlineIntent = intentNew(), settled = false;
       onlineIntent.card = item.card; onlineIntent.cursor = selected;
@@ -981,6 +987,13 @@
     if (!restore) return;
     restore.video.removeEventListener('loadedmetadata', restore.apply); restore.video.removeEventListener('canplay', restore.apply); restore = null;
   }
+  function consumeResume(data) {
+    (data.homelab_resume_group ? data.homelab_resume_group.copies : [data]).forEach(function (work) {
+      delete work.homelab_resume_at;
+      delete work.homelab_resume_from_duration;
+      delete work.homelab_resume_group;
+    });
+  }
   function bindResume(state) {
     detachRestore();
     if (!state || state.applied || state.data.homelab_resume_at == null) return;
@@ -997,8 +1010,7 @@
       try {
         video.currentTime = at; state.applied = true;
         Object.assign(state.data.timeline, {continued: true, waiting_for_user: false, time: at, duration: video.duration, percent: at / video.duration * 100});
-        delete state.data.homelab_resume_at;
-        delete state.data.homelab_resume_from_duration;
+        consumeResume(state.data);
         detachRestore();
       } catch (_) {}
     }
@@ -1013,7 +1025,7 @@
     // The position was measured against the resumed version's duration; the episode's road may hold another version's.
     var at = data.homelab_resume_at, duration = data.homelab_resume_from_duration > 0 ? data.homelab_resume_from_duration : road.duration;
     // Done with this start either way: a later playlist step back to it is an ordinary native continue.
-    delete data.homelab_resume_at; delete data.homelab_resume_from_duration;
+    consumeResume(data);
     if (!(at > 0) || (road.time || 0) > 0) return;
     road.time = at; road.percent = duration > 0 ? Math.min(99, at / duration * 100) : 0;
     if (!(road.duration > 0) && duration > 0) road.duration = duration;
@@ -1030,6 +1042,13 @@
     if (!data.continue_play && data.homelab_resume_at == null && previousEpisode &&
         previousEpisode.cursor === start.cursor && start.cursor.stale) rememberStart(data, sourceCursor(start.card));
     if (data.homelab_resume_at == null || !data.timeline) return;
+    // A timeline edit in the torrent file menu takes precedence over the
+    // pending seek. Both file references share the native timeline.
+    var group = data.homelab_resume_group, initial = group && group.initial;
+    if (initial) {
+      group.initial = null;
+      if (Object.keys(initial).some(function (key) { return initial[key] !== data.timeline[key]; })) return consumeResume(data);
+    }
     data.homelab_external_start = true;
     var duration = data.homelab_resume_from_duration || data.timeline.duration;
     data.timeline.time = data.homelab_resume_at;
@@ -1046,6 +1065,7 @@
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
     if (playing) { clearTimeout(playing.pause); queue(playing); playing = null; }
     delete data.homelab_external_start;
+    if (data.homelab_resume_group) consumeResume(data);
     external = state; external.external = true; external.at = Date.now();
     snapshot(external, true);
   });
@@ -1304,21 +1324,35 @@
     }
     // Long press (or remote hold) opens the card's actions. Removal keeps the
     // tombstone semantics; focus moves to a neighbour only when the card leaves.
+    // Navigation first in both home rows and the household history panel.
+    function titleActions(tv, episode) {
+      return [
+        {action: 'source', title: 'Общий поиск', subtitle: (episode ? episode + ' · ' : '') + 'Все озвучки, источники и торренты'},
+        {action: 'open', title: 'Открыть карточку', subtitle: tv ? 'Описание, сезоны и актёры' : 'Описание и актёры'}
+      ];
+    }
     function menu(item) {
       if (!L.Select || typeof L.Select.show !== 'function') return;
       var owner = context(), revision = cursorFor(item.card).revision;
       var previous = L.Controller.enabled().name, tv = item.card.indexOf('tv_') === 0, shown = hasEpisode(item) ? episodeLabel(item.season, item.episode) : '';
       function back() { L.Controller.toggle(previous); }
-      var options = [{title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true}];
+      var options = titleActions(tv, shown);
       if (watchedRecord(item)) options.push({title: 'Отметить просмотренным', subtitle: tv ? (shown ? shown + ' · ' : '') + 'в ряду останется следующая' : 'Фильм уйдёт из ряда', action: 'watched'});
-      options.push({title: 'Выбрать источник', subtitle: (shown ? shown + ' · ' : '') + 'другая озвучка или раздача', action: 'source'});
+      options.push({title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true});
       L.Select.show({title: plain(item.title || 'Продолжить просмотр'), items: options,
         onBack: back,
         onSelect: function (choice) {
           back();
-          if (!choice || destroyed || context() !== owner || cursorFor(item.card).revision !== revision) return;
+          if (!choice || destroyed || context() !== owner) return;
+          if (choice.action === 'open') { cancelResume(); return L.Router.call('full', card(item)); }
+          if (choice.action === 'source') {
+            var current = findEntry(item.card);
+            if (!current) return L.Noty.show('Запись о просмотре больше недоступна');
+            if (tv && (current.season !== item.season || current.episode !== item.episode)) return menu(current);
+            return resume(current, {choose: true});
+          }
+          if (cursorFor(item.card).revision !== revision) return;
           var index = orderList.indexOf(item.card), neighbour = orderList[index + 1] || orderList[index - 1] || '';
-          if (choice.action === 'source') return resume(item, {choose: true});
           focus.moved = true;
           if (choice.action === 'remove') { focus.card = neighbour; dismiss(item.card); return; }
           if (choice.action !== 'watched' || !markWatched(item)) return;
@@ -1457,7 +1491,10 @@
       sync.pull(function () { load(); });
     }; }});
   window.homelabContinue = {list: list, find: findEntry, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
-    watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
+    watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) {
+      listeners.push(fn);
+      return function () { listeners = listeners.filter(function (listener) { return listener !== fn; }); };
+    }};
   if (L.Utils.hash) context();
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {

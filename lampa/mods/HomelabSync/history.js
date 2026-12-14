@@ -284,12 +284,19 @@
   function closePanel() {
     var previous = panel;
     panel = null;
+    if (previous && previous.unsubscribe) previous.unsubscribe();
     if (previous && previous.visible && L.Select.opened()) L.Select.closeAll();
   }
   function showPanel(card, owner, data, change) {
     closePanel();
-    panel = {owner: owner, data: data, change: change, card: card, events: [], scope: sync.scope()};
-    refreshPanel(panel);
+    var state = panel = {owner: owner, data: data, change: change, card: card, events: [], scope: sync.scope()};
+    var api = window.homelabContinue;
+    // The resume ledger may arrive after both TimeCode and CUB. Reuse the
+    // displayed events without issuing another request or cancelling a pending one.
+    if (api && typeof api.subscribe === 'function') state.unsubscribe = api.subscribe(function () {
+      if (state.visible && ownsPanel(state)) renderPanel(state);
+    });
+    refreshPanel(state);
   }
   function eventNode() {
     var node = $('<div class="homelab-history-event selector"></div>');
@@ -327,67 +334,131 @@
         time: clock(event.watched_at), text: row ? capital(stateText(row)) : '', percent: row ? percentOf(row) : 0};
     });
   }
+  // Navigation first in both home rows and the household history panel.
+  function titleActions(tv, episode) {
+    return [
+      {action: 'source', title: 'Общий поиск', subtitle: (episode ? episode + ' · ' : '') + 'Все озвучки, источники и торренты'},
+      {action: 'open', title: 'Открыть карточку', subtitle: tv ? 'Описание, сезоны и актёры' : 'Описание и актёры'}
+    ];
+  }
+  function knownEpisode(item) {
+    return item && /^\d+$/.test(item.season) && /^\d+$/.test(item.episode) && +item.episode > 0;
+  }
+  function historyTarget(card, group, events, resume) {
+    var last = group && group.last, tv = card.homelab_key.indexOf('tv_') === 0;
+    var target = {card: card.homelab_key, title: card.name || card.title, original: card.original_name || card.original_title,
+      poster: card.poster_path, backdrop: card.backdrop_path};
+    if (!tv && resume) return resume;
+    if (tv) {
+      var history = card.watch_history || {}, latest;
+      function consider(event, stamp) {
+        if (knownEpisode(event) && (!latest || +stamp > latest.watched_at)) {
+          latest = {season: +event.season, episode: +event.episode, watched_at: +stamp || 0};
+        }
+      }
+      // Continue has already reconciled TimeCode with the captured source.
+      // CUB's episode inventory has no chronological ordering.
+      if (!resume) consider(last, last && last.watched_at);
+      consider(history.last || history, history.watched_at);
+      events.forEach(function (event) { consider(event, event.watched_at); });
+      // A late observation of the completed episode must not undo auto-advance.
+      if (resume && (!latest || !(latest.watched_at > resume.observed) || episodeKey(latest) === episodeKey(resume) ||
+          resume.advance && episodeKey(latest) === episodeKey(resume.advance))) return resume;
+      if (!latest) return target;
+      target.season = latest.season; target.episode = latest.episode;
+      if (!last || !knownEpisode(last) || +last.season !== target.season || +last.episode !== target.episode) return target;
+    }
+    if (last && last.row && percentOf(last.row) < 90) {
+      target.position = last.row.position; target.duration = last.row.duration;
+    }
+    return target;
+  }
   function resumeEntry(id) {
     var api = window.homelabContinue;
     if (!api || typeof api.resume !== 'function') return;
     if (typeof api.find === 'function') return api.find(id);
     if (typeof api.list === 'function') return api.list().filter(function (entry) { return entry.card === id; })[0];
   }
-  function refreshPanel(state, fresh) {
-    var seq = state.sequence = (state.sequence || 0) + 1, id = state.card.homelab_key;
-    function live() { return panel === state && state.scope === sync.scope() && L.Activity.own(state.owner); }
-    function fetched() {
-      if (!live()) return;
-      state.data.update();
-      L.Account.Api.watchHistoryCard(id, function (events) { render(events, false); }, function () { render(state.events, true); });
+  function panelChoices(state) {
+    var id = state.card.homelab_key, resume = resumeEntry(id);
+    if (resume && id.indexOf('tv_') === 0) {
+      if (!knownEpisode(resume)) resume = null;
+      else resume = Object.assign({}, resume, {season: +resume.season, episode: +resume.episode});
     }
-    function render(events, cubError) {
-      if (!live() || state.sequence !== seq || (state.selection ? !state.visible : L.Select.opened())) return;
+    return {resume: resume, source: historyTarget(state.card, state.data.group(id), state.events, resume)};
+  }
+  function ownsPanel(state) { return panel === state && state.scope === sync.scope() && L.Activity.own(state.owner); }
+  function refreshPanel(state, fresh) {
+    var seq = state.sequence = (state.sequence || 0) + 1;
+    function fetched() {
+      if (!ownsPanel(state) || state.sequence !== seq) return;
+      state.data.update();
+      L.Account.Api.watchHistoryCard(state.card.homelab_key, function (events) { received(events, false); }, function () { received(state.events, true); });
+    }
+    function received(events, cubError) {
+      if (!ownsPanel(state) || state.sequence !== seq || (state.selection ? !state.visible : L.Select.opened())) return;
       state.events = events;
-      var group = state.data.group(id), flags = state.data.flags(id);
-      var lines = eventLines(group, events);
-      var resumable = resumeEntry(id);
-      var title = summary(state.card, group, events), warning = sync.error() ? 'Прогресс не обновлён: показаны последние полученные данные' : cubError ? 'История CUB не обновлена: показаны последние полученные события' : '';
-      var subtitle = resumable && resumable.episode > 0 ? episodeLabel(resumable.season, resumable.episode) : '';
-      var layout = JSON.stringify([warning, !!resumable, subtitle, lines.map(function (line) { return [line.id, line.day]; })]);
-      state.resume = resumable;
-      if (state.visible && state.layout === layout) {
-        state.summary.text(title);
-        lines.forEach(function (line, i) { state.nodes[i].update(line); });
-        return;
-      }
-      state.layout = layout;
-      state.summary = label(title).addClass('homelab-history-summary');
-      var items = [{html: state.summary, noenter: true}], day;
-      if (warning) items.unshift({html: label(warning), noenter: true});
-      if (resumable) items.push({title: 'Продолжить', subtitle: subtitle, resume: true, action: 'resume'});
-      items.push({title: 'Открыть', open: true, action: 'open'});
-      items.push({title: flags.watched ? 'Снять отметку просмотра' : 'Отметить просмотренным', subtitle: 'Только в «Истории дома» на этом устройстве', action: 'mark', enabled: !flags.watched});
-      items.push({title: flags.hidden ? 'Вернуть в историю' : 'Скрыть из истории', action: flags.hidden ? 'restore' : 'hide'});
-      state.nodes = lines.map(function (line) {
-        if (line.day !== day) { day = line.day; items.push({title: day, separator: true}); }
-        var node = eventNode();
-        node.action = line.id; node.update(line); items.push(node);
-        return node;
-      });
-      if (state.visible) {
-        items.forEach(function (item) { if (state.focus && item.action === state.focus) item.selected = true; });
-        L.Select.closeAll();
-      }
-      state.selection = {title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
-        onFocus: function (item) { state.focus = item.action; },
-        onBack: function () { if (live()) { closePanel(); L.Controller.toggle('content'); } },
-        onSelect: function (item) {
-          if (!live()) return;
-          closePanel(); L.Controller.toggle('content');
-          if (item.resume) window.homelabContinue.resume(state.resume);
-          else if (item.open) L.Router.call('full', state.card);
-          else state.change(id, item.action, item.enabled);
-        }
-      };
-      L.Select.show(state.selection);
+      state.cubError = cubError;
+      renderPanel(state);
     }
     if (fresh) fetched(); else sync.pull(fetched);
+  }
+  function renderPanel(state) {
+    var id = state.card.homelab_key, events = state.events;
+    var group = state.data.group(id), flags = state.data.flags(id);
+    var lines = eventLines(group, events);
+    var choices = panelChoices(state), resumable = choices.resume, target = choices.source;
+    var title = summary(state.card, group, events), warning = sync.error() ? 'Прогресс не обновлён: показаны последние полученные данные' : state.cubError ? 'История CUB не обновлена: показаны последние полученные события' : '';
+    var subtitle = knownEpisode(target) ? episodeLabel(target.season, target.episode) : '';
+    var resumeSubtitle = knownEpisode(resumable) ? episodeLabel(resumable.season, resumable.episode) : '';
+    var layout = JSON.stringify([warning, !!resumable, subtitle, resumeSubtitle, lines.map(function (line) { return [line.id, line.day]; })]);
+    if (state.visible && state.layout === layout) {
+      state.summary.text(title);
+      lines.forEach(function (line, i) { state.nodes[i].update(line); });
+      return;
+    }
+    state.layout = layout;
+    state.summary = label(title).addClass('homelab-history-summary');
+    var items = [{html: state.summary, noenter: true}], day;
+    if (warning) items.unshift({html: label(warning), noenter: true});
+    items = items.concat(titleActions(id.indexOf('tv_') === 0, subtitle));
+    if (resumable) items.push({title: 'Продолжить', subtitle: resumeSubtitle, resume: true, action: 'resume'});
+    items.push({title: flags.watched ? 'Снять отметку просмотра' : 'Отметить просмотренным', subtitle: 'Только в «Истории дома» на этом устройстве', action: 'mark', enabled: !flags.watched});
+    items.push({title: flags.hidden ? 'Вернуть в историю' : 'Скрыть из истории', action: flags.hidden ? 'restore' : 'hide'});
+    state.nodes = lines.map(function (line) {
+      if (line.day !== day) { day = line.day; items.push({title: day, separator: true}); }
+      var node = eventNode();
+      node.action = line.id; node.update(line); items.push(node);
+      return node;
+    });
+    if (state.visible) {
+      items.forEach(function (item) { if (state.focus && item.action === state.focus) item.selected = true; });
+      if (L.Select.opened()) L.Select.closeAll();
+    }
+    var selection = state.selection = {title: 'История дома · ' + (state.card.name || state.card.title || ''), items: items, nomark: true,
+      onFocus: function (item) { state.focus = item.action; },
+      onBack: function () { if (state.selection === selection && ownsPanel(state)) { closePanel(); L.Controller.toggle('content'); } },
+      onSelect: function (item) {
+        if (state.selection !== selection || !ownsPanel(state)) return;
+        var current;
+        if (item.resume || item.action === 'source') {
+          state.data.update();
+          current = panelChoices(state)[item.action];
+          // Native Select closes before onSelect. Show a changed episode
+          // for confirmation, but silently accept a newer position on this one.
+          if (!current || episodeKey(current) !== episodeKey(choices[item.action])) {
+            state.focus = item.action;
+            return renderPanel(state);
+          }
+        }
+        closePanel(); L.Controller.toggle('content');
+        if (item.resume) window.homelabContinue.resume(current);
+        else if (item.action === 'source' && window.homelabContinue && typeof window.homelabContinue.resume === 'function') window.homelabContinue.resume(current, {choose: true});
+        else if (item.action === 'open' || item.action === 'source') L.Router.call('full', state.card);
+        else state.change(id, item.action, item.enabled);
+      }
+    };
+    L.Select.show(state.selection);
   }
   function selectState(event) { if (panel) panel.visible = event.active === panel.selection; }
   L.Select.listener.follow('fullshow', selectState);

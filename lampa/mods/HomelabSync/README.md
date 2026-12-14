@@ -144,16 +144,33 @@ episodes from the current one: the current episode is highlighted with its
 progress, other episodes of the same season show a watched mark or partial
 progress from the native timeline rows.
 
-A long press opens **Убрать из ряда** (the server stores a tombstone and a later
-viewing brings the card back), **Отметить просмотренным** (stores the shown episode
-or movie at its end with the captured source, so the row advances to the next
-episode or drops the movie; offered only for records with a server-valid captured
-source, and not for an online next episode in another season, whose captured
-season index would not match; it updates only the Continue record, not Lampa's
-native Timeline marks) and **Выбрать источник** (opens `HomelabSources.resume` for the exact
-episode and position, or the card when the picker is unavailable). Focus moves
-to a neighbour only when the card leaves the row. `window.homelabContinue` also
-exposes `watched(item)` and `resume(item, {choose: true})`.
+A long press on either home row opens **Общий поиск** and **Открыть карточку**
+before any action that changes progress. The same two actions lead the
+household history panel, which also retains its Continue action when available.
+The full picker starts on the selected episode with both online and torrent
+search enabled. A change of episode never inherits the previous episode's
+position. If the picker is unavailable the detail page opens instead.
+Ordinary presses on the two home rows still try the captured source.
+
+Search opens with the cached title and episode while it requests canonical
+metadata. Back cancels the pending search. Late metadata cannot reopen it.
+On return, during sync and before launch, the picker checks the same profile,
+title and episode for updated progress, including deliberate backward seeks.
+The initial torrent seek is shared by the file and its playlist copy and
+consumed once. Later playlist selections follow the episode timeline.
+
+The open history panel follows Continue updates and keeps the selected action.
+When a different episode arrives during selection, confirm the updated episode
+with a second press. Search can use a newer explicit CUB episode or fill a
+missing number from CUB. Only a matching episode contributes a position.
+A completed episode in CUB does not undo Continue's move to the next episode.
+
+**Отметить просмотренным** records the end of the shown episode or movie with
+its captured source. It requires a valid source and matching online season.
+Only the Continue record changes. **Убрать из ряда** comes last and stores a
+tombstone until another viewing. Focus moves to a neighbour only when the
+card leaves the row. The public methods are `window.homelabContinue.watched(item)`
+and `window.homelabContinue.resume(item, {choose: true})`.
 
 Records distinguish torrent and online sources. An accepted save replaces the
 whole source for the same card, so switching from a torrent to online cannot leave

@@ -7,11 +7,17 @@
   }
   // TMDB image paths go into CSS url(): anything but a plain path is dropped.
   function imagePath(path) { return typeof path === 'string' && /^\/[A-Za-z0-9_.\-\/]{1,200}$/.test(path) ? path : ''; }
+  // @include shared/card-metadata.js
   function Common(object) {
     var self = this, movie = movieCard(object.movie), tv = !!movie.name;
     var recovery = object.homelab_recovery, pref = preferences();
     if (recovery && recovery.scope !== sync.scope()) recovery = null;
-    var selection = recovery ? {season: recovery.season, episode: recovery.episode} : initialSelection(object, movie);
+    var start = object.homelab_start;
+    if (start && start.scope !== sync.scope()) start = null;
+    var browsing = object.homelab_browse === sync.scope() && object.homelab_browse !== undefined;
+    var preparation = null, linked = false;
+    var origin = recovery || start;
+    var selection = origin ? {season: origin.season, episode: origin.episode} : initialSelection(object, movie);
     var root = $('<div class="homelab-common layer--wheight"></div>'), art = $('<div class="homelab-common-art"></div>'), head = $('<div class="homelab-common-head"></div>');
     var status = $('<div class="homelab-common-status" aria-live="polite"></div>'), statusText = $('<div class="homelab-common-status-text"></div>'), bar = $('<div class="homelab-common-bar"></div>'), barFill = $('<div class="homelab-common-bar-fill"></div>');
     var main = $('<div class="homelab-common-main"></div>'), body = $('<div class="homelab-common-list"></div>'), scroll = new L.Scroll({over: true}), hint = $('<div class="homelab-common-hint hide"></div>');
@@ -21,18 +27,23 @@
     // Focus follows the recommendation until the first user action.
     var byRelease = false, grouped = true, untouched = true, placeholder = null, placeholderState = '';
     // A single backdrop behind the title, playback action and scrolling voice list.
-    var title = $('<div class="homelab-common-heading"></div>').text(movie.title || movie.name || 'Общий');
-    title.toggleClass('is-long', title.text().length > 18);
+    var title = $('<div class="homelab-common-heading"></div>');
     var facts = $('<div class="homelab-common-facts"></div>'), part = $('<span class="homelab-common-part"></span>');
-    if (tv) facts.append(part);
-    var year = String(movie.release_date || movie.first_air_date || '').slice(0, 4), rating = Number(movie.vote_average);
-    var genres = Array.isArray(movie.genres) ? movie.genres.map(function (genre) { return genre && typeof genre.name === 'string' ? genre.name.toLowerCase() : ''; }).filter(Boolean).slice(0, 2).join(' · ') : '';
     var strip = $('<div class="homelab-common-eps hide"></div>'), stripPage = 0;
     status.append($('<div class="homelab-common-spinner"></div>')).append(statusText).append(bar.append(barFill));
-    [/^\d{4}$/.test(year) ? year : '', rating > 0 ? '★ ' + rating.toFixed(1) : '', genres].forEach(function (fact) { if (fact) facts.append($('<div class="homelab-common-year"></div>').text(fact)); });
+    function renderTitle() {
+      title.text(movie.title || movie.name || 'Общий');
+      title.toggleClass('is-long', title.text().length > 18);
+      facts.empty();
+      if (tv) facts.append(part);
+      var year = String(movie.release_date || movie.first_air_date || '').slice(0, 4), rating = Number(movie.vote_average);
+      var genres = movie.genres.map(function (genre) { return genre && typeof genre.name === 'string' ? genre.name.toLowerCase() : ''; }).filter(Boolean).slice(0, 2).join(' · ');
+      [/^\d{4}$/.test(year) ? year : '', rating > 0 ? '★ ' + rating.toFixed(1) : '', genres].forEach(function (fact) { if (fact) facts.append($('<div class="homelab-common-year"></div>').text(fact)); });
+      var backdrop = imagePath(movie.backdrop_path);
+      if (backdrop && L.Api && L.Api.img) art.css('background-image', 'url("' + L.Api.img(backdrop, 'w1280') + '")');
+    }
     head.append(title).append(facts);
-    var backdrop = imagePath(movie.backdrop_path);
-    if (backdrop && L.Api && L.Api.img) art.css('background-image', 'url("' + L.Api.img(backdrop, 'w1280') + '")');
+    renderTitle();
     var filters = $('<div class="homelab-common-filters"></div>');
     filters.append($('<div class="homelab-common-path"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 8l10-5 10 5-10 5zM2 13l10 5 10-5M2 17l10 5 10-5"/></svg><span>Смотреть</span>Общий</div>'));
     var episodes = tv && !recovery ? button('', 'homelab-common-filter', function () {
@@ -407,8 +418,28 @@
     function openNative(row) {
       L.Activity.push({component: 'lampac', movie: movie, title: 'Онлайн', search: movie.title || movie.name, search_one: movie.title || movie.name, search_two: movie.original_title || movie.original_name, page: 1, lampac_custom_select: row.provider});
     }
+    // A user may seek backwards or switch provider without closing this screen.
+    // Time, duration and the write predecessor always come from the same viewing.
+    function selectedEpisode(point) {
+      return point && (!tv || point.season === selection.season && point.episode === selection.episode);
+    }
+    function refreshPoint() {
+      if (!browsing || !active() || currentScope !== sync.scope()) return;
+      var api = window.homelabContinue, key = (tv ? 'tv_' : 'movie_') + movie.id;
+      var entry = api && typeof api.find === 'function' ? api.find(key) : continued();
+      if (entry && entry.card === key && selectedEpisode(entry)) {
+        if (selectedEpisode(start) && start.observed && entry.observed && entry.observed < start.observed) return;
+        start = browsePoint(entry, movie, progressCursor(key, entry.revision));
+        linked = true;
+      } else if (linked) {
+        // Finished, dismissed, or superseded by another episode while away.
+        start = null;
+        linked = false;
+      }
+    }
     function resumePoint(item) {
       if (recovery) return recovery;
+      if (browsing) return selectedEpisode(start) ? start : null;
       if (!item || !item.mine || !mine || !(mine.position > 30) || !Number.isFinite(mine.position)) return null;
       if (tv && (mine.season !== selection.season || mine.episode !== selection.episode)) return null;
       var point = {scope: currentScope, position: mine.position, duration: mine.duration};
@@ -417,6 +448,7 @@
     }
     function open(row, item) {
       if (!active() || sync.scope() !== currentScope) return;
+      refreshPoint();
       // Another voice is a choice made in the "Другие озвучки" fold (or after clearing the voice); the failed provider never is.
       if (recovery && (row.native || row.kind !== 'online' || row.provider === recovery.excludeProvider || recovery.voice && !sourceMode() && !voiceMatch(recovery.voice, row.identityVoice))) return;
       // Online handoffs push an activity, whose pause() cancels the search; a refused handoff keeps it running.
@@ -424,7 +456,8 @@
         cancel(); draw();
         var release = Object.assign({}, row.release, {title: row.release.Title, poster: movie.img || (movie.poster_path ? L.Api.img(movie.poster_path) : '')});
         var cursor = progressCursor((tv ? 'tv_' : 'movie_') + movie.id);
-        torrentSelection = {owner: object, cursor: cursor, voiceKey: item.torrentVoice && item.torrentVoice.key || '', hash: magnetKey(voiceLink(release))};
+        var point = start && resumePoint(item);
+        torrentSelection = {owner: object, cursor: point && point.cursor || cursor, point: point, tv: tv, voiceKey: item.torrentVoice && item.torrentVoice.key || '', hash: magnetKey(voiceLink(release))};
         L.Torrent.back(function () {
           if (torrentSelection && torrentSelection.owner === object) torrentSelection = null;
           if (active()) self.start();
@@ -664,7 +697,8 @@
     function showHints(item, action) {
       var row = item && item.best;
       var choice = row && choiceLabel(item);
-      var ok = action || choice || (!row ? 'Выбрать' : row.native ? 'Открыть источник' : row.release ? 'Открыть раздачу' : resumePoint(item) ? 'Продолжить' : 'Смотреть');
+      var point = row && resumePoint(item);
+      var ok = action || choice || (!row ? 'Выбрать' : row.native ? 'Открыть источник' : row.release ? 'Открыть раздачу' : point && point.position > 0 ? 'Продолжить' : 'Смотреть');
       var right = !row ? '' : choice || 'Подробнее';
       var key = ok + right;
       if (hint.data('keys') === key) return;
@@ -875,6 +909,7 @@
     function draw() {
       if (dead || !search || sync.scope() !== currentScope) return;
       // Re-read each time: playing another voice from here makes it the watched one on return.
+      refreshPoint();
       mine = watchedVoice();
       // Groups merge while results stream in; a focused row that disappears
       // hands focus to the row now in its place, never to the filters above.
@@ -1084,7 +1119,48 @@
       barFill.css('transform', 'scaleX(' + share.toFixed(3) + ')').css('-webkit-transform', 'scaleX(' + share.toFixed(3) + ')');
     }
     function changed() { if (!refresh) refresh = setTimeout(function () { refresh = null; draw(); }, 150); }
-    function cancel() { batchRequested = false; uiIntent++; clearTimeout(refresh); refresh = null; clearTimeout(rerank); rerank = null; if (search) search.cancel(); }
+    function cancel() {
+      if (preparation) {
+        clearTimeout(preparation.timer);
+        preparation = null;
+      }
+      batchRequested = false; uiIntent++; clearTimeout(refresh); refresh = null; clearTimeout(rerank); rerank = null; if (search) search.cancel();
+    }
+    // Render the cached card first. The shared TMDB transport has no per-request
+    // abort, so invalidate only this screen's callback on Back or profile change.
+    function prepare() {
+      if (preparation) return;
+      var job = preparation = {};
+      summary.addClass('hide');
+      if (episodes) episodes.addClass('hide');
+      showPlaceholder('metadata', true);
+      status.addClass('is-loading');
+      statusText.text('Ищем варианты…');
+      hint.addClass('hide');
+      // An empty collection only clears the previous poster's Enter/long
+      // target when the controller allows an empty screen.
+      L.Controller.add('content', {link: self, invisible: true, toggle: function () { L.Controller.collectionSet(root, false, true); },
+        back: function () { cancel(); L.Activity.backward(); }});
+      L.Controller.toggle('content');
+      function finish(data) {
+        if (preparation !== job || !active() || currentScope !== sync.scope()) return;
+        clearTimeout(job.timer); preparation = null;
+        var full = withMetadata(movie, data);
+        if (full) {
+          movie = movieCard(full); object.movie = movie;
+          renderTitle();
+        }
+        summary.removeClass('hide');
+        if (episodes) episodes.removeClass('hide');
+        seasonsAsked = true;
+        prepared = true;
+        self.start();
+      }
+      job.timer = setTimeout(finish, 5000);
+      var tmdb = L.Api.sources && L.Api.sources.tmdb;
+      if (!tmdb || typeof tmdb.get !== 'function') return finish();
+      tmdb.get((tv ? 'tv/' : 'movie/') + movie.id + '?append_to_response=external_ids,keywords', {}, finish, function () { finish(); });
+    }
     function restart(fresh) {
       // Keep focus on the episode shortcut until the first result arrives.
       var shortcut = episodes && last === episodes[0];
@@ -1137,11 +1213,16 @@
       else if (dx < 0) L.Controller.toggle('menu');
       return false;
     }
+    var prepared = !browsing || !!(movie.imdb_id || movie.kinopoisk_id);
     this.create = function () { updateSummary(); };
     this.render = function (js) { return js ? root[0] : root; };
     this.start = function () {
       if (!active()) return;
-      if (sync.scope() !== currentScope) { cancel(); return L.Activity.backward(); }
+      if (sync.scope() !== currentScope || object.homelab_browse !== undefined && !browsing) { cancel(); return L.Activity.backward(); }
+      if (!prepared) {
+        refreshPoint();
+        return prepare();
+      }
       if (settingsOpen) { settingsOpen = false; pending = null; panel.addClass('hide'); root.removeClass('is-settings'); }
       stopPick(true);
       L.Controller.add('content', {link: self, invisible: true, toggle: function () { focus(locked && last && inList(last)); }, up: function () { move(0, -1); }, down: function () { move(0, 1); }, left: function () { move(-1, 0); },
@@ -1166,7 +1247,12 @@
     this.pause = cancel;
     this.stop = function () {};
     var unsubscribe = sync.subscribe(function () { if (sync.scope() !== currentScope) { cancel(); if (active()) L.Activity.backward(); } });
+    var resumeApi = window.homelabContinue;
+    var unsubscribeProgress = browsing && resumeApi && typeof resumeApi.subscribe === 'function' && resumeApi.subscribe(function () {
+      if (started && active() && currentScope === sync.scope()) changed();
+    });
     this.destroy = function () {
+      if (typeof unsubscribeProgress === 'function') unsubscribeProgress();
       if (torrentSelection && torrentSelection.owner === object) torrentSelection = null;
       if (narrowStrip && narrowStrip.removeListener) narrowStrip.removeListener(resizeStrip);
       dead = true; cancel(); unsubscribe(); scroll.destroy(); root.remove();

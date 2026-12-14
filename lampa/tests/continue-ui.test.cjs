@@ -56,11 +56,11 @@ test('the focus overlay marks watched and started episodes of the season and hig
   assert.equal(h.last('homelab-resume-progress').find('.homelab-resume-head').text(), 'Сезон 1');
 });
 
-test('long press offers remove, mark watched and source choice; marking watched advances the series with its captured source', async t => {
+test('long press puts browsing and details first; marking watched advances the series with its captured source', async t => {
   const h = await row(t, [saved, {...saved, card: 'tv_43', title: 'Other'}]);
   h.elements.find(e => e.classes.has('homelab-resume-card')).trigger('hover:long');
-  assert.deepEqual([...h.select().items].map(x => x.title), ['Убрать из ряда', 'Отметить просмотренным', 'Выбрать источник']);
-  h.choose(h.select().items[1]);
+  assert.deepEqual([...h.select().items].map(x => x.title), ['Общий поиск', 'Открыть карточку', 'Отметить просмотренным', 'Убрать из ряда']);
+  h.choose(h.select().items.find(x => x.action === 'watched'));
   const body = JSON.parse(h.calls.at(-1).options.body);
   assert.equal(body.position, 120); assert.equal(body.duration, 120); assert.equal(body.episode, 2);
   assert.equal(body.kind, 'torrent'); assert.equal(body.torrent, hash); assert.equal(body.timeline, '123');
@@ -78,12 +78,12 @@ test('marking a movie watched removes it from the row', async t => {
 test('native-only progress without a captured source cannot be marked watched', async t => {
   const native = await row(t, [], h => h.syncRows([{hash: '9', watched_at: 5, position: 40, duration: 120, extra: JSON.stringify({card: 'tv_44', season: 1, episode: 1})}]));
   native.elements.filter(e => e.classes.has('homelab-resume-card')).at(-1).trigger('hover:long');
-  assert.deepEqual([...native.select().items].map(x => x.title), ['Убрать из ряда', 'Выбрать источник']);
+  assert.deepEqual([...native.select().items].map(x => x.title), ['Общий поиск', 'Открыть карточку', 'Убрать из ряда']);
 });
 
 test('choose source opens the picker for the exact episode and position instead of the captured source', async t => {
   const picks = [];
-  const h = await row(t, [saved], h => { h.window.HomelabSources = {resume(item, movie) { picks.push({item, movie}); return true; }}; });
+  const h = await row(t, [saved], h => { h.window.HomelabSources = {browse(item, movie) { picks.push({item, movie}); return true; }}; });
   h.elements.find(e => e.classes.has('homelab-resume-card')).trigger('hover:long');
   h.choose(h.select().items.find(x => x.action === 'source'));
   assert.equal(picks.length, 1); assert.equal(picks[0].item.episode, 2); assert.equal(picks[0].item.position, 30);
@@ -97,7 +97,7 @@ test('an online next episode in another season cannot be marked watched with the
   assert.equal(item.season, 2); assert.equal(item.episode, 1);
   assert.equal(h.window.homelabContinue.watched(item), false);
   h.elements.filter(e => e.classes.has('homelab-resume-card')).at(-1).trigger('hover:long');
-  assert.deepEqual([...h.select().items].map(x => x.title), ['Убрать из ряда', 'Выбрать источник']);
+  assert.deepEqual([...h.select().items].map(x => x.title), ['Общий поиск', 'Открыть карточку', 'Убрать из ряда']);
 });
 
 test('programmatic refocus of the row does not replay the card bounce; a remote move does', async t => {
@@ -326,4 +326,25 @@ test('an emptied new episodes line toggled again by name hands focus back up', a
   h.window.homelabContinue.dismiss('tv_42'); await flush();
   h.L.Controller.toggle('homelab_resume');
   assert.equal(h.L.Controller.enabled().link, top);
+});
+
+for (const tv of [true, false]) test('full card action opens details without changing progress, tv=' + tv, async t => {
+  const h = await row(t, [tv ? saved : {...saved, card: 'movie_43', season: 0, episode: 0}]);
+  h.all('homelab-resume-card')[0].trigger('hover:long');
+  const action = h.select().items[1];
+  assert.equal(action.action, 'open'); assert.equal(action.subtitle.includes('сезоны'), tv);
+  h.choose(action);
+  assert.equal(h.L.routed.name, 'full'); assert.equal(h.L.routed.value.id, tv ? 42 : 43);
+  assert.equal(!!h.L.routed.value.name, tv);
+  assert.equal(h.calls.some(c => c.options.method === 'POST'), false);
+});
+
+test('new episodes use the displayed episode with zero position on explicit search', async t => {
+  const picks = [];
+  const h = await row(t, [{...saved, position: 115, aired: {season: 1, episode: 3, date: '2024-01-01'}}],
+    h => { h.window.HomelabSources = {browse(item) { picks.push(item); return true; }}; });
+  h.all('homelab-resume-card').at(-1).trigger('hover:long');
+  assert.match(h.select().items[0].subtitle, /С1 · Е3/);
+  h.choose(h.select().items[0]);
+  assert.equal(picks[0].episode, 3); assert.equal(picks[0].position, 0); assert.ok(picks[0].fresh);
 });

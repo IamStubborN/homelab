@@ -75,7 +75,7 @@ function setup(t, options = {}) {
   const movie = {id: 42, name: 'Series', original_title: 'Original', number_of_seasons: 2, imdb_id: 'tt42', kinopoisk_id: '42', ...options.movie};
   let component = null;
   function openScreen() {
-    object = {component: 'homelab_sources', season: options.season, movie};
+    object = options.browse ? h.L.Activity.active() : {component: 'homelab_sources', season: options.season, movie};
     if (options.recovery) object.homelab_recovery = {scope: h.sync.scope(), season: 1, episode: 1, voice: '', excludeProvider: '', position: 30, duration: 0, quality: 0, ...options.recovery};
     component = new registry.homelab_sources(object); component.create(); component.start();
   }
@@ -1400,3 +1400,247 @@ for (const [gstTitle, language] of [['HDRezka', 'ukr'], ['Original', 'jpn']]) {
     assert.equal(choice.matches({gstTitle, language: 'rus'}), false);
   });
 }
+
+test('explicit search opens all sources on the requested episode and carries progress across online voices', async t => {
+  const h = setup(t, {deferred: true, browse: true}), points = [];
+  const cursor = {card: 'tv_42'};
+  assert.ok(h.window.HomelabSources.browse({card: 'tv_42', season: 2, episode: 7, position: 234, duration: 1200}, h.movie, cursor));
+  assert.equal(h.L.Activity.active().homelab_recovery, undefined);
+  assert.doesNotMatch(JSON.stringify(h.L.Activity.active()), /homelab_(browse|start)/);
+  h.openScreen();
+  assert.equal(h.parser.length, 1);
+  h.parser[0].done({Results: [{Title:'Series S02E07', Link:'magnet:fixture'}]});
+  await h.finish('/lite/events', twoProviders.slice(0,1));
+  h.pages.set('series', episodePage('Studio B', {season: 2, episode: 7}));
+  await h.finish('/lite/one','series');
+  h.window.HomelabOnlineResume = {select(row, movie, selection, quality, point) { points.push({selection, point}); return true; }};
+  chooseSuggested(h, h.rows().find(r => voice(r) === 'Studio B'));
+  assert.equal(points[0].selection.episode, 7); assert.equal(points[0].selection.season, 2);
+  assert.equal(points[0].point.position, 234); assert.equal(points[0].point.cursor, cursor);
+});
+
+test('the recovery cursor and identity stay out of Lampa activity storage', t => {
+  const h = setup(t, {deferred:true});
+  h.window.HomelabSources.resume({card:'tv_42', season:1, episode:1, position:72}, h.movie);
+  assert.equal(h.L.Activity.active().homelab_recovery.position,72);
+  assert.doesNotMatch(JSON.stringify(h.L.Activity.active()), /homelab_recovery/);
+});
+
+test('double confirmation without an episode number opens one picker', t => {
+  const h = setup(t, {deferred:true, browse:true, movie:{imdb_id:'', kinopoisk_id:''}});
+  h.window.HomelabSources.browse({card:'tv_42'}, h.movie);
+  h.openScreen();
+  const first = h.L.Activity.active();
+  h.window.HomelabSources.browse({card:'tv_42'}, h.movie);
+  assert.equal(first, h.L.Activity.active());
+  assert.equal(h.metadata.length, 1);
+});
+
+test('browse paints cached details immediately and starts a single search after metadata', async t => {
+  const h = setup(t, {deferred: true, browse: true, movie: {imdb_id: '', kinopoisk_id: ''}});
+  const target = {card: 'tv_42', season: 2, episode: 7};
+  h.window.HomelabSources.browse(target, h.movie);
+  const object = h.L.Activity.active();
+  h.openScreen();
+  h.window.HomelabSources.browse(target, h.movie);
+  h.component.start();
+  assert.equal(h.L.Activity.active(), object);
+  assert.equal(h.metadata.length, 1);
+  assert.equal(h.parser.length, 0);
+  assert.match(h.status(), /Ищем/);
+  assert.equal(h.L.Controller.controllers.content.invisible, true, 'empty picker must clear Enter on the old poster');
+  const view = h.component.render()[0];
+  assert.equal(view.querySelectorAll('.homelab-common-heading')[0].text(), 'Series');
+  assert.match(view.querySelectorAll('.homelab-common-part')[0].text(), /Сезон 2 · Серия 7/);
+  assert.equal(view.querySelectorAll('.homelab-common-skeleton').length, 4);
+  h.metadata[0].done({...h.movie, name: 'Updated', external_ids: {imdb_id: 'tt42'}});
+  await flush(); h.tick(5100); await flush();
+  assert.equal(object.movie.imdb_id, 'tt42');
+  assert.equal(view.querySelectorAll('.homelab-common-heading')[0].text(), 'Updated');
+  assert.equal(h.parser.length, 1);
+  assert.equal(h.requests.filter(job => job.url.pathname === '/lite/events').length, 1);
+});
+
+for (const action of ['back', 'profile', 'timeout', 'error']) test('pending search handles ' + action + ' and ignores late responses', t => {
+  const h = setup(t, {deferred: true, browse: true, movie: {name: undefined, title: 'Movie', imdb_id: '', kinopoisk_id: ''}});
+  h.window.HomelabSources.browse({card: 'movie_42'}, h.movie);
+  h.openScreen();
+  if (action === 'back') h.L.Controller.controllers.content.back();
+  if (action === 'profile') { h.profile('other'); h.emitProfileChange(); }
+  if (action === 'error') h.metadata[0].fail();
+  h.tick(5200);
+  h.metadata[0].done({...h.movie, title: 'Late'});
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-heading')[0].text(), 'Movie');
+  assert.equal(h.parser.length, ['back', 'profile'].includes(action) ? 0 : 1);
+  if (!h.parser.length) { assert.equal(h.L.Activity.active(), null); assert.equal(h.requests.length, 0); }
+});
+
+test('return, live updates and final provider selection each honor the latest matching position', async t => {
+  const h = setup(t, {deferred: true, browse: true}), points = [];
+  let current = {card:'tv_42', season:2, episode:7, position:234, duration:1200, revision:'1', observed:1}, notify;
+  h.window.homelabContinue = {
+    find: () => current, list: () => [current], cursor: (card, revision) => ({card, revision}),
+    subscribe(fn) { notify = fn; return () => { notify = null; }; }
+  };
+  h.window.HomelabSources.browse(current, h.movie);
+  h.openScreen();
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0,1));
+  h.pages.set('series', episodePage('Studio B', {season:2, episode:7}));
+  await h.finish('/lite/one','series');
+  h.window.HomelabOnlineResume = {select(row, movie, selection, quality, point) { points.push(point); return true; }};
+  const time = () => h.rows()[0].find('.homelab-common-time').text();
+  const pick = () => chooseSuggested(h, h.rows().find(r => voice(r) === 'Studio B'));
+  pick(); assert.equal(points[0].position, 234);
+  h.component.pause();
+  current = {...current, position:660, duration:1300, revision:'2', observed:2};
+  h.component.start();
+  assert.match(time(), /11:00/);
+  current = {...current, position:95, revision:'3', observed:3}; notify(); h.tick(200);
+  assert.match(time(), /01:35/);
+  current = {...current, position:74, revision:'4', observed:4};
+  pick();
+  assert.deepEqual([points[1].position,points[1].duration,points[1].cursor.revision],[74,1300,'4']);
+  h.component.pause(); current = {...current, episode:8, position:800}; h.component.start();
+  pick(); assert.equal(points[2], null);
+  h.component.destroy(); assert.equal(notify, null);
+});
+
+for (const during of ['metadata', 'selection']) test('no stale seek when saved episode disappears during ' + during, async t => {
+  const h = setup(t, {deferred:true, browse:true, movie:{imdb_id:'', kinopoisk_id:''}});
+  let current = {card:'tv_42', kind:'online', online:{provider:'one',voice:'Studio B'}, season:2, episode:7, position:234, duration:1200, revision:'1'};
+  h.window.homelabContinue = {find:()=>current, list:()=>current ? [current] : []};
+  h.window.HomelabSources.browse(current, h.movie);
+  h.openScreen();
+  if (during === 'metadata') current = null;
+  h.metadata[0].done({...h.movie, imdb_id:"tt42", kinopoisk_id:"42"});
+  await flush();
+  h.parser[0].done({Results:[]});
+  await h.finish('/lite/events', twoProviders.slice(0,1));
+  h.pages.set('series', episodePage('Studio B', {season:2, episode:7}));
+  await h.finish('/lite/one','series');
+  let chosen;
+  h.window.HomelabOnlineResume = {select(row, movie, selection, quality, point) { chosen = point; return true; }};
+  if (during === 'selection') current = {...current, episode:8, position:170, revision:'2'};
+  chooseSuggested(h, h.rows().find(r => voice(r) === 'Studio B'));
+  assert.equal(chosen, null);
+});
+
+test('a later movie viewing updates the position supplied to a new torrent', t => {
+  const h = setup(t, {deferred:true, browse:true, movie:{name:undefined, title:'Movie'}});
+  let current = {card:'movie_42', position:70, duration:8400, revision:'1'};
+  h.window.homelabContinue = {find:()=>current, list:()=>[current], cursor:(card,revision)=>({card, revision})};
+  h.window.HomelabSources.browse(current, h.movie);
+  h.openScreen(); h.L.Torrent = {back() {}, start() {}};
+  const hash = 'b'.repeat(40);
+  h.parser[0].done({Results:[{Title:'Movie 1080p', MagnetUri:'magnet:?xt=urn:btih:'+hash}]}); h.tick(150);
+  current = {...current, position:500, revision:'2'};
+  h.fire(h.rows()[0], 'hover:enter');
+  const element = {episode:0, torrent_hash:hash};
+  h.emit('torrent_file',{type:'render', element, items:[element]});
+  assert.equal(element.homelab_resume_at, 500);
+  assert.equal(element.homelab_cursor.revision,'2');
+});
+
+test('full search keeps a torrent position on just the selected episode', t => {
+  const h = setup(t, {deferred: true, browse: true}), hash = 'b'.repeat(40);
+  h.window.HomelabSources.browse({card: 'tv_42', season: 1, episode: 7, position: 234, duration: 1200}, h.movie);
+  h.openScreen(); h.L.Torrent = {back() {}, start() {}};
+  h.parser[0].done({Results: [{Title:'Series S01 720p', MagnetUri:'magnet:?xt=urn:btih:'+hash}]}); h.tick(150);
+  h.fire(h.rows()[0], 'hover:enter');
+  for (const episode of [6,7,8]) {
+    const element = {season:1, episode, torrent_hash:hash}; element.playlist = [{...element}];
+    h.emit('torrent_file', {type:'render', element});
+    for (const file of [element,element.playlist[0]]) assert.equal(file.homelab_resume_at, episode === 7 ? 234 : undefined);
+  }
+});
+
+test('movie progress never seeks every file in a pack or its trailer', t => {
+  const h = setup(t, {deferred: true, browse: true, movie: {name: undefined, title: 'Movie'}}), hash = 'a'.repeat(40);
+  h.window.HomelabSources.browse({card: 'movie_42', position: 72, duration: 7200}, h.movie);
+  h.openScreen(); h.L.Torrent = {back() {}, start() {}};
+  h.parser[0].done({Results: [{Title:'Movie 1080p', MagnetUri:'magnet:?xt=urn:btih:'+hash}]}); h.tick(150);
+  h.fire(h.rows()[0], 'hover:enter');
+  for (const count of [2,1]) {
+    const element = {episode:0, torrent_hash:hash}; element.playlist = [{...element}];
+    h.emit('torrent_file', {type:'render', items:Array(count), element});
+    for (const file of [element,element.playlist[0]]) assert.equal(file.homelab_resume_at, count === 1 ? 72 : undefined);
+  }
+});
+
+function torrentPlaylist(t) {
+  const h = setup(t, {deferred: true, browse: true}), hash = 'b'.repeat(40);
+  h.run('mods/HomelabSync/continue.js');
+  const cursor = h.window.homelabContinue.cursor('tv_42');
+  h.window.HomelabSources.browse({card: 'tv_42', season: 1, episode: 7, position: 234, duration: 1200}, h.movie, cursor);
+  h.openScreen(); h.L.Torrent = {back() {}, start() {}};
+  h.parser[0].done({Results: [{Title: 'Series S01 720p', MagnetUri: 'magnet:?xt=urn:btih:' + hash}]}); h.tick(150);
+  h.fire(h.rows()[0], 'hover:enter');
+  const playlist = [];
+  function render(episode) {
+    const element = {card: h.movie, season: 1, episode, torrent_hash: hash, timeline: {hash: String(episode), duration: 1200, time: 0}};
+    // Lampa shallow-copies each work before adding the shared playlist to the original.
+    playlist.push({...element});
+    element.playlist = playlist;
+    h.emit('torrent_file', {type: 'render', element});
+    return element;
+  }
+  const original = render(7);
+  render(8);
+  function play(work) {
+    h.L.Player.listener.send('create', {data: work});
+    h.start(work);
+  }
+  h.video().duration = 1200;
+  return {h, cursor, original, playlist, play};
+}
+
+test('returning to a torrent episode in the playlist keeps its updated timeline after the initial seek', t => {
+  const {h, cursor, original, playlist, play} = torrentPlaylist(t);
+  play(original);
+  assert.equal(h.video().currentTime, 234);
+  h.video().currentTime = original.timeline.time = 660;
+  h.destroy();
+  playlist[1].continue_play = true; play(playlist[1]); h.destroy();
+  playlist[0].continue_play = true; play(playlist[0]);
+  assert.equal(playlist[0].timeline.time, 660);
+  assert.equal(playlist[0].homelab_resume_from_duration, undefined);
+  assert.equal(playlist[0].homelab_cursor, cursor);
+});
+
+for (const percent of [0, 100]) test('explicit torrent timeline edit wins before first playback at ' + percent + '%', t => {
+  const {h, original, playlist, play} = torrentPlaylist(t);
+  const time = percent ? 1200 : 0;
+  Object.assign(original.timeline, {time, duration:time, percent, updated:1});
+  play(original);
+  assert.equal(h.video().currentTime, 0);
+  assert.equal(original.timeline.time, time);
+  assert.equal(playlist[0].homelab_resume_at, undefined);
+});
+
+test('failed playlist seek restores the shared timeline and disarms the modal entry', t => {
+  const {h, original, playlist, play} = torrentPlaylist(t);
+  h.video().duration = NaN;
+  play(playlist[0]);
+  h.destroy();
+  assert.equal(original.timeline.time, 234);
+  assert.equal(original.homelab_resume_at, undefined);
+});
+
+test('external playback gets the initial torrent position once across both copies', t => {
+  const {h, original, playlist} = torrentPlaylist(t);
+  h.L.Player.listener.send('create', {data: original});
+  assert.equal(original.timeline.time, 234);
+  h.L.Player.listener.send('external', original);
+  assert.equal(original.timeline.time, 234);
+  assert.equal(original.homelab_resume_at, undefined);
+  assert.equal(playlist[0].homelab_resume_at, undefined);
+});
+
+test('a different profile cannot seek from the previous torrent playlist', t => {
+  const {h, original, playlist, play} = torrentPlaylist(t);
+  h.profile('other');
+  play(playlist[0]);
+  assert.equal(original.timeline.time, 0);
+  assert.equal(h.video().currentTime, 0);
+});

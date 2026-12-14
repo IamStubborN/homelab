@@ -56,8 +56,8 @@ test('long press removes a card with a tombstone; a later viewing brings it back
   h.calls[0].finish({version: 1, items: [saved, {...saved, card: 'tv_43', title: 'Other'}]}); await flush();
   const tile = h.elements.find(e => e.classes.has('homelab-resume-card') && !e.removed);
   tile.trigger('hover:long');
-  assert.equal(h.select().items[0].remove, true);
-  h.choose(h.select().items[0]);
+  assert.equal(h.select().items.at(-1).remove, true);
+  h.choose(h.select().items.find(item => item.action === 'remove'));
   const body = JSON.parse(h.calls.at(-1).options.body);
   assert.deepEqual(body, {card: 'tv_42', deleted: true, observed: body.observed, baseRevision: '0'});
   assert.deepEqual(Array.from(h.window.homelabContinue.list(), item => item.card), ['tv_43']);

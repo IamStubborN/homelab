@@ -248,6 +248,13 @@
     if (!restore) return;
     restore.video.removeEventListener('loadedmetadata', restore.apply); restore.video.removeEventListener('canplay', restore.apply); restore = null;
   }
+  function consumeResume(data) {
+    (data.homelab_resume_group ? data.homelab_resume_group.copies : [data]).forEach(function (work) {
+      delete work.homelab_resume_at;
+      delete work.homelab_resume_from_duration;
+      delete work.homelab_resume_group;
+    });
+  }
   function bindResume(state) {
     detachRestore();
     if (!state || state.applied || state.data.homelab_resume_at == null) return;
@@ -264,8 +271,7 @@
       try {
         video.currentTime = at; state.applied = true;
         Object.assign(state.data.timeline, {continued: true, waiting_for_user: false, time: at, duration: video.duration, percent: at / video.duration * 100});
-        delete state.data.homelab_resume_at;
-        delete state.data.homelab_resume_from_duration;
+        consumeResume(state.data);
         detachRestore();
       } catch (_) {}
     }
@@ -280,7 +286,7 @@
     // The position was measured against the resumed version's duration; the episode's road may hold another version's.
     var at = data.homelab_resume_at, duration = data.homelab_resume_from_duration > 0 ? data.homelab_resume_from_duration : road.duration;
     // Done with this start either way: a later playlist step back to it is an ordinary native continue.
-    delete data.homelab_resume_at; delete data.homelab_resume_from_duration;
+    consumeResume(data);
     if (!(at > 0) || (road.time || 0) > 0) return;
     road.time = at; road.percent = duration > 0 ? Math.min(99, at / duration * 100) : 0;
     if (!(road.duration > 0) && duration > 0) road.duration = duration;
@@ -297,6 +303,13 @@
     if (!data.continue_play && data.homelab_resume_at == null && previousEpisode &&
         previousEpisode.cursor === start.cursor && start.cursor.stale) rememberStart(data, sourceCursor(start.card));
     if (data.homelab_resume_at == null || !data.timeline) return;
+    // A timeline edit in the torrent file menu takes precedence over the
+    // pending seek. Both file references share the native timeline.
+    var group = data.homelab_resume_group, initial = group && group.initial;
+    if (initial) {
+      group.initial = null;
+      if (Object.keys(initial).some(function (key) { return initial[key] !== data.timeline[key]; })) return consumeResume(data);
+    }
     data.homelab_external_start = true;
     var duration = data.homelab_resume_from_duration || data.timeline.duration;
     data.timeline.time = data.homelab_resume_at;
@@ -313,6 +326,7 @@
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
     if (playing) { clearTimeout(playing.pause); queue(playing); playing = null; }
     delete data.homelab_external_start;
+    if (data.homelab_resume_group) consumeResume(data);
     external = state; external.external = true; external.at = Date.now();
     snapshot(external, true);
   });

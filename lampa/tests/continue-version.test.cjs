@@ -121,6 +121,25 @@ test('a stale response supersedes an already-running GET and the late result sta
   assert.equal(h.storage.get('homelab_continue_cache').items[0].revision, 'r2');
 });
 
+for (const action of ['open', 'source', 'changed']) test('home menu after late sync: ' + action, async t => {
+  const h = await start(t), opened = [];
+  h.L.Router.call = (route, card) => opened.push([route, card.id]);
+  h.window.HomelabSources = {browse(item) { opened.push([item.episode, item.position, item.revision]); return true; }};
+  h.rows[0].call()(data => data.params.createInstance().create());
+  h.elements.find(e => e.classes.has('homelab-resume-card') && !e.removed).trigger('hover:long');
+  h.tick(15000); h.api.load();
+  const episode = action === 'changed' ? 3 : 2;
+  h.calls.at(-1).finish({version:1, items:[{...saved, episode, position:78, revision:'r2'}]}); await flush();
+  h.choose(h.select().items.find(item => item.action === (action === 'open' ? 'open' : 'source')));
+  if (action === 'changed') {
+    assert.equal(opened.length,0);
+    assert.match(h.select().items[0].subtitle,/Е3/);
+    h.choose(h.select().items[0]);
+  }
+  assert.deepEqual(opened, action === 'open' ? [['full',42]] : [[episode,78,'r2']]);
+  assert.equal(h.calls.filter(call => call.options.method === 'POST').length,0);
+});
+
 test('a menu opened on another revision or profile cannot delete the replacement', async t => {
   const h = await start(t);
   h.rows[0].call()(data => data.params.createInstance().create());
@@ -128,11 +147,11 @@ test('a menu opened on another revision or profile cannot delete the replacement
   tile.trigger('hover:long');
   h.tick(15000); h.api.load();
   h.calls.at(-1).finish({version: 1, items: [{...saved, position: 78, revision: 'r2'}]}); await flush();
-  h.choose(h.select().items[0]);
+  h.choose(h.select().items.find(item => item.action === 'remove'));
   assert.equal(h.calls.filter(call => call.options.method === 'POST').length, 0);
   tile.trigger('hover:long');
   h.profile('b'); h.calls.at(-1).finish({version: 1, items: [saved]}); await flush();
-  h.choose(h.select().items[0]);
+  h.choose(h.select().items.find(item => item.action === 'remove'));
   assert.equal(h.calls.filter(call => call.options.method === 'POST').length, 0);
 });
 

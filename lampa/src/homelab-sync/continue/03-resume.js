@@ -8,20 +8,8 @@
     if (tv) { result.original_name = result.original_title; result.number_of_seasons = Math.max(1, item.season || 0); }
     return result;
   }
-  function fullCard(item, data) {
-    var tv = item.card.indexOf('tv_') === 0;
-    if (!data || +data.id !== +item.card.split('_')[1] || !!(data.name || data.original_name || data.number_of_seasons) !== tv) return null;
-    var original = data.original_title || (tv ? data.original_name : null);
-    if (typeof original !== 'string' || !original || (tv && !(data.number_of_seasons > 0))) return null;
-    var value = Object.assign({}, card(item), data);
-    // Native torrent hashes depend on the canonical title, including punctuation.
-    value.original_title = original;
-    if (tv) { value.original_name = data.original_name || original; value.title = value.name; }
-    var ids = data.external_ids || {};
-    ['imdb_id', 'kinopoisk_id', 'tmdb_id'].forEach(function (key) { if (!value[key] && ids[key]) value[key] = ids[key]; });
-    delete value.params;
-    return value;
-  }
+  // @include shared/card-metadata.js
+  function fullCard(item, data) { return withMetadata(card(item), data); }
   function releasePlaylist(item, data, value) {
     var files = (data.file_stats || []).filter(function (file) { return file && Number.isInteger(file.id) && file.id > 0 && typeof file.path === 'string'; });
     var videos = files.filter(function (file) { return /\.(asf|wmv|divx|avi|mp4|m4v|mov|3gp|3g2|mkv|trp|tp|mts|mpg|mpeg|dat|vob|rm|rmvb|m2ts|ts|webm)$/i.test(file.path); }).map(function (file) { return Object.assign({}, file); });
@@ -92,7 +80,12 @@
         reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в списке' :
         reason === 'missing' ? 'Сохранённая серия не найдена. Выберите сезон и серию в списке' : 'Источник не ответил. Выберите вариант в списке');
     }
-    if (options && options.choose) return chooseSource('');
+    // The full picker owns its metadata request so Back works immediately.
+    if (options && options.choose) {
+      var picker = window.HomelabSources, base = card(item);
+      if (picker && typeof picker.browse === 'function' && picker.browse(item, base, selected)) return;
+      return L.Router.call('full', base);
+    }
     if (item.kind === 'online' && item.online) {
       var onlineIntent = intentNew(), settled = false;
       onlineIntent.card = item.card; onlineIntent.cursor = selected;

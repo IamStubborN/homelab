@@ -105,11 +105,24 @@
   L.Listener.follow('torrent_file', function (event) {
     var selection = torrentSelection;
     if (!selection || !event || event.type !== 'render' || L.Activity.active() !== selection.owner) return;
-    var element = event.element, list = element && element.playlist;
+    var element = event.element, list = element && element.playlist, resumeGroup;
     [element, list && list[list.length - 1]].forEach(function (work) {
       if (!work) return;
       if (selection.cursor) Object.defineProperty(work, 'homelab_cursor', {value: selection.cursor, configurable: true});
-      if (!selection.hash || selection.hash !== String(work.torrent_hash).toLowerCase() || !selection.voiceKey || selection.voiceKey.indexOf(':subs:') >= 0) return;
+      if (!selection.hash || selection.hash !== String(work.torrent_hash).toLowerCase()) return;
+      var point = selection.point;
+      if (point && point.position > 0 && (selection.tv ? work.season === point.season && work.episode === point.episode : !work.episode && event.items && event.items.length === 1)) {
+        // The modal and playlist share a timeline. Whichever plays first consumes both seeks.
+        if (!resumeGroup) {
+          var road = work.timeline || {};
+          resumeGroup = {copies: [], initial: {updated: road.updated, time: road.time, duration: road.duration, percent: road.percent}};
+        }
+        resumeGroup.copies.push(work);
+        Object.defineProperty(work, 'homelab_resume_group', {value: resumeGroup, configurable: true});
+        work.homelab_resume_at = point.position;
+        if (point.duration > 0) work.homelab_resume_from_duration = point.duration;
+      }
+      if (!selection.voiceKey || selection.voiceKey.indexOf(':subs:') >= 0) return;
       if (!selection.voice) selection.voice = torrentVoice(selection.hash, selection.voiceKey);
       Object.defineProperty(work, 'homelab_torrent_voice', {value: selection.voice, configurable: true});
     });
@@ -118,11 +131,43 @@
     var api = window.homelabContinue;
     return api && typeof api.cursor === 'function' ? api.cursor(card, revision, work) : undefined;
   }
+  // Lampa persists enumerable activity fields. Scope, cursor and playback
+  // position belong only to the live screen, including during recovery.
+  function pushPicker(activity, transient) {
+    Object.keys(transient).forEach(function (name) {
+      Object.defineProperty(activity, name, {value: transient[name], configurable: true});
+    });
+    L.Activity.push(activity);
+  }
+  function canBrowse(item, movie) {
+    return item && movie && Number.isInteger(movie.id) && item.card === (movie.name ? 'tv_' : 'movie_') + movie.id && !L.Player.opened();
+  }
+  function browsePoint(item, movie, cursor) {
+    return {scope: sync.scope(), cursor: cursor, season: movie.name ? item.season : 0, episode: movie.name ? item.episode : 1,
+      observed: item.observed || 0,
+      position: !item.advance && item.position > 0 && Number.isFinite(item.position) ? item.position : 0,
+      duration: !item.advance && item.duration > 0 && Number.isFinite(item.duration) ? item.duration : 0};
+  }
+  function browse(item, movie, cursor) {
+    if (!canBrowse(item, movie)) return false;
+    var state = {homelab_browse: sync.scope()};
+    if (!movie.name || Number.isInteger(item.season) && item.season >= 0 && Number.isInteger(item.episode) && item.episode > 0) {
+      state.homelab_start = browsePoint(item, movie, cursor);
+    }
+    var active = L.Activity.active();
+    if (active && active.component === COMPONENT && active.homelab_browse === state.homelab_browse &&
+        active.movie && active.movie.id === movie.id && !!active.movie.name === !!movie.name) {
+      var before = active.homelab_start, next = state.homelab_start;
+      if (!before && !next || before && next && before.season === next.season && before.episode === next.episode) return true;
+    }
+    pushPicker({component: COMPONENT, title: 'Общий', movie: movie, page: 1}, state);
+    return true;
+  }
   function resumeSource(item, movie, cursor) {
-    if (!item || !movie || !Number.isInteger(movie.id) || item.card !== (movie.name ? 'tv_' : 'movie_') + movie.id || L.Player.opened()) return false;
+    if (!canBrowse(item, movie)) return false;
     if (movie.name && (!Number.isInteger(item.season) || item.season < 0 || !Number.isInteger(item.episode) || item.episode <= 0)) return false;
     var voice = sourceVoice(item.online, movie);
-    L.Activity.push({component: COMPONENT, title: 'Выбор источника', movie: movie, homelab_recovery: {
+    pushPicker({component: COMPONENT, title: 'Выбор источника', movie: movie}, {homelab_recovery: {
       scope: sync.scope(), cursor: cursor || progressCursor(item.card, item.revision), season: movie.name ? item.season : 0, episode: item.episode || 1, voice: voice, excludeProvider: '',
       position: Number.isFinite(item.position) ? Math.max(0, item.position) : 0,
       duration: Number.isFinite(item.duration) ? item.duration : 0, quality: preferences().quality
@@ -152,7 +197,7 @@
       if (sameProvider && source && adapter && adapter.valid(source)) {
         if (!adapter.resume({card: (movie.name ? 'tv_' : 'movie_') + movie.id, online: Object.assign({}, source), season: context.season, episode: context.episode, position: context.position}, movie,
           function () { L.Noty.show('Источник не ответил. Выберите другой вариант'); }, {quality: context.quality, fromDuration: context.duration, cursor: cursor})) L.Noty.show('Откройте источник заново');
-      } else L.Activity.push({component: COMPONENT, title: 'Другой источник', movie: movie, homelab_recovery: context});
+      } else pushPicker({component: COMPONENT, title: 'Другой источник', movie: movie}, {homelab_recovery: context});
     }, 0);
     return true;
   }

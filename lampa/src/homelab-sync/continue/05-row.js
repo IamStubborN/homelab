@@ -196,21 +196,29 @@
     }
     // Long press (or remote hold) opens the card's actions. Removal keeps the
     // tombstone semantics; focus moves to a neighbour only when the card leaves.
+    // @include shared/title-actions.js
     function menu(item) {
       if (!L.Select || typeof L.Select.show !== 'function') return;
       var owner = context(), revision = cursorFor(item.card).revision;
       var previous = L.Controller.enabled().name, tv = item.card.indexOf('tv_') === 0, shown = hasEpisode(item) ? episodeLabel(item.season, item.episode) : '';
       function back() { L.Controller.toggle(previous); }
-      var options = [{title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true}];
+      var options = titleActions(tv, shown);
       if (watchedRecord(item)) options.push({title: 'Отметить просмотренным', subtitle: tv ? (shown ? shown + ' · ' : '') + 'в ряду останется следующая' : 'Фильм уйдёт из ряда', action: 'watched'});
-      options.push({title: 'Выбрать источник', subtitle: (shown ? shown + ' · ' : '') + 'другая озвучка или раздача', action: 'source'});
+      options.push({title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true});
       L.Select.show({title: plain(item.title || 'Продолжить просмотр'), items: options,
         onBack: back,
         onSelect: function (choice) {
           back();
-          if (!choice || destroyed || context() !== owner || cursorFor(item.card).revision !== revision) return;
+          if (!choice || destroyed || context() !== owner) return;
+          if (choice.action === 'open') { cancelResume(); return L.Router.call('full', card(item)); }
+          if (choice.action === 'source') {
+            var current = findEntry(item.card);
+            if (!current) return L.Noty.show('Запись о просмотре больше недоступна');
+            if (tv && (current.season !== item.season || current.episode !== item.episode)) return menu(current);
+            return resume(current, {choose: true});
+          }
+          if (cursorFor(item.card).revision !== revision) return;
           var index = orderList.indexOf(item.card), neighbour = orderList[index + 1] || orderList[index - 1] || '';
-          if (choice.action === 'source') return resume(item, {choose: true});
           focus.moved = true;
           if (choice.action === 'remove') { focus.card = neighbour; dismiss(item.card); return; }
           if (choice.action !== 'watched' || !markWatched(item)) return;
@@ -349,7 +357,10 @@
       sync.pull(function () { load(); });
     }; }});
   window.homelabContinue = {list: list, find: findEntry, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
-    watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) { listeners.push(fn); }};
+    watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) {
+      listeners.push(fn);
+      return function () { listeners = listeners.filter(function (listener) { return listener !== fn; }); };
+    }};
   if (L.Utils.hash) context();
   // Plugins may finish loading after Main has already collected its rows.
   setTimeout(function () {

@@ -1148,3 +1148,146 @@ for (const sync of [true,false]) test('mapped main 1 cannot lend its route to se
   h.changes.emit('change',{name:'account'});
   assert.equal(h.sync.profileId(),'');
 });
+
+test('history offers full search before details and progress actions, updating an open panel', () => {
+  const h = harness({screen:true}), calls = [];
+  let position = 100;
+  h.context.window.homelabContinue = {find: card => ({card, season: 4, episode: 7, position}),
+    resume: (item, options) => calls.push({item, options})};
+  h.start(); h.resolve([row(1)]); h.open(h.built.results[0]); h.resolve([row(1)]);
+  const actions = h.selection.items.filter(x => x.action);
+  assert.deepEqual(Array.from(actions.slice(0,5), x => x.action), ['source', 'open', 'resume', 'mark', 'hide']);
+  assert.match(actions[0].subtitle, /С4 · Е7/);
+  position = 120; h.pull(); h.resolve([row(1)]);
+  h.selection.onSelect(actions[0]);
+  assert.equal(calls[0].item.position, 120); assert.ok(calls[0].options.choose);
+});
+
+test('history can browse a CUB episode outside Continue and open the original details', () => {
+  const h = harness({screen:true}), calls = [];
+  h.context.window.homelabContinue = {list: () => [], resume: item => calls.push(item)};
+  h.L.Router.call = (name, value) => calls.push({name, value});
+  h.historyEvents([{season: 0, episode: 3, watched_at: 6000}]);
+  h.start(); h.resolve([row(1)]); const card = h.built.results[0];
+  for (const action of ['source', 'open']) {
+    h.open(card); h.resolve([row(1)]);
+    h.selection.onSelect(h.selection.items.find(i => i.action === action));
+  }
+  assert.equal(calls[0].season, 0); assert.equal(calls[0].episode, 3);
+  assert.equal(calls[0].position, undefined);
+  assert.equal(calls[1].name, 'full'); assert.equal(calls[1].value, card);
+});
+
+test('the CUB last episode takes precedence over an unordered episode inventory', () => {
+  const h = harness({screen:true}), calls = [];
+  h.context.window.homelabContinue = {list: () => [], resume: item => calls.push(item)};
+  h.cards([{id:42, name:'Series', original_name:'Series', watch_history:{watched_at:9000, last:{season:'4', episode:'7'},
+    episodes:[{season:1, episode:1}, {season:4, episode:7}]}}]);
+  h.start(); h.resolve([]); h.open(h.built.results[0]); h.resolve([]);
+  h.selection.onSelect(h.selection.items.find(i => i.action === 'source'));
+  assert.equal(calls[0].episode, 7); assert.equal(calls[0].season, 4);
+});
+
+function historyMenu(entry, events = [], rows = []) {
+  const h = harness({screen:true}), calls = [], subscribers = new Set();
+  h.context.window.homelabContinue = {
+    find: () => entry,
+    subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
+    resume(item, options) { calls.push({item, options}); }
+  };
+  h.historyEvents(events);
+  h.start(); h.resolve(rows);
+  h.open(h.built.results[0]); h.resolve(rows);
+  return {h, calls, subscribers,
+    update(next, notify = true) { entry = next; if (notify) subscribers.forEach(fn => fn()); },
+    action(name) { return h.selection.items.find(item => item.action === name); }};
+}
+
+test('late Continue updates repaint just the history menu and release the subscription on close', () => {
+  const first = {card:'tv_42', season:1, episode:2, position:420, observed:3000};
+  const {h, calls, subscribers, update, action} = historyMenu(first);
+  const old = h.selection, previous = action('source'), count = h.historyCalls;
+  old.onFocus(previous);
+  update({...first, episode:5, position:622, observed:15000, revision:'new'});
+  assert.equal(h.historyCalls, count);
+  assert.match(action('source').subtitle, /С1 · Е5/);
+  assert.ok(action('source').selected);
+  old.onSelect(previous);
+  assert.equal(calls.length, 0);
+  const current = h.selection;
+  update({...first, episode:5, position:720, observed:16000, revision:'latest'});
+  assert.equal(h.selection, current);
+  current.onSelect(action('source'));
+  assert.equal(calls[0].item.position, 720);
+  assert.equal(calls[0].item.revision, 'latest');
+  assert.equal(subscribers.size, 0);
+});
+
+for (const name of ['source','resume']) test('history rechecks ' + name + ' on selection and waits for confirmation after an episode change', () => {
+  const first = {card:'tv_42', season:1, episode:2, position:420};
+  const {h, calls, update, action} = historyMenu(first);
+  const old = h.selection, selected = action(name);
+  // Native Select closes the panel before invoking the callback.
+  h.L.Select.closeAll();
+  update({...first, episode:3, position:0}, false);
+  old.onSelect(selected);
+  assert.equal(calls.length, 0);
+  assert.match(action(name).subtitle, /С1 · Е3/);
+  assert.ok(action(name).selected);
+  update({...first, episode:3, position:120, revision:'fresh'}, false);
+  h.selection.onSelect(action(name));
+  assert.equal(calls[0].item.position, 120);
+  assert.equal(calls[0].item.revision, 'fresh');
+});
+
+test('history search follows a newer CUB episode without reusing the captured episode position', () => {
+  const first = {card:'tv_42', season:1, episode:2, position:420, observed:3000};
+  const {h, calls, action} = historyMenu(first, [{season:'1', episode:'3', watched_at:4000}]);
+  assert.match(action('source').subtitle, /С1 · Е3/);
+  assert.equal(action('resume').subtitle, 'С1 · Е2');
+  h.selection.onSelect(action('source'));
+  assert.equal(calls[0].item.episode, 3);
+  assert.equal(calls[0].item.position, undefined);
+});
+
+test('incomplete Continue and TimeCode rows cannot mask a known CUB episode or transfer an unknown position', () => {
+  const first = {card:'tv_42', episode:0, position:420, observed:6000};
+  const {h, calls, action} = historyMenu(first, [{season:0, episode:3, watched_at:4000}],
+    [row(2, {extra:'{}', position:420, watched_at:6000})]);
+  assert.match(action('source').subtitle, /Спецвыпуск 3/);
+  assert.equal(action('resume'), undefined);
+  h.selection.onSelect(action('source'));
+  assert.equal(calls[0].item.season, 0);
+  assert.equal(calls[0].item.episode, 3);
+  assert.equal(calls[0].item.position, undefined);
+});
+
+test('CUB observations keep a matching position and do not roll back an advanced episode', () => {
+  const previous = {season:1, episode:2};
+  for (const [entry, episode, position] of [
+    [undefined, 2, 420],
+    [{card:'tv_42', season:1, episode:3, position:0, advance:previous, observed:3000}, 3, 0],
+    [{card:'tv_42', season:1, episode:4, position:300, observed:7000}, 4, 300]
+  ]) {
+    const {h, calls, action} = historyMenu(entry, [{...previous, watched_at:4000}], [row(2,{position:420})]);
+    h.selection.onSelect(action('source'));
+    assert.equal(calls[0].item.episode, episode);
+    assert.equal(calls[0].item.position, position);
+  }
+});
+
+test('Continue notifications preserve a pending CUB request and stop on profile change', () => {
+  const first = {card:'tv_42', season:1, episode:2, position:420, observed:3000};
+  const {h, subscribers, update, action} = historyMenu(first);
+  let receive;
+  h.L.Account.Api.watchHistoryCard = (_, done) => { receive = done; };
+  h.pull(); h.resolve([]);
+  update({...first, episode:4, observed:4000});
+  assert.equal(action('resume').subtitle, 'С1 · Е4');
+  receive([{season:1, episode:5, watched_at:5000}]);
+  assert.match(action('source').subtitle, /С1 · Е5/);
+  assert.equal(action('resume').subtitle, 'С1 · Е4');
+  switchProfile(h, 2);
+  assert.equal(subscribers.size, 0);
+  assert.equal(h.selection, null);
+});

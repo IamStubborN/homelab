@@ -4,6 +4,33 @@ Watchtower updates labeled containers at 05:45 `Europe/Sofia` with
 `--cleanup=false`. The rest of this page covers the Docker host's nightly jobs
 around it; the full night schedule is below.
 
+## Post-update verification
+
+Run `python3 scripts/check-containers.py` from the root checkout to compare
+each container with its local image reference and the active Compose model.
+This also checks services sharing a tag, the exact VPN namespace owner and
+the exit codes of the three named bootstrap jobs. A stale image label on an
+opted-in service is a warning only when the image and configuration match.
+`make check-deploy` adds the Git and watcher plugin checks.
+
+The user timer runs the read-only container check at 06:25 Sofia time. It
+does not fetch images, change tags or restart services. Inspect failures with
+`journalctl --user -u homelab-compose-check.service`. Resolve a partial update
+by checking the affected service and its dependencies before restarting it.
+The manual `make update-containers` command now targets running Watchtower
+services only. Use the guarded Media release procedure for the runner.
+
+For a checkout in `~/homelab`, install as the deployment user with lingering
+enabled. Adjust `WorkingDirectory` for other checkout locations.
+
+```sh
+install -d "$HOME/.config/systemd/user"
+install -m 0644 watchtower/homelab-compose-check.service watchtower/homelab-compose-check.timer "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user start homelab-compose-check.service
+systemctl --user enable --now homelab-compose-check.timer
+```
+
 ## Image retention
 
 `image-retention.py` (Python 3 standard library) records image IDs actually
@@ -100,7 +127,7 @@ job into another's window.
 | 06:05 | Docker cleanup: untagged images, build cache older than 7 days |
 | 06:10 | Docker host package updates: Ubuntu and Docker CE (a Docker update restarts every container) |
 | 06:20 | Proxmox trims the Docker guest's rootfs (`homelab-guest-fstrim`, `proxmox-update/`) |
-| 06:25 | Image retention records the replacements |
+| 06:25 | Image retention records replacements and the separate Compose check verifies the running project |
 | 06:30 | OPNsense firmware auto-update (its cron job; a reboot drops the internet for a few minutes) |
 | 06:50 | Proxmox host updates, reboot for a new kernel before 07:45 (`proxmox-update/`) |
 | first Sunday 08:00 | Monthly Docker guest backup (about an hour, snapshot mode); JacRed starts no crawls on Sundays 08:00–11:59 |

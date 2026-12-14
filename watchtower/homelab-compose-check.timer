@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify Compose containers after Watchtower and Docker maintenance
+
+[Timer]
+OnCalendar=*-*-* 06:25:00 Europe/Sofia
+Persistent=true
+
+[Install]
+WantedBy=timers.target

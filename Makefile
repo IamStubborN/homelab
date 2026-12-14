@@ -12,10 +12,10 @@ dns-leak-test:
 	docker run --rm --network=container:gluetun ubuntu:22.04 sh -c "apt-get update && apt-get install curl inetutils-ping -y && curl https://raw.githubusercontent.com/macvk/dnsleaktest/master/dnsleaktest.sh -o dnsleaktest.sh && chmod +x dnsleaktest.sh && ./dnsleaktest.sh"
 
 update-containers:
-	docker compose config --quiet
-	# Locally built images share a name with someone else's Docker Hub namespace.
-	docker compose pull --ignore-buildable
-	docker compose up -d
+	@set -e; services=$$(python3 scripts/check-containers.py --list-managed); \
+	test -n "$$services" || { echo "No running Watchtower services"; exit 1; }; \
+	docker compose pull --ignore-buildable $$services; \
+	docker compose up -d --no-deps --no-build --pull never $$services
 
 check-runtime:
 	@bad="$$(docker ps -q | xargs -r docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{.Name}}' | awk -F'|' -v root="$(CURDIR)" 'index($$1, root) == 1 && $$2 !~ ("^" root "/compose.yml(,|$$)")')"; \

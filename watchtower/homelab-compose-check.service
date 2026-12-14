@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Compose project after unattended image updates
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/homelab
+ExecStart=/usr/bin/python3 scripts/check-containers.py
+TimeoutStartSec=3min
+UMask=0077
+NoNewPrivileges=yes

@@ -198,16 +198,16 @@ uses the existing `torrserver` service from `download/compose.yml`.
   `http://gluetun-torrserver:8090/stream/` and creates a separate numeric GST
   session for each viewer. AVI is decoded and encoded to H.264; supported
   MKV/WebM video codecs remain in copy mode unless explicitly configured otherwise.
-- External Android players receive the direct TorrServer stream. The external
-  TorrServer also has its own GStreamer backend (`externalTorrServer`); its GPU
-  configuration is independent of Lampac's. Enabling that backend does not give
-  Lampac access to the GPU.
+- External Android players receive the direct TorrServer stream. The official
+  TorrServer image provides ffprobe and direct streams. Only Lampac runs
+  GStreamer. The embedded player plugin accepts a direct stream URL when
+  TorrServer's GST discovery endpoint returns 404.
 
 The Traefik file-provider `lampa-gst-sessions` route sends Lampac's session
 creation, numeric session, probe, heartbeat, removal, and plugin paths to
 `lampa@docker` with priority 120. Legacy TorrServer hash-based `/gst/` paths
-retain the priority-101 route to TorrServer. Do not redirect every `/gst/` path
-to a single backend.
+retain the priority-101 route to TorrServer and return 404 on the official
+image. Reopen old saved links from the torrent list to start a new session.
 
 ## External audio tracks
 

@@ -4,6 +4,19 @@ The shared Gluetun healthcheck delegates to `/gluetun-entrypoint healthcheck`.
 It uses the native VPN monitor and leaves firewall rules and application health
 independent. Updating the bind-mounted script does not require a VPN restart.
 
+## Runtime
+
+Compose pins the official GHCR release by digest. Its default command reads
+TS_* variables. TS_LOG_PATH must name the log file inside the mounted directory.
+Keep the previous GST Dockerfile only as a rollback reference. Compose does not
+build it. Lampac handles HLS and GPU acceleration.
+
+Keep `BitTorr.ResponsiveMode` false in the private settings file. A partial
+piece can still look readable after the cache closes in MatriX.152. Reading
+complete pieces avoids the resulting CPU loop in the tested case. Check this
+setting on initial provisioning and after any reset to defaults. A new
+instance defaults to responsive mode.
+
 ## Persistent logs
 
 Compose declares `./torrserver/log:/opt/ts/log`.
@@ -48,9 +61,8 @@ JacRed, which crawls rutor itself) reloads every three hours. The MatriX build
 can run two reload loops after a quick double `set`, and its decoder never leaves a
 parse error. A corrupt temporary index can therefore keep a reload loop busy.
 Change the flag only in a stopped instance, as described above. These upstream
-behaviours were checked against the pinned build (`TORRSERVER_VERSION` in
-`download/compose.yml` and `download/torrserver/Dockerfile`); recheck them on
-upgrade.
+behaviours were observed on MatriX.145. Keep the index disabled unless the
+current release has been separately validated.
 
 The image ships `ffprobe`, which TorrServer looks up in `PATH` for `/ffp`.
 Without it JacRed's track analyses (`tracks: true`) all fail while still making

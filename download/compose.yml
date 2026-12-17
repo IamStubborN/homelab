@@ -141,8 +141,8 @@ services:
       - "traefik.http.routers.lampa-torrserver.priority=100"
       - "traefik.http.routers.lampa-torrserver.middlewares=lampa-torrserver-strip"
       - "traefik.http.middlewares.lampa-torrserver-strip.stripprefix.prefixes=/torrserver"
-      # TorrServer's HLS playlists use root-relative /gst/* segment URLs.
-      # Keep this second route unstripped so those browser requests resolve.
+      # Keep legacy hash paths separate from Lampac numeric sessions.
+      # The official TorrServer returns 404 for its old GST endpoints.
       - "traefik.http.routers.lampa-torrserver-gst.tls=true"
       - "traefik.http.routers.lampa-torrserver-gst.entrypoints=https"
       - "traefik.http.routers.lampa-torrserver-gst.service=torrserver"
@@ -158,11 +158,7 @@ services:
 
   torrserver:
     container_name: torrserver
-    build:
-      context: ./torrserver
-      args:
-        TORRSERVER_VERSION: MatriX.145
-    image: homelab/torrserver-gst:MatriX.145
+    image: ghcr.io/yourok/torrserver:MatriX.152@sha256:3931b898b70cd30364efaebf1432fe4691237f33279653c534ee68dc1a412d4a
     network_mode: 'service:gluetun-torrserver'
     restart: unless-stopped
     cpu_shares: 2048
@@ -177,22 +173,9 @@ services:
       - TS_DONTKILL=1
       - TS_HTTPAUTH=0
       - TS_CONF_PATH=/opt/ts/config
-      - LIBVA_DRIVER_NAME=iHD
-    # The custom image executes the TorrServer binary directly, so pass the
-    # paths explicitly instead of relying on TS_* variables that the binary
-    # itself does not parse.
-    command:
-      - --path
-      - /opt/ts/config
-      - --logpath
-      - /opt/ts/log/torrserver.log
-      - --port
-      - "8090"
-      - --torrentsdir
-      - /opt/ts/torrents
-      - --dontkill
-    devices:
-      - /dev/dri/renderD128:/dev/dri/renderD128
+      # The official image uses CMD to translate TS_* into binary flags.
+      - TS_LOG_PATH=/opt/ts/log/torrserver.log
+      - TS_TORR_DIR=/opt/ts/torrents
     volumes:
       - ./torrserver/config:/opt/ts/config
       - ./torrserver/log:/opt/ts/log
@@ -203,8 +186,7 @@ services:
       retries: 3
       start_period: 20s
     labels:
-      # Built here (`homelab/` is someone else's Docker Hub namespace), so
-      # Watchtower must never pull a same-named image; rebuild it instead.
+      # Validate playback and cache-close behaviour before updating the digest.
       - "com.centurylinklabs.watchtower.enable=false"
       - "deunhealth.restart.on.unhealthy=true"
 

@@ -426,6 +426,33 @@
     if (movie.name) movie.title = movie.name;
     return movie;
   }
+  // Only the empty catalog reply is a miss. Preserve messages, access prompts and RCH.
+  function rezkaMiss(json) {
+    return json && !json.rch && json.accsdb === true && json.msg === '';
+  }
+  function rezkaEnglishTitle(movie) {
+    var tmdb = L.Api && L.Api.sources && L.Api.sources.tmdb;
+    var tv = !!movie.name, id = movie.tmdb_id || ((!movie.source || movie.source === 'tmdb') && movie.id);
+    var original = movie.original_title || movie.original_name;
+    var year = String(movie.release_date || movie.first_air_date || '').slice(0, 4);
+    if (!tmdb || typeof tmdb.get !== 'function' || !/^[1-9]\d*$/.test(id) || !/^\d{4}$/.test(year) ||
+        !original || !movie.original_language || /^(en|ru)(-|$)/i.test(movie.original_language)) return Promise.resolve();
+    return new Promise(function (resolve) {
+      var timer = setTimeout(finish, 3500);
+      function finish(data) {
+        clearTimeout(timer);
+        var title = data && (tv ? data.name : data.title);
+        var date = data && (tv ? data.first_air_date : data.release_date);
+        if (!data || +data.id !== +id || String(date).slice(0, 4) !== year ||
+            (tv ? data.original_name : data.original_title) !== original ||
+            typeof title !== 'string' || !/[a-z]/i.test(title) || title.length > 250 ||
+            title.trim() === original) return resolve();
+        resolve(title.trim());
+      }
+      try { tmdb.get((tv ? 'tv/' : 'movie/') + id, {langs: 'en-US'}, finish, function () { finish(); }); }
+      catch (_) { finish(); }
+    });
+  }
   // ── Search: the catalog walk across providers (one closure, continued in 05 and 06) ──
   var UNNAMED = 'Без названия', SEARCH_FRESH = 120000, SEARCH_TTL = 600000, RETRY = 60000, runningSearches = {}, searchCache = {keys: [], values: {}};
   // One search per profile, title, episode and torrent lane: the cache and a prefetched search share it.
@@ -783,10 +810,22 @@
       pendingBy[source.key] = (pendingBy[source.key] || 0) + 1;
       (lane ? voiceQueue : queue).push({source: source, url: absolute, state: state}); pump();
     }
+    function retryRezka(job, json) {
+      if (job.source.key !== 'rezka' || !job.state.root || !rezkaMiss(json)) return fallback(job.source);
+      var url = new URL(job.url);
+      if (url.pathname !== '/lite/rezka' || url.searchParams.has('href')) return fallback(job.source);
+      return rezkaEnglishTitle(movie).then(function (title) {
+        if (!live()) return;
+        if (!title) return fallback(job.source);
+        url.searchParams.set('original_title', title);
+        job.source.rezkaTitle = title;
+        enqueue(job.source, url.href, {seasonIndex: 0, voice: ''});
+      });
+    }
     function catalog(job, text) {
       var source = job.source, state = job.state, json;
       try { json = JSON.parse(text); } catch (_) {}
-      if (json && (json.rch || json.accsdb)) return fallback(source);
+      if (json && (json.rch || json.accsdb)) return retryRezka(job, json);
       var items = nodes(text, '.videos__item'), voices = nodes(text, '.videos__button');
       var files = items.filter(function (file) { return file.method === 'play' || file.method === 'call'; });
       if (files.length) {
@@ -806,6 +845,7 @@
           var nativeVoice = voice || tag, identityVoice = UNNAMED;
           var row = {kind: 'online', provider: source.key, providerName: source.name, seasonIndex: state.seasonIndex,
             qualities: listedQualities(voice ? Object.assign({}, file, {voice_name: voice}) : file), subtitles: onlineSubtitles(file)};
+          if (source.rezkaTitle) row.rezkaTitle = source.rezkaTitle;
           var qualities = row.qualities.join(',');
           var tech = voiceTech([voice, tag, translate, file.text].join(' '));
           if (!row.qualities.length && tech.height) row.qualities.push(tech.height);
@@ -880,7 +920,7 @@
         (function (job) {
           if (preparing) preparedPages++;
           var key = job.source.key; running++; runningBy[key] = (runningBy[key] || 0) + 1;
-          always(request(job.url, false, 0, key).then(function (text) { catalog(job, text); }).catch(function () { if (live()) fallback(job.source); }), function () { running--; runningBy[key]--; pendingBy[key]--; pump(); settle(); });
+          always(request(job.url, false, 0, key).then(function (text) { return catalog(job, text); }).catch(function () { if (live()) fallback(job.source); }), function () { running--; runningBy[key]--; pendingBy[key]--; pump(); settle(); });
         })(list.splice(index, 1)[0]);
       }
       settle();
@@ -891,7 +931,7 @@
         if (!/^[a-z0-9_.-]{1,80}$/i.test(key) || discovered[key] || source.show === false || !source.url) return;
         discovered[key] = true;
         var value = {key: key, name: String(source.name || key).replace(/\s*~.*$/, '').replace(/\s+-\s+(?:\d{3,4}p|4k|uhd|hd)$/i, '') || key};
-        try { enqueue(value, address(source.url, true), {seasonIndex: 0, voice: ''}); } catch (_) { fallback(value); }
+        try { enqueue(value, address(source.url, true), {root: true, seasonIndex: 0, voice: ''}); } catch (_) { fallback(value); }
       });
     }
     function poll(memkey, seen) {

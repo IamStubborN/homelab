@@ -1,3 +1,4 @@
+  // @include shared/rezka-title.js
   // ── Search: the catalog walk across providers (one closure, continued in 05 and 06) ──
   var UNNAMED = 'Без названия', SEARCH_FRESH = 120000, SEARCH_TTL = 600000, RETRY = 60000, runningSearches = {}, searchCache = {keys: [], values: {}};
   // One search per profile, title, episode and torrent lane: the cache and a prefetched search share it.

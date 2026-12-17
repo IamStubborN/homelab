@@ -129,6 +129,33 @@
     if (duration > 0) work.homelab_resume_from_duration = duration;
     if (work.timeline) { work.timeline.percent = 0; work.timeline.time = 0; }
   }
+  // Only the empty catalog reply is a miss. Preserve messages, access prompts and RCH.
+  function rezkaMiss(json) {
+    return json && !json.rch && json.accsdb === true && json.msg === '';
+  }
+  function rezkaEnglishTitle(movie) {
+    var tmdb = L.Api && L.Api.sources && L.Api.sources.tmdb;
+    var tv = !!movie.name, id = movie.tmdb_id || ((!movie.source || movie.source === 'tmdb') && movie.id);
+    var original = movie.original_title || movie.original_name;
+    var year = String(movie.release_date || movie.first_air_date || '').slice(0, 4);
+    if (!tmdb || typeof tmdb.get !== 'function' || !/^[1-9]\d*$/.test(id) || !/^\d{4}$/.test(year) ||
+        !original || !movie.original_language || /^(en|ru)(-|$)/i.test(movie.original_language)) return Promise.resolve();
+    return new Promise(function (resolve) {
+      var timer = setTimeout(finish, 3500);
+      function finish(data) {
+        clearTimeout(timer);
+        var title = data && (tv ? data.name : data.title);
+        var date = data && (tv ? data.first_air_date : data.release_date);
+        if (!data || +data.id !== +id || String(date).slice(0, 4) !== year ||
+            (tv ? data.original_name : data.original_title) !== original ||
+            typeof title !== 'string' || !/[a-z]/i.test(title) || title.length > 250 ||
+            title.trim() === original) return resolve();
+        resolve(title.trim());
+      }
+      try { tmdb.get((tv ? 'tv/' : 'movie/') + id, {langs: 'en-US'}, finish, function () { finish(); }); }
+      catch (_) { finish(); }
+    });
+  }
   function wrap() {
     var Original = L.Component.get('lampac');
     if (typeof Original !== 'function') return false;
@@ -137,6 +164,26 @@
       var comp = new Original(object), provider = object.balanser || '', intent = pending && object.homelab_online_intent === pending.id ? pending : null;
       if (![comp.toPlayElement, comp.startSource, comp.getChoice, comp.replaceChoice, comp.draw, comp.getFileUrl, comp.destroy].every(function (fn) { return typeof fn === 'function'; })) return comp;
       var source = comp.startSource, play = comp.toPlayElement, draw = comp.draw, resolve = comp.getFileUrl, destroy = comp.destroy;
+      // Reopen the catalog with the same search term without changing the card
+      // used for history, timeline hashes or other providers.
+      var rezkaEntry = intent ? intent.item.online : object.homelab_provider;
+      var rezkaScope = sync.scope(), rezkaRoot, rezkaTried = false;
+      if (rezkaEntry && rezkaEntry.provider === 'rezka' && typeof comp.requestParams === 'function') {
+        var requestParams = comp.requestParams;
+        comp.requestParams = function () {
+          var raw = requestParams.apply(comp, arguments);
+          rezkaRoot = null;
+          if (object.clarification || rezkaScope !== sync.scope()) return raw;
+          var url = new URL(raw, window.location.href);
+          if (url.pathname !== '/lite/rezka' || url.searchParams.has('href') || url.origin !== new URL(sync.url('/lite/events')).origin) return raw;
+          if (intent && intent.rezkaTitle) {
+            url.searchParams.set('original_title', intent.rezkaTitle);
+            return url.href;
+          }
+          if (!rezkaTried) rezkaRoot = url;
+          return raw;
+        };
+      }
       // Lampac names the provider it could not reach; when its server itself did not answer (a
       // restart, a lost network) no provider was chosen yet and the text read «Поиск на (undefined)».
       if (typeof comp.noConnectToServer === 'function' && typeof comp.render === 'function') {
@@ -280,6 +327,23 @@
       if (typeof comp.parse === 'function') {
         var parse = comp.parse;
         comp.parse = function (str) {
+          // A resume from history has no transient lookup title. Retry only
+          // the initial catalog response, never a season or voice selection.
+          if (rezkaRoot && !disposed && typeof comp.request === 'function') {
+            var root = rezkaRoot, json;
+            rezkaRoot = null;
+            try { json = JSON.parse(str); } catch (_) {}
+            if (rezkaMiss(json)) {
+              rezkaTried = true;
+              return rezkaEnglishTitle(object.movie).then(function (title) {
+                // Remote input cancels autoplay, but the live catalog still needs its response.
+                if (disposed || rezkaScope !== sync.scope() || L.Activity.active() !== object || provider !== 'rezka') return;
+                if (!title) return parse.call(comp, str);
+                root.searchParams.set('original_title', title);
+                comp.request(root.href);
+              });
+            }
+          }
           if (!disposed) try { openSeason(str); } catch (_) {}
           return parse.apply(this, arguments);
         };
@@ -680,6 +744,7 @@
     var api = window.homelabContinue;
     var cursor = options && options.cursor || api && typeof api.cursor === 'function' && api.cursor(item.card, item.revision);
     var intent = pending = {id: ++sequence, cursor: cursor, item: item, scope: sync.scope(), cancelled: false, failed: failed, episodeMatch: options && options.episodeMatch, quality: options && options.quality, fromDuration: options && options.fromDuration, focus: !!(options && options.focus), created: Date.now()};
+    if (item.online.provider === 'rezka' && options && options.rezkaTitle) intent.rezkaTitle = options.rezkaTitle;
     intent.timer = setTimeout(function () { fail(intent, 'timeout'); }, 60000);
     var activity = intent.activity = {component: 'lampac', movie: movie, title: 'Онлайн', url: '', search: movie.title || movie.name,
       search_one: movie.title || movie.name, search_two: movie.original_title || movie.original_name, page: 1,
@@ -697,7 +762,7 @@
       item.online.text = episodeMatch.translate;
     }
     if (!movie.name && row.match && validMatch(row.match)) item.online.match = row.match;
-    return resume(item, movie, function (reason) { L.Noty.show(reason === 'changed' ? 'Вариант изменился. Выберите озвучку в источнике' : reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в источнике' : 'Источник не ответил. Выберите другой вариант'); }, {episodeMatch: episodeMatch, quality: quality, fromDuration: recovery && recovery.duration, cursor: recovery && recovery.cursor});
+    return resume(item, movie, function (reason) { L.Noty.show(reason === 'changed' ? 'Вариант изменился. Выберите озвучку в источнике' : reason === 'ambiguous' ? 'Подходит несколько вариантов. Выберите нужный в источнике' : 'Источник не ответил. Выберите другой вариант'); }, {episodeMatch: episodeMatch, rezkaTitle: row.rezkaTitle, quality: quality, fromDuration: recovery && recovery.duration, cursor: recovery && recovery.cursor});
   }
   function hide(target, name, value) {
     try { Object.defineProperty(target, name, {value: value, writable: true, configurable: true, enumerable: false}); } catch (_) { target[name] = value; }

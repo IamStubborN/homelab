@@ -1216,3 +1216,54 @@ for (const provider of ['phantom', 'spectre']) test(provider + ' stays selectabl
   assert.deepEqual(h.requests.slice(start).map(r => r.url.pathname), ['/lite/other/video']);
   h.search.cancel();
 });
+
+function translatedCard(h, get) {
+  Object.assign(h.movie, {original_language: 'ko', original_title: '첫눈', first_air_date: '2021-08-03'});
+  h.L.Api = {sources: {tmdb: {get}}};
+}
+
+test('Rezka retries the empty root once with the English name of the same TV card', async t => {
+  const h = setup(t), calls = [];
+  translatedCard(h, (path, params, done) => {
+    calls.push([path, params.langs]);
+    done({id: 42, original_name: '첫눈', name: 'First Snow', first_air_date: '2021-08-03'});
+  });
+  await h.start();
+  await h.finish('/lite/events', [h.source('rezka'), h.source('kodik')]);
+  await h.finish('/lite/kodik', {accsdb: true, msg: ''});
+  await h.finish('/lite/rezka', {accsdb: true, msg: ''});
+  assert.deepEqual(calls, [['tv/42', 'en-US']]);
+  const urls = h.requests.filter(r => r.url.pathname === '/lite/rezka').map(r => r.url);
+  assert.deepEqual(urls.map(url => url.searchParams.get('original_title')), ['첫눈', 'First Snow']);
+  urls[0].searchParams.set('original_title', 'First Snow');
+  assert.equal(urls[0].href, urls[1].href);
+  assert.equal(h.movie.original_title, '첫눈');
+  h.pages.set('season', {'.videos__item': [{method: 'link', text: '2 сезон', url: '/lite/rezka/serial?s=2'}]});
+  h.pages.set('episode', {'.videos__item': [{method:'call',season:2,episode:3}], '.videos__button': [{active:true,text:'Studio A'}]});
+  await h.finish('/lite/rezka', 'season');
+  await h.finish('/lite/rezka/serial', 'episode');
+  assert.deepEqual(Array.from(h.search.rows.filter(r => r.provider === 'rezka'), r => [r.voice,r.rezkaTitle]), [['Studio A','First Snow']]);
+  assert.equal(h.search.onlinePending, false);
+});
+
+for (const mode of ['different id','different year','different original','timeout','cancel','denied','rch','empty again']) {
+  test('Rezka English lookup respects ' + mode, async t => {
+    const h = setup(t);
+    let callback;
+    translatedCard(h, (_, params, done) => { callback = done; });
+    await h.start();
+    await h.finish('/lite/events', [h.source('rezka')]);
+    await h.finish('/lite/rezka', {accsdb:true, msg:mode === 'denied' ? 'login' : '', rch:mode === 'rch'});
+    if (mode === 'denied' || mode === 'rch') return assert.equal(callback, undefined);
+    assert.ok(callback);
+    if (mode === 'timeout') { h.tick(5000); await flush(); }
+    if (mode === 'cancel') h.search.cancel();
+    callback({id: mode === 'different id' ? 77 : 42, name:'First Snow', original_name:mode === 'different original' ? 'Other' : '첫눈',
+      first_air_date:mode === 'different year' ? '2019-01-01' : '2021-08-03'});
+    await flush(); h.tick(700); await flush();
+    if (mode === 'empty again') await h.finish('/lite/rezka', {accsdb:true,msg:''});
+    assert.equal(h.requests.filter(r => r.url.pathname === '/lite/rezka').length, mode === 'empty again' ? 2 : 1);
+    assert.equal(h.search.onlinePending, false);
+    if (mode !== 'cancel') assert.equal(h.search.rows[0].native, true);
+  });
+}

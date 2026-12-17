@@ -6,6 +6,8 @@ function setup(t, options = {}) {
   const h = harness(t), registry = {}, choices = {}, starts = [];
   let active = null, requests = [], draws = [], parsed = [];
   function Native(object) {
+    this.request = options.request;
+    this.requestParams = url => url + '?original_title=' + encodeURIComponent(object.movie.original_title) + '&serial=1';
     this.getChoice = provider => choices[provider] || {};
     this.replaceChoice = (data, provider) => { choices[provider] = {...choices[provider], ...data}; };
     this.startSource = function () { assert.equal(this, component); h.L.Storage.set('active_balanser', options.provider || 'kinobase'); return Promise.resolve(); };
@@ -909,3 +911,41 @@ for (const provider of ['phantom', 'spectre']) test('the next ' + provider + ' e
   assert.equal(h.calls.some(entry => String(entry.url).includes('/lite/' + provider + '/video')), false);
   assert.equal(next.url, lazy);
 });
+
+test('selected Rezka alias only changes the native provider lookup, keeping timeline identity', t => {
+  const h = setup(t, {provider:'rezka'});
+  const row = {provider:'rezka', identityVoice:'Studio A', seasonIndex:0, rezkaTitle:'First Snow'};
+  assert.ok(h.window.HomelabOnlineResume.select(row, h.movie, {season:1, episode:1}));
+  const query = path => new URL(h.component().requestParams('https://lampa.test' + path)).searchParams.get('original_title');
+  assert.equal(query('/lite/rezka'), 'First Snow');
+  for (const other of ['/lite/events','/lite/kodik','/lite/rezka/serial']) assert.equal(query(other), h.movie.original_title);
+  assert.equal(h.L.Activity.active().movie.original_title, h.movie.original_title);
+});
+
+for (const state of ['active', 'closed', 'interrupted', 'other provider', 'message']) {
+  test('Rezka resume with no saved alias: ' + state, async t => {
+    const requests = [], h = setup(t, {provider:'rezka', request: url => requests.push(url)});
+    Object.assign(h.movie, {original_language:'ko', original_title:'첫눈', first_air_date:'2021-08-03'});
+    h.item.online.provider = 'rezka';
+    let answer;
+    h.L.Api = {sources:{tmdb:{get: (path, params, done) => { answer = done; }}}};
+    const comp = await h.open();
+    comp.requestParams('https://lampa.test/lite/' + (state === 'other provider' ? 'other' : 'rezka'));
+    comp.parse(JSON.stringify({accsdb:true, msg:state === 'message' ? 'login' : ''}));
+    if (state === 'message' || state === 'other provider') return assert.equal(answer, undefined);
+    assert.ok(answer);
+    if (state === 'closed') comp.destroy();
+    if (state === 'interrupted') { h.tick(600); h.L.Keypad.listener.send('keydown', {code:40}); }
+    answer({id:42, name:'First Snow', original_name:'첫눈', first_air_date:'2021-08-03'});
+    await flush();
+    if (state === 'closed') return assert.equal(requests.length, 0);
+    assert.equal(new URL(requests[0]).searchParams.get('original_title'), 'First Snow');
+    comp.parse(JSON.stringify({accsdb:true, msg:''}));
+    assert.equal(requests.length, 1);
+    assert.equal(h.movie.original_title, '첫눈');
+    if (state === 'interrupted') {
+      h.draw([file()]); h.render(); h.tick(65000);
+      assert.deepEqual(h.starts, []);
+    }
+  });
+}

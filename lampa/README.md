@@ -676,8 +676,9 @@ Logging failures never affect playback.
 resolves. Aladin is disabled because its CDN returns HTTP 403 for some freshly
 resolved streams.
 
-The sample enables guest access for Rezka and FlixCDN. MovPI, Vidsrc and
-Videasy are disabled after repeated timeouts resolving streams. Spectre
+The sample enables guest access for Rezka. FlixCDN stays at its disabled
+default because its browser resolver can time out even when the catalog works.
+MovPI, Vidsrc and Videasy are disabled after repeated timeouts resolving streams. Spectre
 replaces Phantom by default. Both open browser sessions on resolution, so
 the common picker skips background quality probes and next-episode prefetch
 for these two sources. To switch back, swap their `enable` flags. A saved

@@ -62,7 +62,8 @@ class ProviderStats(unittest.TestCase):
             event(7, e="playback-stall", kind="stall").replace('"provider"', '"torrent"'),
             f"{day}T08:03:00.000000008Z client {{oops",
         ]
-        self.assertEqual(stats.collect_media(state, reversed(lines)), 4)
+        self.assertEqual(stats.collect_media(state, reversed(lines)), 5)
+        self.assertEqual(state["playback"][day]["-"], {"stall": 1})
         self.assertEqual(stats.collect_media(state, lines), 0)
         self.assertEqual(state["last"], "unchanged")
         self.assertEqual(state["playback"][day]["alpha"],
@@ -76,6 +77,21 @@ class ProviderStats(unittest.TestCase):
         state["playback"]["2001-01-01"] = {}
         stats.collect_media(state, [])
         self.assertNotIn("2001-01-01", state["playback"])
+
+    def test_recover_alerts_missing_provider_without_recounting_existing_events(self):
+        day = stats.utc_today().isoformat()
+        last = day + "T10:00:00.000000000Z"
+        state = {"days": {day: {"alpha": {}}}, "media_last": last,
+                 "playback": {day: {"alpha": {"failed": 1}}}}
+        lines = [day + f"T09:00:00.{i:09}Z client " + json.dumps(
+                 dict(e="playback-stall", kind="failed", **extra))
+                 for i, extra in enumerate([{"provider": "alpha"}, {}, {"torrent": "private"}])]
+        self.assertEqual(stats.collect_media(state, lines), 2)
+        self.assertEqual(stats.collect_media(state, lines), 0)
+        self.assertEqual(state["media_last"], last)
+        self.assertEqual(state["playback"][day]["alpha"]["failed"], 1)
+        self.assertEqual(state["playback"][day]["-"]["failed"], 2)
+        self.assertNotIn("private", json.dumps(state))
 
     def test_report_names_failing_providers(self):
         counter = {"n": 6, "fail": 4, "empty": 0, "slow": 0, "ms": 600}

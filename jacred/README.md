@@ -84,6 +84,16 @@ would re-crawl the whole archive through Solverr for weeks.
 JSON checkpoints save every five minutes; logs rotate every 15 minutes.
 There are no tracker starts at 22:00–23:59 and no new Sunday full-cycle start.
 
+The incremental AniBelka job has a 30-minute HTTP deadline. Its endpoint
+keeps working after a client disconnect. Only a complete default page report
+for all five sections clears previous failures. Check the application log for
+actual item counts. A partial report or a bare `ok` is inconclusive.
+
+The scheduler skips Rudub logins until the tracker supports the configured
+login and listing endpoints again. Keep `rudub` in `synctrackers` and out
+of `disable_trackers` to retain indexed results. Verify the tracker and its
+login flow before restoring the commented job and rebuilding `jacred-cron`.
+
 SubsPlease `ParseShows` walks its show catalogue 200 shows per run (JacRed's
 maximum, about 50 minutes) and runs daily at 02:25, so the whole catalogue of
 about 1,250 shows is revisited every week. It reads the public JSON API with

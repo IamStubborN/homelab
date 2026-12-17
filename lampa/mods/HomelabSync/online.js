@@ -668,10 +668,18 @@
         // Movie rows: exact url (this session), else the same position on an
         // identical page, each confirmed by translation/text.
         function confirmed(file, match) {
-          if (clean(match.voice_name) && clean(file.voice_name) && clean(file.voice_name) !== clean(match.voice_name)) return false;
-          if (clean(match.translate) && clean(file.translate)) return clean(file.translate) === clean(match.translate);
-          if (clean(match.text)) return movieText(file, object.movie) === clean(match.text);
-          return true;
+          var tag = clean(match.voice_name), voice = clean(file.voice_name);
+          var dub = clean(match.translate), current = clean(file.translate);
+          var text = movieText(file, object.movie), label = clean(match.text);
+          // A title substituted for a resolution is never evidence of a dub.
+          if (tag && voice && tag !== voice) return false;
+          if (dub) {
+            if (current) return current === dub;
+            if (voice && voice !== tag) return voice === dub;
+            return voice === dub || text === dub && text !== clean(object.movie.title);
+          }
+          if (tag && !voice && current !== tag && text !== tag) return false;
+          return !label || text === label;
         }
         function movieRow(result, match) {
           if (provider !== intent.item.online.provider) return {reason: 'changed'};

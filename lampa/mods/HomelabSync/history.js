@@ -200,6 +200,7 @@
         var flag = flags[id] || {}, tv = id.indexOf('tv_') === 0;
         if ((!allDays && shown[id]) || !!flag.hidden !== !!options.hidden || (options.type && options.type !== (tv ? 'tv' : 'movie'))) return;
         var card = Object.assign({source: 'tmdb'}, metadata[id], cub[id], {homelab_key: id, id: +id.split('_')[1]});
+        if (metadata[id] && !(card.title || card.name || card.original_name)) Object.assign(card, metadata[id], {homelab_key: id, id: +id.split('_')[1]});
         describeCard(card);
         if (!allDays && options.day && options.day !== dayKey(card)) return;
         if (options.status === 'unknown' && (index[id] || card.homelab_watched) ||
@@ -212,8 +213,28 @@
       });
     }
     function dayKey(card) { return String(new Date(card.homelab_last).setHours(0, 0, 0, 0)); }
+    // A cached page or a batch of already named cards can complete synchronously.
+    // Drain those in a loop and resume only when an asynchronous lookup returns.
+    function repeatWhile(more, step, done) {
+      function drain() {
+        var waiting;
+        function resume() {
+          if (waiting) drain();
+          else ready = true;
+        }
+        while (current() && more()) {
+          var ready = false;
+          step(resume);
+          if (!ready) { waiting = true; return; }
+        }
+        if (current()) done();
+      }
+      drain();
+    }
     function days(done) {
-      if (cubPage < total) return fetchCub(function () { days(done); });
+      repeatWhile(function () { return cubPage < total; }, fetchCub, function () { listDays(done); });
+    }
+    function listDays(done) {
       var groups = {}, items = [{title: 'Все даты', action: ''}];
       remainingCards(true).forEach(function (card) {
         var day = dayKey(card);
@@ -259,28 +280,36 @@
     function read(page, done) {
       // A filtered or short CUB page may end before our 20th newest
       // position. Advance until later CUB groups cannot displace it.
-      function fill() {
-        var cards = remainingCards();
-        if (cubPage < total && (options.oldest || options.query || cards.length < PAGE || oldestCub > cards[PAGE - 1].homelab_last)) return fetchCub(fill);
-        var visible = [], offset = 0;
-        function batch() {
-          var part = cards.slice(offset, offset + PAGE - visible.length);
-          offset += part.length;
-          resolve(part, function () {
-            part.forEach(function (card) {
-              if (options.query && [card.name, card.title, card.original_name, card.original_title, card.id].join(' ').toLowerCase().indexOf(options.query.toLowerCase()) < 0) {
-                shown[card.homelab_key] = true;
-              } else visible.push(card);
-            });
-            if (visible.length < PAGE && offset < cards.length) return batch();
-            visible.forEach(function (card) { shown[card.homelab_key] = true; });
-            var more = options.query ? (offset < cards.length ? 1 : 0) : Math.ceil((cards.length - offset) / PAGE);
-            done({results: visible, page: page, total_pages: page + Math.max(cubPage < total ? 1 : 0, more)});
-          });
-        }
-        batch();
+      var cards, visible = [], offset = 0, query = (options.query || '').toLowerCase();
+      function needPage() {
+        if (cubPage >= total) return false;
+        if (!cubPage || options.oldest || query) return true;
+        cards = remainingCards();
+        return cards.length < PAGE || oldestCub > cards[PAGE - 1].homelab_last;
       }
-      if (!cubPage) fetchCub(fill); else fill();
+      function batch(next) {
+        // Keep all four workers available even with one empty slot. Unconsumed
+        // matches stay in the metadata cache for the next page, in original order.
+        var part = cards.slice(offset, offset + Math.max(query ? 4 : 1, PAGE - visible.length));
+        resolve(part, function () {
+          for (var i = 0; i < part.length && visible.length < PAGE; i++) {
+            var card = part[i];
+            offset++;
+            shown[card.homelab_key] = true;
+            if (!query || [card.name, card.title, card.original_name, card.original_title, card.id].join(' ').toLowerCase().indexOf(query) >= 0)
+              visible.push(card);
+          }
+          next();
+        });
+      }
+      function finish() {
+        var more = query ? (offset < cards.length ? 1 : 0) : Math.ceil((cards.length - offset) / PAGE);
+        done({results: visible, page: page, total_pages: page + Math.max(cubPage < total ? 1 : 0, more)});
+      }
+      repeatWhile(needPage, fetchCub, function () {
+        if (!cards || cubPage >= total) cards = remainingCards();
+        repeatWhile(function () { return visible.length < PAGE && offset < cards.length; }, batch, finish);
+      });
     }
     return {read: read, days: days, flagsChanged: flagsChanged, update: update, describe: describeCard, mark: mark, flags: function (id) { return flags[id] || {}; },
       group: function (id) { return index[id]; }};

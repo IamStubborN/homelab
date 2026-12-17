@@ -44,7 +44,9 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 10 2 * * * /usr/local/bin/run-job.sh mazepa-parse http://jacred:9117/cron/mazepa/parse 2400
 9 2,6,10,14,18 * * * /usr/local/bin/run-job.sh selezen-parse http://jacred:9117/cron/selezen/parse 900
 2 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh animelayer-parse http://jacred:9117/cron/animelayer/parse 900
-40 2,8,14,20 * * * /usr/local/bin/run-job.sh rudub-parse "http://jacred:9117/cron/rudub/parse?limit_page=10" 1800
+# Paused: the configured tracker redirects to an incompatible login site.
+# Keep indexed releases available. Verify the tracker before resuming logins.
+# 40 2,8,14,20 * * * /usr/local/bin/run-job.sh rudub-parse "http://jacred:9117/cron/rudub/parse?limit_page=10" 1800
 35 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh subsplease-parse "http://jacred:9117/cron/subsplease/parse?pages=2" 900
 25 2 * * * /usr/local/bin/run-job.sh subsplease-ParseShows "http://jacred:9117/cron/subsplease/ParseShows?limit=200" 5400
 4 2,6,10,14,18 * * * /usr/local/bin/run-job.sh anidub-parse http://jacred:9117/cron/anidub/parse 900
@@ -56,7 +58,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 40 2 * * * /usr/local/bin/run-job.sh anistar-parse "http://jacred:9117/cron/anistar/parse?limit_page=3" 900
 45 2 * * * /usr/local/bin/run-job.sh leproduction-parse "http://jacred:9117/cron/leproduction/parse?limit_page=3" 900
 5 3 * * * /usr/local/bin/run-job.sh anifilm-parse http://jacred:9117/cron/anifilm/parse 1800
-29 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh anibelka-parse http://jacred:9117/cron/anibelka/parse 900
+# The synchronous five-section scan can take over 20 minutes.
+29 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh anibelka-parse http://jacred:9117/cron/anibelka/parse 1800
 30 0 * * 6 /usr/local/bin/run-job.sh anibelka-UpdateTasksParse http://jacred:9117/cron/anibelka/UpdateTasksParse 60
 0 1 * * 6 /usr/local/bin/run-job.sh anibelka-ParseAllTask http://jacred:9117/cron/anibelka/ParseAllTask 60
 0 2 * * 6 /usr/local/bin/run-job.sh anibelka-ParseLatest http://jacred:9117/cron/anibelka/ParseLatest 900

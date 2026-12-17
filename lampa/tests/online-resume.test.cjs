@@ -949,3 +949,34 @@ for (const state of ['active', 'closed', 'interrupted', 'other provider', 'messa
     }
   });
 }
+
+for (const url of ['/old', '/new']) test('a film title cannot confirm a missing movie dub at ' + url, async t => {
+  const {h} = movieSetup(t), seen = notices(h);
+  await pick(h, null, {index: 0, count: 1, url: '/old', translate: 'Licensed Dub', text: 'Film'},
+    [{url, text: '1080p', voice_name: 'Other Dub'}]);
+  assert.equal(h.starts.length, 0);
+  assert.match(seen[0], /изменился/);
+});
+
+test('a refresh can move the same translation into voice_name', async t => {
+  const {h} = movieSetup(t);
+  await pick(h, null, {index: 0, count: 1, url: '/old', translate: 'Licensed Dub', text: 'Film'},
+    [{url: '/new', text: '1080p', voice_name: 'Licensed Dub'}]);
+  assert.equal(h.starts.length, 1);
+});
+
+test('a stale row label cannot override an explicitly different dub', async t => {
+  const {h} = movieSetup(t), seen = notices(h);
+  await pick(h, null, {count: 1, translate: 'Licensed Dub', text: 'Film'},
+    [{url: '/new', text: 'Licensed Dub', voice_name: 'Other Dub'}]);
+  assert.equal(h.starts.length, 0);
+  assert.match(seen[0], /изменился/);
+});
+
+test('a missing movie voice button cannot silently switch to the new default', async t => {
+  const h = setup(t, {buttons: ['Other Dub']}), seen = notices(h);
+  delete h.movie.name; h.movie.title = 'Film';
+  await pick(h, null, {count: 1, text: 'Film', voice_name: 'Licensed Dub'}, [{url: '/new', text: '1080p'}]);
+  assert.equal(h.starts.length, 0);
+  assert.match(seen[0], /изменился/);
+});

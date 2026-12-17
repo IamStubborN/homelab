@@ -142,6 +142,14 @@ case "$reply" in
     ;;
 esac
 case "$JOB_NAME" in
+  anibelka-parse)
+    # ParseAsync appends one line per section, even when it later throws.
+    # An empty report can also return "ok". Only acknowledge the full page.
+    positive=false
+    if [[ "$reply" == "32 - 0 33 - 0 34 - 0 36 - 0 37 - 0" ]]; then
+      positive=true
+    fi
+    ;;
   rutor-parse|megapeer-parse|rutracker-parse)
     if [[ "$reply" =~ ^[0-9]+[[:space:]]+-[[:space:]]+[0-9]+[[:space:]]+[/\-][[:space:]]+true([[:space:]]+[0-9]+[[:space:]]+-[[:space:]]+[0-9]+[[:space:]]+[/\-][[:space:]]+true)*$ ]]; then
       positive=true

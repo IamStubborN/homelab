@@ -42,6 +42,25 @@ exit "${TEST_CURL_RC:-0}"
         return subprocess.run([shutil.which("bash"), str(RUNNER), job, "http://example.invalid/cron", "10"],
                               env={**self.env, "TEST_BODY": body, **env}, capture_output=True, text=True)
 
+    def test_incremental_schedule(self):
+        lines = [row for row in RUNNER.with_name("crontab").read_text().splitlines()
+                 if row and not row.startswith("#")]
+        self.assertFalse(any(" rudub-parse " in row for row in lines))
+        job, = [row for row in lines if " anibelka-parse " in row]
+        self.assertEqual(job.split()[-1], "1800")
+
+    def test_anibelka_requires_a_complete_default_page_report(self):
+        state = self.state.with_name("anibelka-parse")
+        report = "\n".join(f"{section} - 0" for section in (32, 33, 34, 36, 37))
+        state.write_text("2 0\n")
+        for partial in (report[:-7], report.replace("37", "36"), report + " error", "ok"):
+            self.assertEqual(self.run_job("anibelka-parse", partial).returncode, 2)
+            self.assertTrue(state.exists())
+        self.assertEqual(self.run_job("anibelka-parse", report).returncode, 0)
+        self.assertFalse(state.exists())
+        self.assertEqual(self.run_job("anibelka-parse", "", TEST_CURL_RC="28").returncode, 1)
+        self.assertTrue(state.exists())
+
     def test_positive_count_clears_backoff(self):
         self.state.write_text("1 0\n")
         self.assertEqual(self.run_job("bitru-parse", "saved 3").returncode, 0)

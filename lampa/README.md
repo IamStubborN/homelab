@@ -374,8 +374,10 @@ The remaining columns split HLS failures by load stage and count stall and
 failure alerts from the player. A reserve stream can still succeed. Events may
 overlap or be rate limited, so these counts cannot measure a failure percentage.
 Provider names come from the selected online row and are matched against recent
-`/lite/` routes. Unmatched HLS sources appear as `?`. Alerts without an online
-selection are omitted. No attempt is made to infer the source from a proxy URL.
+`/lite/` routes. Unmatched HLS sources appear as `?`. Player alerts without a provider have a separate
+`-` row. On upgrade the collector reads up to seven days of retained alerts
+to recover missing entries without counting named providers twice. No attempt
+is made to infer the source from a proxy URL.
 A missing media log leaves playback counters unchanged.
 
 ## Next episode warm-up

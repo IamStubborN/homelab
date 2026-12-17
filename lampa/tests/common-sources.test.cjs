@@ -1267,3 +1267,54 @@ for (const mode of ['different id','different year','different original','timeou
     if (mode !== 'cancel') assert.equal(h.search.rows[0].native, true);
   });
 }
+
+for (const noAbort of [true, false]) test('search times out while reading a stalled body, noAbort=' + noAbort, async t => {
+  const h = setup(t, {noAbort, operations: true});
+  let late, calls = 0;
+  h.window.fetch = async () => ({ok: true, text: () => {
+    calls++;
+    return calls === 1 ? new Promise(resolve => { late = resolve; }) : Promise.resolve('[]');
+  }});
+  await h.start(); h.parser[0].done({Results: []}); await flush();
+  assert.equal(typeof late, 'function');
+  h.tick(8100); await flush();
+  assert.equal(h.search.onlinePending, false);
+  assert.ok(h.search.errors.length);
+  const retry = new h.window.HomelabSources.Search(h.movie, h.selection, () => {}, {fresh: true});
+  retry.start(); await flush();
+  assert.equal(calls, 2);
+  assert.equal(retry.onlinePending, false);
+  late(JSON.stringify([h.source('old')])); await flush();
+  assert.equal(calls, 2, 'late body cannot restart discovery');
+  retry.cancel(); h.search.cancel();
+});
+
+test('a quality check releases its slot when the body ignores abort', async t => {
+  const h = setup(t, {operations: true});
+  await h.start();
+  await h.finish('/lite/events', [h.source('one')]);
+  h.pages.set('film', {'.videos__item': [{method: 'call', text: '3 серия', season: 2, episode: 3, url: '/lite/one/video'}]});
+  await h.finish('/lite/one', 'film');
+  let late;
+  h.window.fetch = async () => ({status: 200, headers: {get: k => k === 'content-type' ? 'application/json' : '100'},
+    text: () => new Promise(resolve => { late = resolve; })});
+  h.search.probe(h.search.rows);
+  h.tick(700); await flush();
+  assert.equal(typeof late, 'function');
+  h.tick(10100); await flush();
+  assert.equal(h.search.checking(), 0);
+  late('{"error":"File not found"}'); await flush();
+  assert.ok(!h.search.rows[0].unavailable);
+  h.search.cancel();
+});
+
+test('movie match keeps the active voice button that replaces the release tag on draw', async t => {
+  const h = setup(t); delete h.movie.name; h.movie.title = 'Film';
+  const search = new h.window.HomelabSources.Search(h.movie, h.selection, () => {});
+  search.start(); await flush();
+  h.pages.set('film', {'.videos__button': [{active: true, text: 'Licensed Dub'}],
+    '.videos__item': [{method: 'call', text: '1080p', voice_name: 'WEB-DL', url: '/lite/one/video'}]});
+  await h.finish('/lite/events', [h.source('one')]); await h.finish('/lite/one', 'film');
+  assert.equal(search.rows[0].match.voice_name, 'Licensed Dub');
+  search.cancel();
+});

@@ -85,7 +85,7 @@
             // Lampac replaces labels containing a resolution with the movie title before draw().
             var filmText = /\d+p/i.test(file.text) || file.text === 'По умолчанию' ? movie.title : file.text;
             row.tag = tag && tag !== identityVoice ? tag : '';
-            row.match = {index: index, count: files.length, url: url, text: filmText || '', translate: translate, voice_name: tag};
+            row.match = {index: index, count: files.length, url: url, text: filmText || '', translate: translate, voice_name: nativeVoice};
           }
           var label = identityVoice + (row.tag ? ' · ' + row.tag : '');
           labels[label] = (labels[label] || 0) + 1;

@@ -56,21 +56,21 @@
       });
       probeNext();
     };
-    function probeRead(response, abort) {
+    function probeRead(response, signal) {
       var type = String(response.headers.get('content-type') || '').toLowerCase(), length = Number(response.headers.get('content-length'));
       var known = response.headers.get('content-length') != null && response.headers.get('content-length') !== '' && Number.isFinite(length);
       var readable = /json|mpegurl|m3u8/.test(type) || /^text\/html/.test(type) || /^text\/plain/.test(type) && known && length <= 65536;
-      if (!readable || known && length > 262144) { abort.abort(); return Promise.resolve(''); }
+      if (!readable || known && length > 262144) return Promise.resolve('');
       if (known) return response.text();
       // Unknown length: stream with a byte cap, or give up where streams are missing.
       var reader = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null;
-      if (!reader || typeof window.TextDecoder !== 'function') { abort.abort(); return Promise.resolve(''); }
+      if (!reader || typeof window.TextDecoder !== 'function') return Promise.resolve('');
       var decoder = new window.TextDecoder(), text = '', total = 0;
       function next() {
         return reader.read().then(function (chunk) {
           if (chunk.done) return text + decoder.decode();
           total += chunk.value.byteLength;
-          if (total > 262144) { abort.abort(); return ''; }
+          if (signal.aborted || total > 262144) return '';
           text += decoder.decode(chunk.value, {stream: true}); return next();
         });
       }
@@ -84,21 +84,14 @@
       } catch (error) { return Promise.reject(error); }
       if (!/^https?:$/.test(url.protocol)) return Promise.reject(new Error('url'));
       var trusted = own && /^\/(?:lite|proxy)\//.test(url.pathname);
-      var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, 10000); requests.push(abort);
       var headers = {}, kit = own && L.Storage.get('kit_aesgcmkey', ''); if (kit) headers['X-Kit-AesGcm'] = kit;
       // Own-Lampac probes share their provider's pacing; foreign CDNs are not rate limited by us.
       var delay = own ? paced(provider) : 0;
-      var fetching = new Promise(function (resolve, reject) {
-        var wait, start = function () {
-          if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
-          sourceFetch(url.href, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(resolve, reject);
-        };
-        abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
-        if (delay) { wait = setTimeout(start, delay); timers.push(wait); } else start();
+      return fetchPage(url.href, headers, own, delay, 10000, function (response, signal) {
+        return probeRead(response, signal).then(function (text) {
+          return {status: response.status, trusted: trusted && !response.redirected && (!response.url || response.url === url.href), text: text};
+        });
       });
-      return always(fetching.then(function (response) {
-        return probeRead(response, abort).then(function (text) { return {status: response.status, trusted: trusted && !response.redirected && (!response.url || response.url === url.href), text: text}; });
-      }), function () { clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; }); });
     }
     // declared: heights the resolved JSON named; its stream manifest (when it is the top quality's) decides.
     function probeJob(job, raw, hop, declared) {

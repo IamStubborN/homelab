@@ -118,12 +118,16 @@ MEDIA_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z) (.*)$")
 
 def collect_media(state, lines):
     last = newest = state.get("media_last", "")
+    # Older collectors skipped alerts without a provider but advanced media_last.
+    # Replay those alerts once, without charging them to any online source.
+    unassigned = state.get("unassigned_last", "")
+    cutoff_cursor = min(last, unassigned)
     known = {provider for day in state["days"].values() for provider in day}
     playback = state.setdefault("playback", {})
     added = 0
     for line in lines:
         match = MEDIA_LINE.match(line)
-        if not match or match[1] <= last:
+        if not match or match[1] <= cutoff_cursor:
             continue
         written, body = match.groups()
         newest = max(newest, written)
@@ -134,10 +138,14 @@ def collect_media(state, lines):
         except (ValueError, RecursionError):
             continue
         provider = event.get("provider")
-        if not isinstance(provider, str):
+        if provider is None:
+            if written <= unassigned or event.get("e") != "playback-stall":
+                continue
+            provider = "-"
+        elif not isinstance(provider, str) or written <= last:
             continue
-        # The client log is untrusted. Never create arbitrary new provider keys.
-        if provider not in known:
+        elif provider not in known:
+            # The client log is untrusted. Never create arbitrary new provider keys.
             provider = "?"
         if event.get("e") == "online-hls-failed":
             stage = event.get("stage")
@@ -157,6 +165,7 @@ def collect_media(state, lines):
             counts[key] = counts.get(key, 0) + 1
         added += 1
     state["media_last"] = newest
+    state["unassigned_last"] = max(unassigned, newest)
     cutoff = (utc_today() - dt.timedelta(days=KEEP_DAYS)).isoformat()
     for day in list(playback):
         if day < cutoff:
@@ -181,7 +190,7 @@ def report_media(state, days, out):
     for provider, counts in sorted(totals.items()):
         keys = ("hls", "403", "buffered", "manifest", "level", "frag", "other", "stall", "failed")
         print(f"{provider:20}" + "".join(f"{counts.get(key, 0):7}" for key in keys), file=out)
-    print("403 и отказы после буферизации — подмножества HLS. ? — источник не установлен.", file=out)
+    print("403 и отказы после буферизации — подмножества HLS. ? — неизвестный источник. Прочерк — плеер не указал источник.", file=out)
 
 
 def summary(state, days):
@@ -243,6 +252,9 @@ def main(argv=None):
         logs = subprocess.run(["docker", "logs", "--timestamps", "--since", since, args.container], capture_output=True, text=True, check=True)
         added = collect(state, (logs.stdout + "\n" + logs.stderr).splitlines())
         since = state.get("media_last") or "72h"
+        if state.get("media_last") and "unassigned_last" not in state:
+            week = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            since = min(since, week)
         media = subprocess.run(["docker", "logs", "--timestamps", "--since", since, args.media_container],
                                capture_output=True, text=True, errors="replace")
         if media.returncode:

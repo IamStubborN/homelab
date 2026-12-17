@@ -601,28 +601,38 @@
       }
       return url.href;
     }
+    // Keep cancellation in the race until the body is read. Some TV fetch
+    // implementations ignore the signal once they have returned the headers.
+    function fetchPage(url, headers, own, delay, timeout, read) {
+      var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, timeout);
+      requests.push(abort);
+      var fetching = new Promise(function (resolve, reject) {
+        var wait;
+        function start() {
+          if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
+          sourceFetch(url, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(function (response) {
+            if (!live() || abort.signal.aborted) throw new Error('cancelled');
+            return read(response, abort.signal);
+          }).then(resolve, reject);
+        }
+        abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
+        if (delay) wait = setTimeout(start, delay);
+        else start();
+      });
+      return always(fetching, function () {
+        clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
+        // A probe may have stopped at headers or at its byte limit.
+        abort.abort();
+      });
+    }
     function request(raw, metadata, timeout, provider) {
       if (!live()) return Promise.reject(new Error('cancelled'));
       var url;
       try { url = address(raw, metadata); } catch (error) { return Promise.reject(error); }
-      var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, timeout || 8000);
-      requests.push(abort);
       var headers = {}, kit = L.Storage.get('kit_aesgcmkey', ''); if (kit) headers['X-Kit-AesGcm'] = kit;
-      var delay = paced(provider);
-      var fetching = new Promise(function (resolve, reject) {
-        var start = function () {
-          if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
-          sourceFetch(url, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: headers}).then(resolve, reject);
-        };
-        var wait;
-        abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
-        if (delay) { wait = setTimeout(start, delay); timers.push(wait); }
-        else start();
-      });
-      return always(fetching.then(function (response) {
-        if (!response.ok) throw new Error('request'); return response.text();
-      }).then(function (text) { if (!live() || abort.signal.aborted) throw new Error('cancelled'); return text; }), function () {
-        clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
+      return fetchPage(url, headers, true, paced(provider), timeout || 8000, function (response) {
+        if (!response.ok) throw new Error('request');
+        return response.text();
       });
     }
     function fallback(source, label) {
@@ -687,21 +697,21 @@
       });
       probeNext();
     };
-    function probeRead(response, abort) {
+    function probeRead(response, signal) {
       var type = String(response.headers.get('content-type') || '').toLowerCase(), length = Number(response.headers.get('content-length'));
       var known = response.headers.get('content-length') != null && response.headers.get('content-length') !== '' && Number.isFinite(length);
       var readable = /json|mpegurl|m3u8/.test(type) || /^text\/html/.test(type) || /^text\/plain/.test(type) && known && length <= 65536;
-      if (!readable || known && length > 262144) { abort.abort(); return Promise.resolve(''); }
+      if (!readable || known && length > 262144) return Promise.resolve('');
       if (known) return response.text();
       // Unknown length: stream with a byte cap, or give up where streams are missing.
       var reader = response.body && typeof response.body.getReader === 'function' ? response.body.getReader() : null;
-      if (!reader || typeof window.TextDecoder !== 'function') { abort.abort(); return Promise.resolve(''); }
+      if (!reader || typeof window.TextDecoder !== 'function') return Promise.resolve('');
       var decoder = new window.TextDecoder(), text = '', total = 0;
       function next() {
         return reader.read().then(function (chunk) {
           if (chunk.done) return text + decoder.decode();
           total += chunk.value.byteLength;
-          if (total > 262144) { abort.abort(); return ''; }
+          if (signal.aborted || total > 262144) return '';
           text += decoder.decode(chunk.value, {stream: true}); return next();
         });
       }
@@ -715,21 +725,14 @@
       } catch (error) { return Promise.reject(error); }
       if (!/^https?:$/.test(url.protocol)) return Promise.reject(new Error('url'));
       var trusted = own && /^\/(?:lite|proxy)\//.test(url.pathname);
-      var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, 10000); requests.push(abort);
       var headers = {}, kit = own && L.Storage.get('kit_aesgcmkey', ''); if (kit) headers['X-Kit-AesGcm'] = kit;
       // Own-Lampac probes share their provider's pacing; foreign CDNs are not rate limited by us.
       var delay = own ? paced(provider) : 0;
-      var fetching = new Promise(function (resolve, reject) {
-        var wait, start = function () {
-          if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
-          sourceFetch(url.href, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(resolve, reject);
-        };
-        abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
-        if (delay) { wait = setTimeout(start, delay); timers.push(wait); } else start();
+      return fetchPage(url.href, headers, own, delay, 10000, function (response, signal) {
+        return probeRead(response, signal).then(function (text) {
+          return {status: response.status, trusted: trusted && !response.redirected && (!response.url || response.url === url.href), text: text};
+        });
       });
-      return always(fetching.then(function (response) {
-        return probeRead(response, abort).then(function (text) { return {status: response.status, trusted: trusted && !response.redirected && (!response.url || response.url === url.href), text: text}; });
-      }), function () { clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; }); });
     }
     // declared: heights the resolved JSON named; its stream manifest (when it is the top quality's) decides.
     function probeJob(job, raw, hop, declared) {
@@ -879,7 +882,7 @@
             // Lampac replaces labels containing a resolution with the movie title before draw().
             var filmText = /\d+p/i.test(file.text) || file.text === 'По умолчанию' ? movie.title : file.text;
             row.tag = tag && tag !== identityVoice ? tag : '';
-            row.match = {index: index, count: files.length, url: url, text: filmText || '', translate: translate, voice_name: tag};
+            row.match = {index: index, count: files.length, url: url, text: filmText || '', translate: translate, voice_name: nativeVoice};
           }
           var label = identityVoice + (row.tag ? ' · ' + row.tag : '');
           labels[label] = (labels[label] || 0) + 1;

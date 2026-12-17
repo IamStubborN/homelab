@@ -147,28 +147,38 @@
       }
       return url.href;
     }
+    // Keep cancellation in the race until the body is read. Some TV fetch
+    // implementations ignore the signal once they have returned the headers.
+    function fetchPage(url, headers, own, delay, timeout, read) {
+      var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, timeout);
+      requests.push(abort);
+      var fetching = new Promise(function (resolve, reject) {
+        var wait;
+        function start() {
+          if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
+          sourceFetch(url, {signal: abort.signal, credentials: own ? 'same-origin' : 'omit', cache: 'no-store', headers: headers}).then(function (response) {
+            if (!live() || abort.signal.aborted) throw new Error('cancelled');
+            return read(response, abort.signal);
+          }).then(resolve, reject);
+        }
+        abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
+        if (delay) wait = setTimeout(start, delay);
+        else start();
+      });
+      return always(fetching, function () {
+        clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
+        // A probe may have stopped at headers or at its byte limit.
+        abort.abort();
+      });
+    }
     function request(raw, metadata, timeout, provider) {
       if (!live()) return Promise.reject(new Error('cancelled'));
       var url;
       try { url = address(raw, metadata); } catch (error) { return Promise.reject(error); }
-      var abort = Abort(), timer = setTimeout(function () { abort.abort(); }, timeout || 8000);
-      requests.push(abort);
       var headers = {}, kit = L.Storage.get('kit_aesgcmkey', ''); if (kit) headers['X-Kit-AesGcm'] = kit;
-      var delay = paced(provider);
-      var fetching = new Promise(function (resolve, reject) {
-        var start = function () {
-          if (!live() || abort.signal.aborted) return reject(new Error('cancelled'));
-          sourceFetch(url, {signal: abort.signal, credentials: 'same-origin', cache: 'no-store', headers: headers}).then(resolve, reject);
-        };
-        var wait;
-        abort.signal.addEventListener('abort', function () { clearTimeout(wait); reject(new Error('cancelled')); }, {once: true});
-        if (delay) { wait = setTimeout(start, delay); timers.push(wait); }
-        else start();
-      });
-      return always(fetching.then(function (response) {
-        if (!response.ok) throw new Error('request'); return response.text();
-      }).then(function (text) { if (!live() || abort.signal.aborted) throw new Error('cancelled'); return text; }), function () {
-        clearTimeout(timer); requests = requests.filter(function (entry) { return entry !== abort; });
+      return fetchPage(url, headers, true, paced(provider), timeout || 8000, function (response) {
+        if (!response.ok) throw new Error('request');
+        return response.text();
       });
     }
     function fallback(source, label) {

@@ -1291,3 +1291,45 @@ test('Continue notifications preserve a pending CUB request and stop on profile 
   assert.equal(subscribers.size, 0);
   assert.equal(h.selection, null);
 });
+
+function searchHistory(h) {
+  const object = {};
+  let controls;
+  h.L.Head = {addElement(_, action) { controls = action; }};
+  h.L.Input = {edit(_, done) { done('target'); }};
+  const comp = h.start(null, object);
+  h.resolve([]);
+  comp.hooks.onStart();
+  controls();
+  h.selection.onSelect(h.selection.items.find(item => item.action === 'search'));
+  comp.hooks.onDestroy();
+  return h.start(null, object);
+}
+
+test('history can scan a long named tail after 19 matches without recursion', () => {
+  const h = harness({screen: true});
+  const cards = Array.from({length: 2400}, (_, i) => ({id: i + 1, title: i < 19 ? 'target' : 'other',
+    watch_history: {watched_at: 90000 - i}}));
+  h.L.Account.Api.watchHistory = ({page}, done) => done({
+    results: cards.slice(20 * (page - 1), 20 * page), total_pages: cards.length / 20
+  });
+  searchHistory(h);
+  assert.equal(h.built.results.length, 19);
+  assert.equal(h.built.total_pages, 1);
+});
+
+test('filtered history keeps four lookups active and carries surplus matches to the next page', () => {
+  const h = harness({screen: true}), pending = [];
+  h.cards(Array.from({length: 24}, (_, i) => ({id: i + 1, title: i < 19 ? 'target' : i === 19 ? 'other' : '',
+    watch_history: {watched_at: 90000 - i}})));
+  h.L.Api.sources.tmdb.get = (method, _, done) => pending.push(done);
+  const comp = searchHistory(h);
+  assert.equal(pending.length, 4);
+  pending.reverse().forEach(done => done({title: 'target'}));
+  assert.equal(h.built.results.length, 20);
+  assert.equal(h.built.results[19].id, 21);
+  let page;
+  comp.hooks.onNext(value => { page = value; }, assert.fail);
+  assert.deepEqual([...page.results].map(card => card.id), [22, 23, 24]);
+  assert.equal(pending.length, 4);
+});

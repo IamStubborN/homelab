@@ -1198,3 +1198,21 @@ test('technical labels next to one studio never mark its neighbours', async t =>
   assert.equal(other.torrentVoice.subs, false); assert.equal(other.torrentVoice.warning, '');
   h.search.cancel();
 });
+
+for (const provider of ['phantom', 'spectre']) test(provider + ' stays selectable without starting its browser session during quality checks', async t => {
+  const h = setup(t);
+  await h.start();
+  await h.finish('/lite/events', [h.source(provider), h.source('other')]);
+  for (const name of [provider, 'other']) {
+    h.pages.set(name, {'.videos__item': [{method: 'call', text: '3 серия', season: 2, episode: 3,
+      voice_name: 'Studio A', url: '/lite/' + name + '/video'}]});
+    await h.finish('/lite/' + name, name);
+  }
+  const start = h.requests.length;
+  h.search.probe(h.search.rows);
+  h.search.probe(h.search.rows, true);
+  h.tick(5000); await flush();
+  assert.ok(h.search.rows.some(r => r.provider === provider && !r.native && !r.unavailable));
+  assert.deepEqual(h.requests.slice(start).map(r => r.url.pathname), ['/lite/other/video']);
+  h.search.cancel();
+});

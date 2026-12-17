@@ -14,6 +14,12 @@ def line(path, start, status=200, ms=50, size=5000, written=None):
 
 
 class ProviderStats(unittest.TestCase):
+    def setUp(self):
+        # Keep the fixed log fixtures inside the retention window.
+        today = stats.utc_today
+        self.addCleanup(setattr, stats, "utc_today", today)
+        stats.utc_today = lambda: stats.dt.date(2026, 11, 8)
+
     def test_counts_only_providers_and_skips_seen_lines(self):
         state = stats.load("/nonexistent/state.json")
         lines = [
@@ -39,12 +45,44 @@ class ProviderStats(unittest.TestCase):
         self.assertEqual(stats.collect(state, [late]), 1)
         self.assertEqual(state["days"]["2026-11-08"]["alpha"]["video"]["slow"], 1)
 
+    def test_media_events_are_independent_private_and_replay_safe(self):
+        day = stats.utc_today().isoformat()
+        state = {"version": 2, "days": {day: {"alpha": {}}}, "last": "unchanged"}
+
+        def event(i, **fields):
+            return f"{day}T08:03:00.{i:09}Z client " + json.dumps(dict(provider="alpha", **fields))
+
+        lines = [
+            event(1, e="online-hls-failed", status=403, stage="frag", buffered=True, url="private", s="session"),
+            event(2, e="playback-stall", kind="stall"),
+            event(3, e="playback-stall", kind="failed"),
+            event(4, e="hls-recovery", status=502),
+            event(5, e="online-hls-failed", status=403, stage="unknown"),
+            event(6, e="playback-stall", kind="stall").replace("alpha", "private"),
+            event(7, e="playback-stall", kind="stall").replace('"provider"', '"torrent"'),
+            f"{day}T08:03:00.000000008Z client {{oops",
+        ]
+        self.assertEqual(stats.collect_media(state, reversed(lines)), 4)
+        self.assertEqual(stats.collect_media(state, lines), 0)
+        self.assertEqual(state["last"], "unchanged")
+        self.assertEqual(state["playback"][day]["alpha"],
+                         {"hls": 1, "403": 1, "frag": 1, "buffered": 1, "stall": 1, "failed": 1})
+        self.assertEqual(state["playback"][day]["?"], {"stall": 1})
+        self.assertNotRegex(json.dumps(state), "private|session")
+        out = io.StringIO()
+        stats.report(state, 7, out)
+        self.assertIn("События плеера", out.getvalue())
+        self.assertNotIn("отключить", out.getvalue())
+        state["playback"]["2001-01-01"] = {}
+        stats.collect_media(state, [])
+        self.assertNotIn("2001-01-01", state["playback"])
+
     def test_report_names_failing_providers(self):
         counter = {"n": 6, "fail": 4, "empty": 0, "slow": 0, "ms": 600}
         self.assertEqual(stats.verdict(counter), "отключить: чаще ошибается")
         self.assertEqual(stats.verdict({"n": 6, "fail": 0, "empty": 0, "slow": 4, "ms": 1}), "отключить: слишком медленный")
         self.assertEqual(stats.verdict({"n": 2, "fail": 2, "empty": 0, "slow": 0, "ms": 1}), "", "too few requests to judge")
-        state = {"days": {stats.dt.date.today().isoformat(): {"gamma": {"video": counter}}}}
+        state = {"days": {stats.utc_today().isoformat(): {"gamma": {"video": counter}}}}
         out = io.StringIO(); stats.report(state, 7, out)
         self.assertIn("gamma", out.getvalue()); self.assertIn("отключить", out.getvalue())
 

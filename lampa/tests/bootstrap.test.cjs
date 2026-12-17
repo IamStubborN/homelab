@@ -450,3 +450,83 @@ test('operation snapshots are local counts, independent of timer reuse, errors a
   assert.equal(context.clearTimeout, clearTimeout);
   assert.doesNotMatch(JSON.stringify(hooks.activeOperations()), /private|token/);
 });
+
+function imageHarness() {
+  const h = harness(true), capture = new Set(), fallback = './img/img_broken.svg';
+  const baseURI = 'https://lampa.test/web/';
+  h.context.document = {baseURI, addEventListener(type, fn, capturing) {
+    if (type === 'error' && capturing) capture.add(fn);
+  }};
+  // Lampa's native helper also runs on detached player footer images.
+  h.Lampa.Utils = {imgLoad(element, src, loaded, failed) {
+    const img = element[0] || element;
+    img.onload = () => loaded?.(img);
+    img.onerror = () => { img.src = fallback; failed?.(img); };
+    img.src = src;
+    return 'native';
+  }};
+  h.hooks.appload();
+  const load = h.Lampa.Utils.imgLoad;
+  h.hooks.appready();
+  assert.equal(h.Lampa.Utils.imgLoad, load);
+  function image(connected) {
+    const requests = [];
+    return {
+      tagName: 'IMG', requests, connected,
+      get src() { return new URL(requests.at(-1), baseURI).href; },
+      set src(value) { requests.push(value); },
+      fail() {
+        const event = {target: this};
+        if (this.connected) for (const listener of capture) listener(event);
+        this.onerror?.(event);
+      },
+    };
+  }
+  return {image, load, fallback};
+}
+
+test('detached Lampa poster tries the fallback once and keeps normal load and error callbacks', () => {
+  const {image, load, fallback} = imageHarness();
+  const img = image(false), errors = [], loaded = [];
+  assert.equal(load({0: img}, '/poster.jpg', el => loaded.push(el), el => errors.push(el)), 'native');
+  img.fail();
+  assert.deepEqual(img.requests, ['/poster.jpg', fallback]);
+  img.fail();
+  assert.deepEqual(img.requests, ['/poster.jpg', fallback]);
+  assert.deepEqual(errors, [img]);
+  load(img, '/replacement.jpg', el => loaded.push(el));
+  img.onload();
+  assert.deepEqual(loaded, [img]);
+});
+
+test('missing poster starting with the fallback never requests itself, even after player close', () => {
+  const {image, load, fallback} = imageHarness();
+  const img = image(false);
+  load(img, fallback);
+  img.fail();
+  assert.deepEqual(img.requests, [fallback]);
+});
+
+test('a direct card handler can still handle a new URL after its local fallback failed', () => {
+  const {image, fallback} = imageHarness();
+  const img = image(true);
+  img.onerror = function (event) { assert.equal(event.target, this); this.src = fallback; };
+  img.src = 'https://other.test/web/img/img_broken.svg';
+  img.fail();
+  img.fail();
+  img.src = '/next.jpg';
+  img.fail();
+  img.fail();
+  assert.deepEqual(img.requests, ['https://other.test/web/img/img_broken.svg', fallback, '/next.jpg', fallback]);
+});
+
+test('a card removed while its fallback is loading cannot restart it after removal', () => {
+  const {image, fallback} = imageHarness();
+  const img = image(true);
+  img.onerror = () => { img.src = fallback; };
+  img.src = '/poster.jpg';
+  img.fail();
+  img.connected = false;
+  img.fail();
+  assert.deepEqual(img.requests, ['/poster.jpg', fallback]);
+});

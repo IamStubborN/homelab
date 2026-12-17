@@ -3616,3 +3616,54 @@ test('the picked studio supersedes a saved preference for this playlist while re
   await h.probe(tracks);
   assert.equal(h.audioIndex(), 1);
 });
+
+test('online HLS reports one terminal refusal with the chosen provider, never the URL or voice', t => {
+  const h = harness(t);
+  const work = {url: 'https://lampa.test/proxy/private.m3u8?secret', homelab_online: {provider: 'Alpha', voice: 'private'}};
+  h.setPlaydata(work);
+  const hls = h.createHls();
+  hls.on('error', () => {});
+  hls.on('error', () => {});
+  hls.trigger('fragBuffered', {frag: {type: 'main', sn: 1}});
+  hls.trigger('error', fragError(502));
+  assert.equal(h.logs.filter(e => e.e === 'online-hls-failed').length, 0);
+  hls.trigger('error', {...fragError(403), reason: 'secret', url: work.url});
+  hls.trigger('error', fragError(502));
+  const failures = h.logs.filter(e => e.e === 'online-hls-failed');
+  assert.equal(failures.length, 1);
+  const [event] = failures;
+  assert.deepEqual([event.provider, event.status, event.stage, event.buffered], ['alpha', 403, 'frag', true]);
+  assert.doesNotMatch(JSON.stringify(event), /secret|private/);
+  h.context.Lampa.HomelabGstAudio.report('playback-stall', {kind: 'failed'}, work);
+  assert.equal(h.logs.at(-1).provider, 'alpha');
+});
+
+test('online recovery deadline keeps the last status and drops malformed provider names', t => {
+  const h = harness(t);
+  h.setPlaydata({url: 'https://lampa.test/proxy/sample.m3u8', homelab_online: {provider: 'private?key'}});
+  const hls = h.createHls();
+  hls.on('error', () => {});
+  hls.trigger('error', {...fragError(503), details: 'manifestLoadError'});
+  h.fireTimer(150000);
+  const failures = h.logs.filter(e => e.e === 'online-hls-failed');
+  assert.equal(failures.length, 1);
+  assert.deepEqual([failures[0].provider, failures[0].stage, failures[0].status, failures[0].buffered], ['?', 'manifest', 503, false]);
+  assert.doesNotMatch(JSON.stringify(failures), /private/);
+});
+
+test('an old HLS player cannot report a refusal for a newer selection', t => {
+  const h = harness(t), {hls} = onlineHls(h);
+  h.setPlaydata({homelab_online: {provider: 'other'}});
+  hls.trigger('error', fragError(403));
+  assert.equal(h.logs.filter(e => e.e === 'online-hls-failed').length, 0);
+});
+
+test('two quick starts with the same refusal count separately within the client log budget', t => {
+  const h = harness(t);
+  for (let i = 0; i < 32; i++) {
+    const {hls} = onlineHls(h);
+    hls.trigger('error', fragError(403));
+    hls.destroy();
+  }
+  assert.equal(h.logs.filter(e => e.e === 'online-hls-failed').length, 30);
+});

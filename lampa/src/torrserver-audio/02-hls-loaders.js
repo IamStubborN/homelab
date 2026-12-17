@@ -333,19 +333,27 @@
         }
         // Lampa may keep this instance after a terminal error. Neither a
         // queued restart nor the outage deadline should fire again.
-        function finishFailure() {
+        function finishFailure(data) {
           terminated = true;
           clearTimeout(timer);
           timer = null;
           // Only announce the end of a recovery we actually started.
           var recovering = retries > 0;
           settle();
-          if (recovering && Lampa.Player.playdata() === work) phase('failed', work);
+          if (Lampa.Player.playdata() !== work) return;
+          // This HLS instance failed. Lampa can still start a reserve stream.
+          var status = data.response && (data.response.code || data.response.status);
+          var stage = /^(manifest|level|frag)Load(Error|TimeOut)$/.exec(data.details);
+          report('online-hls-failed', {
+            stage: stage ? stage[1] : 'other', buffered: started,
+            status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0
+          }, work);
+          if (recovering) phase('failed', work);
         }
         function expire() {
           if (disposed || terminated || Lampa.Player.playdata() !== work) return;
           var error = Object.assign({}, lastError, {fatal: true});
-          finishFailure();
+          finishFailure(error);
           hls.stopLoad();
           hls.trigger(BaseHls.Events.ERROR, error);
         }
@@ -353,7 +361,7 @@
           if (event !== BaseHls.Events.ERROR) return listen(event, callback, context);
           return listen(event, function (name, data) {
             if (recover(data)) return;
-            if (data.fatal && !terminated && !disposed) finishFailure();
+            if (data.fatal && !terminated && !disposed) finishFailure(data);
             callback.call(context || hls, name, data);
           }, context);
         };

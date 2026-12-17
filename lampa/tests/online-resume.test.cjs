@@ -8,7 +8,7 @@ function setup(t, options = {}) {
   function Native(object) {
     this.getChoice = provider => choices[provider] || {};
     this.replaceChoice = (data, provider) => { choices[provider] = {...choices[provider], ...data}; };
-    this.startSource = function () { assert.equal(this, component); h.L.Storage.set('active_balanser', 'kinobase'); return Promise.resolve(); };
+    this.startSource = function () { assert.equal(this, component); h.L.Storage.set('active_balanser', options.provider || 'kinobase'); return Promise.resolve(); };
     this.toPlayElement = file => ({url: file.url, title: file.title, timeline: {hash: '123', percent: 42, time: 50}, season: file.season, episode: file.episode});
     this.getFileUrl = (file, done) => { requests.push(() => done({url: 'fresh-url'})); };
     this.setDefaultQuality = work => { if (work.quality) work.url = work.quality['2160p']; };
@@ -894,4 +894,18 @@ test('Continue keeps an explicitly blank translation distinct from a legacy miss
   delete saved.online.text;
   await h.open(saved); h.draw([files[1]]); h.render(); h.tick(0);
   assert.equal(h.starts[1], files[1]);
+});
+
+for (const provider of ['phantom', 'spectre']) test('the next ' + provider + ' episode waits for the viewer to select it', async t => {
+  const h = setup(t, {provider});
+  h.item.online.provider = provider;
+  const c = await h.open();
+  const next = c.toPlayElement({...file(4), method: 'call', url: '/lite/' + provider + '/video?e=4'});
+  const lazy = next.url = () => {};
+  h.L.PlayerPlaylist = {get: () => [{}, next], position: () => 0};
+  h.L.Player.play({});
+  const video = h.L.PlayerVideo.video(); video.duration = 1200; video.currentTime = 1100;
+  h.videoEvent('timeupdate');
+  assert.equal(h.calls.some(entry => String(entry.url).includes('/lite/' + provider + '/video')), false);
+  assert.equal(next.url, lazy);
 });

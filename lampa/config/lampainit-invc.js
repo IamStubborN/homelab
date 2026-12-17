@@ -279,6 +279,38 @@ var lampainit_invc = window.homelabBootstrap || {};
     return true;
   }
 
+  // Several native onerror handlers assign the same placeholder even when
+  // the placeholder itself failed. Leave other errors and listeners alone.
+  function guardImage(img) {
+    if (!img || img.tagName !== 'IMG') return;
+    var failed = img.onerror;
+    if (typeof failed !== 'function' || failed.homelabImageGuard) return;
+    function onError() {
+      if (this.src === new URL('./img/img_broken.svg', document.baseURI).href) return;
+      return failed.apply(this, arguments);
+    }
+    onError.homelabImageGuard = true;
+    img.onerror = onError;
+  }
+
+  function guardImages() {
+    if (typeof document === 'undefined') return;
+    // Guard on the first error. A card may be removed before its fallback fails.
+    if (!guarded.imageErrors && document.addEventListener) {
+      guarded.imageErrors = true;
+      document.addEventListener('error', function (event) { guardImage(event.target); }, true);
+    }
+    // Detached player footers never dispatch an error through document.
+    var utils = Lampa.Utils, load = utils && utils.imgLoad;
+    if (typeof load !== 'function' || guarded.imgLoad) return;
+    guarded.imgLoad = true;
+    utils.imgLoad = function (image) {
+      var result = load.apply(this, arguments);
+      guardImage(image && (image[0] || image));
+      return result;
+    };
+  }
+
   function guardLoader(method) {
     var utils = Lampa.Utils;
     if (!utils || !utils[method] || guarded[method]) return;
@@ -350,6 +382,7 @@ var lampainit_invc = window.homelabBootstrap || {};
   }
 
   lampainit_invc.appload = function appload() {
+    guardImages();
     guardLoader('putScriptAsync');
     guardLoader('putScript');
     dropRetiredFromStorage();

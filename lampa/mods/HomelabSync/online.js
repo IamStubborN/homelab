@@ -489,7 +489,7 @@
           }
         }
         // A resolver row keeps its source so the next episode can be fetched ahead (see prefetch below).
-        if (movie && movie.name && file && file.method === 'call' && typeof file.url === 'string') hide(work, 'homelab_next', {file: file, comp: comp, owner: prefetchOwner});
+        if (movie && movie.name && file && file.method === 'call' && typeof file.url === 'string') hide(work, 'homelab_next', {file: file, comp: comp, owner: prefetchOwner, provider: provider});
         // Native rows show only the TMDB episode name; the player and its
         // playlist also need the number.
         if (movie && movie.name && Number.isInteger(file.episode) && file.episode > 0 && typeof work.title !== 'function') {
@@ -722,7 +722,7 @@
     var video = L.PlayerVideo.video(), duration = video && video.duration, current = video && video.currentTime;
     if (!(duration > 0) || !(duration - current <= PREFETCH_BEFORE)) return;
     var list = L.PlayerPlaylist.get(), next = Array.isArray(list) && list[L.PlayerPlaylist.position() + 1], source = next && next.homelab_next;
-    if (!source || !source.owner.active || source.owner.scope !== sync.scope()) return;
+    if (!source || source.provider === 'phantom' || source.provider === 'spectre' || !source.owner.active || source.owner.scope !== sync.scope()) return;
     if (source.cached && Date.now() - source.cached.at > PREFETCH_TTL) {
       source.cached = null; next.homelab_fetching = false;
     }

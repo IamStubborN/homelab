@@ -24,6 +24,8 @@
     }
     // Catalog rows only remember where they could be probed; a cached answer applies at once without a request.
     function probeable(row, raw) {
+      // These providers start browser sessions on /video. Reserve them for actual playback.
+      if (row.provider === 'phantom' || row.provider === 'spectre') return;
       // Without a native AbortController a hung or media response could not be stopped: skip probing entirely.
       // A claimed quality is checked too: sources name heights their stream does not have.
       if (row.native || typeof raw !== 'string' || !raw || !window.AbortController) return;

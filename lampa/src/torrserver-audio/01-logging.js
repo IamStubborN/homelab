@@ -55,19 +55,26 @@
           event[key] = typeof value === 'number' || typeof value === 'boolean' ? value : logText(value);
         });
         work = work || (active && active.work) || Lampa.Player.playdata();
+        // Attribute only the explicit online selection. A proxy URL cannot identify a provider.
+        if (name === 'online-hls-failed' || (name === 'playback-stall' && work && work.homelab_online)) {
+          var provider = work && work.homelab_online && work.homelab_online.provider;
+          event.provider = typeof provider === 'string' && /^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(provider) ? provider.toLowerCase() : '?';
+        }
         var hash = work && (work.homelab_torrent_hash || work.torrent_hash);
         if (hash) event.h = String(hash).slice(0, 8);
         if (work && Number.isInteger(work.homelab_file_index)) event.f = work.homelab_file_index;
-        var key = JSON.stringify(event);
+        // Each HLS instance terminates once and alerts fire on state transitions.
+        // Two separate starts can fail identically within the repeat window.
+        var key = event.provider ? null : JSON.stringify(event);
         var now = Date.now();
         if (now - logWindow >= 60000) {
           logWindow = now;
           logCount = 0;
           Object.keys(logRecent).forEach(function (old) { if (now - logRecent[old] >= LOG_REPEAT_MS) delete logRecent[old]; });
         }
-        if (now - (logRecent[key] || -Infinity) < LOG_REPEAT_MS || logCount >= LOG_PER_MINUTE) { logDropped++; return; }
+        if ((key && now - (logRecent[key] || -Infinity) < LOG_REPEAT_MS) || logCount >= LOG_PER_MINUTE) { logDropped++; return; }
         logCount++;
-        logRecent[key] = now;
+        if (key) logRecent[key] = now;
         var video = Lampa.PlayerVideo.video();
         if (video && isFinite(video.currentTime)) event.t = Math.round(video.currentTime * 10) / 10;
         event.s = logSession;

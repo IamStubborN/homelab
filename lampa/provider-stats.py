@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-provider health of Lampac online sources, from Traefik's access log.
+"""Per-provider health of Lampac online sources, from Traefik and player events.
 
 `collect` reads new `/lite/<provider>` requests from `docker logs traefik` and
 adds them to daily counters. Only provider names and numbers are stored: no
@@ -25,6 +25,10 @@ SLOW_MS = 8000          # the picker gives up on a catalog page after 8 s
 EMPTY_BYTES = 300       # an answer this small carries no voices or stream
 PATH = re.compile(r"^/lite/([a-z0-9_.-]{1,40})(/[^?]*)?(?:\?|$)", re.I)
 SKIP = {"events", "lifeevents"}
+
+
+def utc_today():
+    return dt.datetime.now(dt.timezone.utc).date()
 
 
 def load(path):
@@ -101,14 +105,87 @@ def collect(state, lines):
         added += 1
         newest = max(newest, record["written"])
     state["last"] = newest
-    cutoff = (dt.date.today() - dt.timedelta(days=KEEP_DAYS)).isoformat()
+    cutoff = (utc_today() - dt.timedelta(days=KEEP_DAYS)).isoformat()
     for day in [day for day in state["days"] if day < cutoff]:
         del state["days"][day]
     return added
 
 
+# Docker writes the two containers independently. Count terminal HLS instances
+# separately from alerts: a reserve may play, or one outage may produce both.
+MEDIA_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z) (.*)$")
+
+
+def collect_media(state, lines):
+    last = newest = state.get("media_last", "")
+    known = {provider for day in state["days"].values() for provider in day}
+    playback = state.setdefault("playback", {})
+    added = 0
+    for line in lines:
+        match = MEDIA_LINE.match(line)
+        if not match or match[1] <= last:
+            continue
+        written, body = match.groups()
+        newest = max(newest, written)
+        if not body.startswith("client {"):
+            continue
+        try:
+            event = json.loads(body[7:])
+        except (ValueError, RecursionError):
+            continue
+        provider = event.get("provider")
+        if not isinstance(provider, str):
+            continue
+        # The client log is untrusted. Never create arbitrary new provider keys.
+        if provider not in known:
+            provider = "?"
+        if event.get("e") == "online-hls-failed":
+            stage = event.get("stage")
+            if stage not in ("manifest", "level", "frag", "other"):
+                continue
+            keys = ["hls", stage]
+            if event.get("status") == 403:
+                keys.append("403")
+            if event.get("buffered") is True:
+                keys.append("buffered")
+        elif event.get("e") == "playback-stall" and event.get("kind") in ("stall", "failed"):
+            keys = [event["kind"]]
+        else:
+            continue
+        counts = playback.setdefault(written[:10], {}).setdefault(provider, {})
+        for key in keys:
+            counts[key] = counts.get(key, 0) + 1
+        added += 1
+    state["media_last"] = newest
+    cutoff = (utc_today() - dt.timedelta(days=KEEP_DAYS)).isoformat()
+    for day in list(playback):
+        if day < cutoff:
+            del playback[day]
+    return added
+
+
+def report_media(state, days, out):
+    cutoff = (utc_today() - dt.timedelta(days=days - 1)).isoformat()
+    totals = {}
+    for day, entries in state.get("playback", {}).items():
+        if day >= cutoff:
+            for provider, counts in entries.items():
+                target = totals.setdefault(provider, {})
+                for key, value in counts.items():
+                    target[key] = target.get(key, 0) + value
+    print(f"\nСобытия плеера за {days} дн. (могут пересекаться, это не число просмотров)", file=out)
+    if not totals:
+        print("Нет данных об ошибках воспроизведения.", file=out)
+        return
+    print("источник                HLS    403  буфер мастер  плейл.  фрагм. прочее  завис. ошибка", file=out)
+    for provider, counts in sorted(totals.items()):
+        keys = ("hls", "403", "buffered", "manifest", "level", "frag", "other", "stall", "failed")
+        print(f"{provider:20}" + "".join(f"{counts.get(key, 0):7}" for key in keys), file=out)
+    print("403 и отказы после буферизации — подмножества HLS. ? — источник не установлен.", file=out)
+
+
 def summary(state, days):
-    cutoff = (dt.date.today() - dt.timedelta(days=days - 1)).isoformat()
+    cutoff = (utc_today() - dt.timedelta(days=days - 1)).isoformat()
     total = {}
     for day, providers in state["days"].items():
         if day < cutoff:
@@ -135,6 +212,11 @@ def verdict(counter):
 
 
 def report(state, days, out=sys.stdout):
+    report_requests(state, days, out)
+    report_media(state, days, out)
+
+
+def report_requests(state, days, out):
     total = summary(state, days)
     if not total:
         print(f"За {days} дн. запросов к источникам нет.", file=out)
@@ -153,12 +235,20 @@ def main(argv=None):
     parser.add_argument("--state", default=STATE)
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--container", default="traefik")
+    parser.add_argument("--media-container", default="lampa-media")
     args = parser.parse_args(argv)
     state = load(args.state)
     if args.command == "collect":
         since = state.get("last") or "72h"
         logs = subprocess.run(["docker", "logs", "--timestamps", "--since", since, args.container], capture_output=True, text=True, check=True)
         added = collect(state, (logs.stdout + "\n" + logs.stderr).splitlines())
+        since = state.get("media_last") or "72h"
+        media = subprocess.run(["docker", "logs", "--timestamps", "--since", since, args.media_container],
+                               capture_output=True, text=True, errors="replace")
+        if media.returncode:
+            print("Media log unavailable. Playback counters unchanged.", file=sys.stderr)
+        else:
+            collect_media(state, (media.stdout + "\n" + media.stderr).splitlines())
         save(args.state, state)
         print(f"added {added}")
     else:

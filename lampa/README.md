@@ -367,6 +367,17 @@ provider names and numbers are stored, under the ignored `cache/`. Run it hourly
 (`provider-stats.service` / `.timer`, or a user crontab line where systemd
 units cannot be installed).
 
+A separate cursor reads client events from `docker logs lampa-media` (override
+with `--media-container`). The playback table counts terminal HLS instances,
+including HTTP 403 responses and failures after a main fragment was buffered.
+The remaining columns split HLS failures by load stage and count stall and
+failure alerts from the player. A reserve stream can still succeed. Events may
+overlap or be rate limited, so these counts cannot measure a failure percentage.
+Provider names come from the selected online row and are matched against recent
+`/lite/` routes. Unmatched HLS sources appear as `?`. Alerts without an online
+selection are omitted. No attempt is made to infer the source from a proxy URL.
+A missing media log leaves playback counters unchanged.
+
 ## Next episode warm-up
 
 On a slow torrent the next episode waits for its head before GST and the
@@ -654,8 +665,9 @@ track; `preference`, `drawn`, `new-video`; `replace`, `off`, `failed`,
 `clear`), `ass-failed` and `ass-fallback`. Each line carries the page session
 `s`, the first 8 hash characters `h`, the file `f` and the position `t` in
 seconds; URLs keep only their path and full hashes their prefix. The plugin
-drops a repeat within 5 s and sends at most 30 events a minute; `dropped` on
-the next event counts both kinds. The sidecar takes bodies up to 4 KiB of
+sends at most 30 events a minute. It also suppresses identical events within
+5 s, except for online playback alerts and terminal HLS failures from separate
+attempts. `dropped` on the next event counts both kinds of omission. The sidecar takes bodies up to 4 KiB of
 JSON, 120 a minute in all. The `lampa-media-log` router limits each address
 to 60 a minute (burst 30) and keeps these posts out of Traefik's access log.
 Logging failures never affect playback.
@@ -663,6 +675,13 @@ Logging failures never affect playback.
 `init.conf` disables VeoVeo: its upstream host `api.rstprgapipt.com` no longer
 resolves. Aladin is disabled because its CDN returns HTTP 403 for some freshly
 resolved streams.
+
+The sample enables guest access for Rezka and FlixCDN. MovPI, Vidsrc and
+Videasy are disabled after repeated timeouts resolving streams. Spectre
+replaces Phantom by default. Both open browser sessions on resolution, so
+the common picker skips background quality probes and next-episode prefetch
+for these two sources. To switch back, swap their `enable` flags. A saved
+voice belongs to its provider and may need to be selected again.
 
 Lampac rereads in-place changes to `init.conf` without a restart. Release any
 exclusive lock on the file before waiting for the reload. `git pull` can replace

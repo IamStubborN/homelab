@@ -56,19 +56,26 @@
           event[key] = typeof value === 'number' || typeof value === 'boolean' ? value : logText(value);
         });
         work = work || (active && active.work) || Lampa.Player.playdata();
+        // Attribute only the explicit online selection. A proxy URL cannot identify a provider.
+        if (name === 'online-hls-failed' || (name === 'playback-stall' && work && work.homelab_online)) {
+          var provider = work && work.homelab_online && work.homelab_online.provider;
+          event.provider = typeof provider === 'string' && /^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(provider) ? provider.toLowerCase() : '?';
+        }
         var hash = work && (work.homelab_torrent_hash || work.torrent_hash);
         if (hash) event.h = String(hash).slice(0, 8);
         if (work && Number.isInteger(work.homelab_file_index)) event.f = work.homelab_file_index;
-        var key = JSON.stringify(event);
+        // Each HLS instance terminates once and alerts fire on state transitions.
+        // Two separate starts can fail identically within the repeat window.
+        var key = event.provider ? null : JSON.stringify(event);
         var now = Date.now();
         if (now - logWindow >= 60000) {
           logWindow = now;
           logCount = 0;
           Object.keys(logRecent).forEach(function (old) { if (now - logRecent[old] >= LOG_REPEAT_MS) delete logRecent[old]; });
         }
-        if (now - (logRecent[key] || -Infinity) < LOG_REPEAT_MS || logCount >= LOG_PER_MINUTE) { logDropped++; return; }
+        if ((key && now - (logRecent[key] || -Infinity) < LOG_REPEAT_MS) || logCount >= LOG_PER_MINUTE) { logDropped++; return; }
         logCount++;
-        logRecent[key] = now;
+        if (key) logRecent[key] = now;
         var video = Lampa.PlayerVideo.video();
         if (video && isFinite(video.currentTime)) event.t = Math.round(video.currentTime * 10) / 10;
         event.s = logSession;
@@ -415,19 +422,27 @@
         }
         // Lampa may keep this instance after a terminal error. Neither a
         // queued restart nor the outage deadline should fire again.
-        function finishFailure() {
+        function finishFailure(data) {
           terminated = true;
           clearTimeout(timer);
           timer = null;
           // Only announce the end of a recovery we actually started.
           var recovering = retries > 0;
           settle();
-          if (recovering && Lampa.Player.playdata() === work) phase('failed', work);
+          if (Lampa.Player.playdata() !== work) return;
+          // This HLS instance failed. Lampa can still start a reserve stream.
+          var status = data.response && (data.response.code || data.response.status);
+          var stage = /^(manifest|level|frag)Load(Error|TimeOut)$/.exec(data.details);
+          report('online-hls-failed', {
+            stage: stage ? stage[1] : 'other', buffered: started,
+            status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0
+          }, work);
+          if (recovering) phase('failed', work);
         }
         function expire() {
           if (disposed || terminated || Lampa.Player.playdata() !== work) return;
           var error = Object.assign({}, lastError, {fatal: true});
-          finishFailure();
+          finishFailure(error);
           hls.stopLoad();
           hls.trigger(BaseHls.Events.ERROR, error);
         }
@@ -435,7 +450,7 @@
           if (event !== BaseHls.Events.ERROR) return listen(event, callback, context);
           return listen(event, function (name, data) {
             if (recover(data)) return;
-            if (data.fatal && !terminated && !disposed) finishFailure();
+            if (data.fatal && !terminated && !disposed) finishFailure(data);
             callback.call(context || hls, name, data);
           }, context);
         };

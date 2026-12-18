@@ -75,6 +75,37 @@ Measure current cache use and playback demand before imposing a hard memory
 limit; idle memory changes alone do not establish a leak. Keep dated production
 measurements and the selected resource budgets in private operator records.
 
+## TorrentBy
+
+On the first JacRed startup without `Data/temp/torrentby-resume.json`, the
+tracker waits 72 hours before allowing a request. This is a local retry policy.
+The provider may still require verification after that interval. Keep the
+deadline file on the same persistent Data mount. A corrupted file suspends
+the crawler until repaired. Search and incoming synchronization remain
+available under the existing tracker settings.
+
+`GET /cron/maintenance/CrawlMetrics?days=30` includes the current
+`torrentby.paused` and `torrentby.resumeUtc` outside the historical counters.
+The next eligible scheduled job checks the origin after the deadline. The
+first CAPTCHA or HTTP 403/429 stops the scan and sets a fresh 72-hour pause.
+Transport failures and unrecognized listing pages cause a one-hour pause.
+Other scheduler delays and backup windows still apply. The tracker uses
+verified HTTPS with no cookies, redirects or solver. All four entry points
+share one request slot and wait at least 7.5 seconds after each response.
+A slower positive `reqMinute` setting takes precedence.
+
+Under `counters.torrentby`, `captcha` counts detected challenges, `denied`
+counts 403/429 responses and `pausedJobs` counts suppressed jobs. Check
+`transportError` and `invalidPage` separately. The scheduler accepts
+`ok categories=9 parsed=N` only for positive N. `completeRefreshes` counts
+completed incremental scans. Check the newest release date in the tracker
+log and a new ID in search to establish freshness.
+
+The weekly map refresh starts at 00:30 on Thursday and has a 90-minute
+budget. The full crawl follows at 02:05. Rejected listings leave the previous
+map intact. A blocked page stays pending without consuming its failure budget.
+The scheduler treats `paused` as a skip and preserves its own backoff.
+
 ## Network
 
 JacRed has no API key, and `GET /api/v1.0/config` returns tracker passwords
@@ -97,7 +128,7 @@ below follow local daylight saving time; they are not fixed UTC times.
 | Rutor full-cycle start | Monday 01:00 |
 | NNMClub full-cycle start | Tuesday 01:00 |
 | Megapeer full-cycle start | Wednesday 01:00 |
-| TorrentBy full-cycle start | Thursday 01:00 |
+| TorrentBy full-cycle start | Thursday 02:05 |
 | Toloka full-cycle start | Friday 01:00 |
 | Anibelka full-cycle start | Saturday 01:00 |
 

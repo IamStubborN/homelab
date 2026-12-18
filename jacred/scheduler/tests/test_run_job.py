@@ -50,6 +50,31 @@ exit "${TEST_CURL_RC:-0}"
         job, = [row for row in lines if " anibelka-parse " in row]
         self.assertEqual(job.split()[-1], "1800")
 
+    def test_torrentby_map_refresh_has_time_to_finish(self):
+        def start(job):
+            rows = RUNNER.with_name("crontab").read_text().splitlines()
+            row, = [line for line in rows if not line.startswith("#") and f" torrentby-{job} " in line]
+            minute, hour, _, _, weekday = row.split()[:5]
+            self.assertEqual(weekday, "4")
+            return int(hour) * 60 + int(minute)
+        self.assertGreater(start("ParseAllTask") - start("UpdateTasksParse"), 90)
+
+    def test_torrentby_distinguishes_pause_and_complete_import(self):
+        state = self.state.with_name("torrentby-parse")
+        state.write_text("1 0\n")
+        for reply in ("ok", "series - 0", "ok categories=8 parsed=401", "ok categories=9 parsed=0"):
+            self.assertEqual(self.run_job("torrentby-parse", reply).returncode, 2)
+        for job in ("torrentby-parse", "torrentby-ParseAllTask", "torrentby-UpdateTasksParse"):
+            result = self.run_job(job, "paused")
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("SKIP", result.stdout)
+        self.assertEqual(state.read_text(), "1 0\n")
+        self.assertEqual(self.run_job("torrentby-parse", "error captcha").returncode, 1)
+        self.assertEqual(state.read_text().split()[0], "2")
+        state.write_text("2 0\n")
+        self.assertEqual(self.run_job("torrentby-parse", "ok categories=9 parsed=887").returncode, 0)
+        self.assertFalse(state.exists())
+
     def test_rudub_only_accepts_a_verified_import(self):
         state = self.state.with_name("rudub-parse")
         state.write_text("1 0\n")

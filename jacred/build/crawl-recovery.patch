@@ -36,10 +36,10 @@ index 7bec66c..ffc813a 100644
          }
      }
 diff --git a/Controllers/Cron/MaintenanceController.cs b/Controllers/Cron/MaintenanceController.cs
-index f9afae4..8f42609 100644
+index f9afae4..8103db0 100644
 --- a/Controllers/Cron/MaintenanceController.cs
 +++ b/Controllers/Cron/MaintenanceController.cs
-@@ -33,6 +33,13 @@ namespace JacRed.Controllers.Cron
+@@ -33,6 +33,20 @@ namespace JacRed.Controllers.Cron
          public async Task<JsonResult> ResumeParseAll()
              => Json(await _parseAllResume.ResumeAsync());
 
@@ -47,7 +47,14 @@ index f9afae4..8f42609 100644
 +        public JsonResult CrawlMetrics(int days = 30)
 +        {
 +            var metrics = Infrastructure.Trackers.CrawlMetrics.Current;
-+            return Json(new { utcDays = System.Math.Clamp(days, 1, 35), counters = metrics.Snapshot(days), unavailable = metrics.Unavailable });
++            var access = Infrastructure.Trackers.TorrentBy.TorrentByAccess.Current;
++            return Json(new
++            {
++                utcDays = System.Math.Clamp(days, 1, 35),
++                counters = metrics.Snapshot(days),
++                unavailable = metrics.Unavailable,
++                torrentby = new { paused = access.Paused, resumeUtc = access.ResumeUtc }
++            });
 +        }
 +
          /// <summary>Cycle pending vs running ParseAll for trio trackers.</summary>
@@ -689,6 +696,42 @@ index 1010064..693b9ae 100644
          }
 
          public Task<string> ParseAllTaskAsync(string cat = null, int maxPages = 0)
+diff --git a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs b/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs
+index d1496a8..a42ab8b 100644
+--- a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs
++++ b/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs
+@@ -7,7 +7,6 @@ using System.Threading;
+ using System.Threading.Tasks;
+ using System.Web;
+ using JacRed.Infrastructure.Persistence;
+-using JacRed.Infrastructure.Networking;
+ using JacRed.Infrastructure.Parsing;
+ using JacRed.Models.Details;
+
+@@ -17,16 +16,15 @@ namespace JacRed.Infrastructure.Trackers.TorrentBy
+     {
+         const string TrackerName = "torrentby";
+
+-        public static async Task<bool> ParsePageAsync(string cat, int page, CancellationToken cancellationToken = default)
++        internal static async Task<(int count, DateTime newest)> ParsePageAsync(string cat, int page, CancellationToken cancellationToken)
+         {
+-            string html = await HttpClient.Get($"{AppInit.conf.TorrentBy.rqHost()}/{cat}/?page={page}", useproxy: AppInit.conf.TorrentBy.useproxy, cancellationToken: cancellationToken);
+-            if (!IsListingPage(html))
+-                return false;
+-
++            string host = AppInit.conf.TorrentBy.rqHost().TrimEnd('/');
++            string html = await TorrentByAccess.Current.GetAsync($"{host}/{cat}/?page={page}", cancellationToken);
+             var torrents = ParseTorrentsFromHtml(html, cat);
+-            FileDB.AddOrUpdate(torrents);
+-            // Empty listing (pager past last row) is a fetched page — not a failed GET.
+-            return true;
++            if (torrents.Count == 0 && (page == 0 || HasListingRows(html)))
++                throw TorrentByStop.InvalidListing("noReleases");
++            await FileDB.AddOrUpdate(torrents, null);
++            return (torrents.Count, torrents.Count == 0 ? default : torrents.Max(t => t.createTime));
+         }
+
+         /// <summary>Real listing chrome. Tiny WAF/error bodies are not listings.</summary>
 diff --git a/Infrastructure/Trackers/TrackerSyncHelpers.cs b/Infrastructure/Trackers/TrackerSyncHelpers.cs
 index 8ff63a6..5f21038 100644
 --- a/Infrastructure/Trackers/TrackerSyncHelpers.cs
@@ -869,6 +912,19 @@ index b48af4e..4fd8382 100644
          /// <summary>Consecutive ParseAllTask failures for this slot (reset on settle or skip).</summary>
          public int parseAllFailCount { get; set; }
 
+diff --git a/Program.cs b/Program.cs
+index 88f9055..35d5923 100644
+--- a/Program.cs
++++ b/Program.cs
+@@ -154,6 +154,8 @@ namespace JacRed
+
+             JacRedLog.Configure(app.Services.GetRequiredService<ILoggerFactory>());
+             JacRedLogSettings.Apply(AppInit.conf);
++            // Start the initial quiet period at installation, even if no cron job runs today.
++            _ = Infrastructure.Trackers.TorrentBy.TorrentByAccess.Current;
+
+             if (app.Environment.IsDevelopment())
+                 app.UseDeveloperExceptionPage();
 diff --git a/tests/JacRed.Tests/Networking/CrawlSolverAdmissionTests.cs b/tests/JacRed.Tests/Networking/CrawlSolverAdmissionTests.cs
 new file mode 100644
 index 0000000..23cb78d

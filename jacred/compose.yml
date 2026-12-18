@@ -2,7 +2,7 @@ services:
   jacred:
     build:
       context: ./build
-    image: homelab/jacred:20261218-crawl-recovery
+    image: homelab/jacred:20261218-torrentby
     container_name: jacred
     restart: unless-stopped
     stop_grace_period: 60s

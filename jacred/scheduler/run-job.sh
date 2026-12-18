@@ -133,6 +133,10 @@ fi
 # use category - page / bool; Rutracker uses category - page - bool.
 # False can mean an empty listing, blocked HTML or a failed upstream fetch.
 # Require every reported result to be True before clearing earlier failures.
+if [[ "$JOB_NAME" == torrentby-* && "$reply" == paused ]]; then
+  log "SKIP ${JOB_NAME}: TorrentBy cooldown active, backoff unchanged"
+  exit 0
+fi
 positive=false
 case "$reply" in
   ok|scheduled) positive=true ;;
@@ -142,6 +146,12 @@ case "$reply" in
     ;;
 esac
 case "$JOB_NAME" in
+  torrentby-parse)
+    positive=false
+    if [[ "$reply" =~ ^ok[[:space:]]categories=9[[:space:]]parsed=[1-9][0-9]{0,5}$ ]]; then
+      positive=true
+    fi
+    ;;
   rudub-parse)
     positive=false
     if [[ "$reply" =~ ^ok[[:space:]]parsed=([1-9][0-9]{0,5})[[:space:]]changed=(0|[1-9][0-9]{0,5})$ ]] &&

@@ -14,6 +14,13 @@ internal sealed class QuickPage
 {
     internal int Rows, Cached, Requests, Missing;
     internal long ListingMs, TopicMs;
+    internal readonly Dictionary<string, int> Reasons = new();
+
+    internal void RecordMissing(string reason)
+    {
+        Missing++;
+        Reasons[reason] = Reasons.GetValueOrDefault(reason) + 1;
+    }
 }
 
 internal sealed class QuickState
@@ -24,6 +31,7 @@ internal sealed class QuickState
     public DateTime? RetryAfterUtc;
     public long ListingMs, TopicMs;
     public int Requests, Missing, Cached;
+    public Dictionary<string, int> MissingReasons = new();
 }
 
 // The cron request only submits work. The same lock also protects manual Parse.
@@ -40,6 +48,10 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
         var state = JsonConvert.DeserializeObject<QuickState>(File.ReadAllText(path));
         if (state?.Attempts == null || state.Done == null || state.Day == default)
             throw new InvalidDataException();
+        // Older checkpoints only stored a total. Preserve the count without inventing a cause.
+        state.MissingReasons ??= new();
+        if (state.Missing > 0 && state.MissingReasons.Count == 0)
+            state.MissingReasons["legacy"] = state.Missing;
         return state;
     }
 
@@ -52,7 +64,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
         return new { running = !Worker.IsCompleted, day = s.Day == default ? null : s.Day.ToString("yyyy-MM-dd"), total = ids.Length,
             completed = ids.Count(s.Done.Contains), pending = ids.Count(id => Pending(s, id)),
             exhausted = ids.Count(id => !s.Done.Contains(id) && !Pending(s, id)),
-            s.RetryAfterUtc, s.ListingMs, s.TopicMs, s.Requests, missingAttempts = s.Missing, s.Cached };
+            s.RetryAfterUtc, s.ListingMs, s.TopicMs, s.Requests, missingAttempts = s.Missing, missingReasons = s.MissingReasons, s.Cached };
     }
 
     internal string Start(DateTime today, bool resumeOnly, CancellationToken stopping)
@@ -131,11 +143,18 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             s.TopicMs += page.TopicMs;
             s.Requests += page.Requests;
             s.Missing += page.Missing;
+            foreach (var (reason, count) in page.Reasons)
+                s.MissingReasons[reason] = s.MissingReasons.GetValueOrDefault(reason) + count;
             s.Cached += page.Cached;
             consecutiveFailures = !valid || page.Rows == 0 || (page.Requests > 0 && page.Requests == page.Missing) ? consecutiveFailures + 1 : 0;
             if (consecutiveFailures >= 3) s.RetryAfterUtc = utcNow().AddHours(2);
             ParseAllCycleStore.WriteJsonAtomic(path, s);
             CrawlMetrics.Current.Record(Scope, ok ? "forumsOK" : "forumsIncomplete");
+            foreach (var (reason, count) in page.Reasons)
+            {
+                CrawlMetrics.Current.Record(Scope, reason, count);
+                ParserLog.Write("rutracker", $"Quick missing forum={id} reason={reason} count={count}");
+            }
             ParserLog.Write("rutracker", $"Quick forum={id} ok={ok} rows={page.Rows} cached={page.Cached} requests={page.Requests} missing={page.Missing} listingMs={page.ListingMs} topicMs={page.TopicMs}");
             if (s.RetryAfterUtc.HasValue) break;
         }

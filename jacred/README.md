@@ -102,6 +102,21 @@ missingAttempts accumulates failed topics even if later recovered. Check
 completed, partial, deferred and cancelled runs. A completed scan can contain
 only cached entries. Verify new releases separately through search.
 
+QuickStatus also reports `missingReasons` for the cycle. Check the same
+counters in CrawlMetrics or the per-forum counts in the tracker log.
+`emptyResponse`, `challenge`, `unexpectedPage` and `noMagnet` distinguish
+an empty response, a detected access check, an unknown page and a topic
+without a magnet. `unrecognizedMagnet` indicates an unsupported anchor,
+`invalidMagnet` a rejected URI, and `ambiguousMagnet` conflicting hashes.
+`legacy` covers misses recorded by earlier versions without a reason.
+Counters count attempts, including those recovered on retry.
+
+A failed topic keeps its existing database entry and leaves the forum
+incomplete. The parser accepts reordered attributes on magnet-link anchors
+and validates the link with MonoTorrent before updating the entry.
+The synchronous Parse endpoint reports listing success only. Use QuickStatus
+to check incremental topic coverage.
+
 ## MegaPeer
 
 The MegaPeer patch keeps the original catalogue keys for search and uses

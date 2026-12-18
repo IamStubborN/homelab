@@ -857,8 +857,44 @@ index cfd7f11..10bedaa 100644
          public static bool HasPendingWork(string trackerSlug)
          {
              var (cycle, pending, _) = ReadCycleProgress(trackerSlug);
+diff --git a/Infrastructure/Trackers/Rutracker/RutrackerParser.cs b/Infrastructure/Trackers/Rutracker/RutrackerParser.cs
+index 32e5a69..20da2a0 100644
+--- a/Infrastructure/Trackers/Rutracker/RutrackerParser.cs
++++ b/Infrastructure/Trackers/Rutracker/RutrackerParser.cs
+@@ -144,24 +144,20 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+         }
+
+         public static bool ApplyTopicPageDetails(TorrentDetails t, string fullNews)
++            => ApplyTopicPageDetails(t, fullNews, out _);
++
++        internal static bool ApplyTopicPageDetails(TorrentDetails t, string fullNews, out string reason)
+         {
+-            if (fullNews == null)
+-                return false;
++            string magnet = RutrackerTopic.Read(fullNews, out reason);
++            if (magnet == null) return false;
+
+             string time = Regex.Match(fullNews, "<a class=\"p-link small\" href=\"viewtopic.php\\?t=[^\"]+\">([^<]+)</a>").Groups[1].Value;
+             DateTime createTime = tParse.ParseCreateTime(time.Replace("-", " "), "dd.MM.yy HH:mm");
+             if (createTime != default)
+                 t.createTime = createTime;
+
+-            string magnet = HttpUtility.HtmlDecode(
+-                Regex.Match(fullNews, "href=\"(magnet:[^\"]+)\" class=\"(med )?magnet-link\"").Groups[1].Value);
+-            if (!string.IsNullOrWhiteSpace(magnet))
+-            {
+-                t.magnet = magnet;
+-                return true;
+-            }
+-
+-            return false;
++            t.magnet = magnet;
++            return true;
+         }
+
+         /// <summary>
 diff --git a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
-index 1010064..9d35df5 100644
+index 1010064..a6058e9 100644
 --- a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 +++ b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 @@ -27,6 +27,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
@@ -942,7 +978,7 @@ index 1010064..9d35df5 100644
              if (html == null || !RutrackerParser.LooksLikeForumListing(html))
                  return false;
 
-@@ -352,24 +363,35 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -352,31 +363,43 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
              if (maxTopics > 0 && torrents.Count > maxTopics)
                  torrents = torrents.Take(maxTopics).ToList();
 
@@ -971,22 +1007,23 @@ index 1010064..9d35df5 100644
 
 +                    timer.Restart();
                      var fullNews = await HttpClient.Get(AppInit.conf.Rutracker.rqHost(t.url), useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
+-                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews);
 +                    if (stats != null)
 +                    {
 +                        stats.Requests++;
 +                        stats.TopicMs += timer.ElapsedMilliseconds;
 +                    }
-                     bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews);
++                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews, out var reason);
                      if (ok)
                      {
-@@ -381,6 +403,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+                         topicsDone++;
+                         return true;
+                     }
+
++                    if (stats != null) stats.RecordMissing(reason);
+                     if (attempt < topicAttempts)
                          await Task.Delay(delayMs > 0 ? delayMs : 1500, cancellationToken);
                  }
-
-+                if (stats != null) stats.Missing++;
-                 return false;
-             });
-
 diff --git a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs b/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs
 index d1496a8..a42ab8b 100644
 --- a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs
@@ -1409,6 +1446,21 @@ index 0000000..23cb78d
 +        });
 +    }
 +}
+diff --git a/tests/JacRed.Tests/Rutracker/RutrackerParserMagnetTests.cs b/tests/JacRed.Tests/Rutracker/RutrackerParserMagnetTests.cs
+index a17c300..b7edd4c 100644
+--- a/tests/JacRed.Tests/Rutracker/RutrackerParserMagnetTests.cs
++++ b/tests/JacRed.Tests/Rutracker/RutrackerParserMagnetTests.cs
+@@ -94,8 +94,8 @@ public class RutrackerParserMagnetTests
+     public void ApplyTopicPageDetails_MedMagnetLinkClass_Matches()
+     {
+         var t = new TorrentDetails();
+-        string html = "<a href=\"magnet:?xt=urn:btih:AABB\" class=\"med magnet-link\">";
++        string html = "<a href=\"magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567\" class=\"med magnet-link\">";
+         Assert.True(RutrackerParser.ApplyTopicPageDetails(t, html));
+-        Assert.Equal("magnet:?xt=urn:btih:AABB", t.magnet);
++        Assert.Equal("magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567", t.magnet);
+     }
+ }
 diff --git a/tests/JacRed.Tests/Trackers/ParseAllCycleStoreTests.cs b/tests/JacRed.Tests/Trackers/ParseAllCycleStoreTests.cs
 index a1a559d..bcd6fa5 100644
 --- a/tests/JacRed.Tests/Trackers/ParseAllCycleStoreTests.cs

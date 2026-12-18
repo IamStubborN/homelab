@@ -45,9 +45,22 @@ exit "${TEST_CURL_RC:-0}"
     def test_incremental_schedule(self):
         lines = [row for row in RUNNER.with_name("crontab").read_text().splitlines()
                  if row and not row.startswith("#")]
-        self.assertFalse(any(" rudub-parse " in row for row in lines))
+        job, = [row for row in lines if " rudub-parse " in row]
+        self.assertIn('limit_page=1"', job)
         job, = [row for row in lines if " anibelka-parse " in row]
         self.assertEqual(job.split()[-1], "1800")
+
+    def test_rudub_only_accepts_a_verified_import(self):
+        state = self.state.with_name("rudub-parse")
+        state.write_text("1 0\n")
+        for reply in ("ok", "ok parsed=0 changed=0", "ok parsed=1 changed=2", "ok parsed=2 changed=0 errors=1"):
+            self.assertEqual(self.run_job("rudub-parse", reply).returncode, 2)
+            self.assertTrue(state.exists())
+        self.assertEqual(self.run_job("rudub-parse", "error incomplete catalogue").returncode, 1)
+        self.assertTrue(state.exists())
+        state.write_text("1 0\n")
+        self.assertEqual(self.run_job("rudub-parse", "ok parsed=3 changed=0").returncode, 0)
+        self.assertFalse(state.exists())
 
     def test_anibelka_requires_a_complete_default_page_report(self):
         state = self.state.with_name("anibelka-parse")

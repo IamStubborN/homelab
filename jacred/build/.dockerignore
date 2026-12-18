@@ -3,3 +3,5 @@
 !.dockerignore
 !crawl-recovery.patch
 !packages.*.lock.json
+!overlay/
+!overlay/**/*.cs

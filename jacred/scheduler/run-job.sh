@@ -142,6 +142,13 @@ case "$reply" in
     ;;
 esac
 case "$JOB_NAME" in
+  rudub-parse)
+    positive=false
+    if [[ "$reply" =~ ^ok[[:space:]]parsed=([1-9][0-9]{0,5})[[:space:]]changed=(0|[1-9][0-9]{0,5})$ ]] &&
+       (( BASH_REMATCH[2] <= BASH_REMATCH[1] )); then
+      positive=true
+    fi
+    ;;
   anibelka-parse)
     # ParseAsync appends one line per section, even when it later throws.
     # An empty report can also return "ok". Only acknowledge the full page.

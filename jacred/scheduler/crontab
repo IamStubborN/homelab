@@ -2,7 +2,7 @@
 # Incremental updates run every 4–6 hours; heavy jobs start at night.
 # ParseAll is asynchronous and can continue outside these start times.
 # The built-in startup worker also resumes pending cycles after 45 seconds.
-# Keep checkpoints; there is no supported pause/cancel window in v3.15.1.
+# Keep checkpoints; there is no supported pause/cancel window in v3.21.1.
 # No tracker starts at 22:00–23:59; speed tests start at 23:00 / 23:30.
 # Install through the root Compose project; this file is baked into jacred-cron.
 # run-job.sh locks protect HTTP requests, not background ParseAll lifetime.
@@ -44,9 +44,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 10 2 * * * /usr/local/bin/run-job.sh mazepa-parse http://jacred:9117/cron/mazepa/parse 2400
 9 2,6,10,14,18 * * * /usr/local/bin/run-job.sh selezen-parse http://jacred:9117/cron/selezen/parse 900
 2 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh animelayer-parse http://jacred:9117/cron/animelayer/parse 900
-# Paused: the configured tracker redirects to an incompatible login site.
-# Keep indexed releases available. Verify the tracker before resuming logins.
-# 40 2,8,14,20 * * * /usr/local/bin/run-job.sh rudub-parse "http://jacred:9117/cron/rudub/parse?limit_page=10" 1800
+# One public listing page; the importer also visits each season and its HD metadata.
+40 2,8,14,20 * * * /usr/local/bin/run-job.sh rudub-parse "http://jacred:9117/cron/rudub/parse?limit_page=1" 1800
 35 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh subsplease-parse "http://jacred:9117/cron/subsplease/parse?pages=2" 900
 25 2 * * * /usr/local/bin/run-job.sh subsplease-ParseShows "http://jacred:9117/cron/subsplease/ParseShows?limit=200" 5400
 4 2,6,10,14,18 * * * /usr/local/bin/run-job.sh anidub-parse http://jacred:9117/cron/anidub/parse 900

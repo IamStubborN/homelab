@@ -35,16 +35,41 @@ creation when hosts alternate.
 The private configuration sets `Kinozal.reqMinute: 1` in both configuration
 copies. This spaces listing attempts by 60 seconds; it
 does not impose a global browser semaphore or limit every detail request.
-Do not interpret JacRed full-cycle progress as successful ingestion:
-`ParseAllCycleStore.NoteAttempt` settles a page after three failures, and the
-Kinozal caller counts that settled page as successful. Dependency outages
-therefore require checkpoint review. Do not edit checkpoint JSON underneath
-the running process or start a new cycle as an automatic recovery action.
+## Crawl recovery and counters
 
-JacRed behaviour on this page (defaults, config reload, `ParseAllCycleStore`,
-endpoint responses, crawler limits) was checked against the pinned build: the
-upstream commit and `crawl-recovery.patch` in `jacred/build/Dockerfile`. Recheck
-it on upgrade.
+The local build pins JacRed 3.21.1 and applies `build/crawl-recovery.patch`
+and `build/overlay/`. The upstream runtime supplies the entrypoint and UI.
+Build both JacRed and its scheduler when upgrading this pair.
+
+Background browser operations share one slot. A browser outage starts a
+60-second cooldown. The crawler waits 61 seconds before retrying the same
+page so timer rounding cannot consume the retry at the cooldown boundary.
+Full scans retain pending pages during outages. Weekly Kinozal and RuTracker
+map updates allow one retry per affected request within the job deadline.
+If the dependency remains unavailable, the job is deferred until a later
+run. A scheduler acknowledgement only confirms submission.
+
+In `GET /cron/maintenance/ParseAllStatus`, settled pages include verified
+successes, skips after three page failures and legacy unverified outcomes.
+Do not edit checkpoint JSON under a running process or start a new cycle
+as automatic recovery.
+
+Read `GET /cron/maintenance/CrawlMetrics?days=30` on the private network.
+Totals cover today and the preceding UTC calendar days, clamped to 1–35.
+Counters begin at installation. The daily ledger in
+`Data/temp/crawl-metrics.json` survives normal container recreation.
+Check `unavailable` before using totals. Storage failures may leave gaps.
+
+| Scope | Counters |
+| --- | --- |
+| solver | `queueWaits` counts acquisitions after contention, `queueWaitMs` sums wait time, `backoffBlocks` counts requests stopped during cooldown. |
+| tracker and background job | `started` counts launches and `retries` counts repeated attempts. Multiple retries can belong to one outage. |
+| job outcomes | `completed` without retry, `recoveredJobs` after retry, `partial` for detected incomplete work, `deferred` after dependency failure, `failed` and `cancelled` for other terminations. |
+
+A recovery measures completion of a job within its requested scope. It
+does not measure saved releases. Outcomes are recorded on the completion
+date. Jobs spanning midnight or interrupted by restarts may leave unmatched
+starts. Incremental RuDub requests report their own counts below.
 
 Measure current cache use and playback demand before imposing a hard memory
 limit; idle memory changes alone do not establish a leak. Keep dated production
@@ -89,10 +114,18 @@ keeps working after a client disconnect. Only a complete default page report
 for all five sections clears previous failures. Check the application log for
 actual item counts. A partial report or a bare `ok` is inconclusive.
 
-The scheduler skips Rudub logins until the tracker supports the configured
-login and listing endpoints again. Keep `rudub` in `synctrackers` and out
-of `disable_trackers` to retain indexed results. Verify the tracker and its
-login flow before restoring the commented job and rebuilding `jacred-cron`.
+The RuDub job requests one public listing page at 02:40, 08:40, 14:40
+and 20:40 subject to the backup windows below. Before enabling the scheduler,
+set `Rudub.host` to the current HTTPS catalogue origin in private configuration
+and clear any obsolete `alias`. Keep `rudub` in `synctrackers` and out of
+`disable_trackers`. This importer sends no account credentials and follows
+no redirects. It checks each season and downloads 1080p and 2160p metadata
+only. A refresh covers recent listings, not the historical archive.
+
+A successful response is `ok parsed=N changed=M` with N positive and
+0 ≤ M ≤ N. An unchanged catalogue can have M equal to zero. A missing
+listing, a failed season or invalid torrent metadata prevents success.
+Already indexed releases are retained when the remote site fails.
 
 SubsPlease `ParseShows` walks its show catalogue 200 shows per run (JacRed's
 maximum, about 50 minutes) and runs daily at 02:25, so the whole catalogue of

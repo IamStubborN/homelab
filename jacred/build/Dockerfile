@@ -31,6 +31,6 @@ RUN case "$TARGETARCH" in \
 FROM ghcr.io/jacred-fdb/jacred@sha256:71cbe7c3713f495d54916a3b91a6d473e94ebb2f0cce451144580f5b9938e98e
 COPY --from=build --chown=jacred:jacred --chmod=550 /publish/JacRed /app/JacRed
 LABEL com.centurylinklabs.watchtower.enable="false" \
-      org.opencontainers.image.version="3.21.1-homelab-ru-adaptive-20261218" \
+      org.opencontainers.image.version="3.21.1-homelab-ru-resume-20261218" \
       org.opencontainers.image.source="https://github.com/jacred-fdb/jacred" \
-      org.opencontainers.image.revision="80929edc2749da67e997e06e6680c5dd3ae3ca42+homelab-ru-adaptive"
+      org.opencontainers.image.revision="80929edc2749da67e997e06e6680c5dd3ae3ca42+homelab-ru-resume"

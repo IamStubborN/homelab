@@ -26,6 +26,9 @@ internal sealed partial class QuickPage
 internal sealed class QuickState
 {
     public DateTime Day;
+    public Dictionary<string, List<string>> Remaining = new();
+    public Dictionary<string, int> Resumes = new();
+    public int DisappearedTopics, ResumeLimitHits;
     public Dictionary<string, int> Attempts = new();
     public HashSet<string> Done = new();
     public DateTime? RetryAfterUtc;
@@ -54,6 +57,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
 {
     const string Scope = "rutracker:Quick";
     const int Budget = 2;
+    const int ResumeLimit = 2;
     internal Task Worker { get; private set; } = Task.CompletedTask;
 
     QuickState Load()
@@ -70,7 +74,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
     }
 
     bool Pending(QuickState state, string id) =>
-        !state.Done.Contains(id) && state.Attempts.GetValueOrDefault(id) < Budget;
+        !state.Done.Contains(id) && (state.Attempts.GetValueOrDefault(id) < Budget || state.Remaining.ContainsKey(id));
 
     internal object Status()
     {
@@ -79,6 +83,8 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             completed = ids.Count(s.Done.Contains), pending = ids.Count(id => Pending(s, id)),
             exhausted = ids.Count(id => !s.Done.Contains(id) && !Pending(s, id)),
             s.RetryAfterUtc, pauseReason = s.PauseReason, pauseLevel = s.PauseLevel,
+            interruptedForums = s.Remaining.Count, remainingTopics = s.Remaining.Values.Sum(v => v.Count),
+            resumedPasses = s.Resumes.Values.Sum(), resumeLimitHits = s.ResumeLimitHits, disappearedTopics = s.DisappearedTopics,
             unvisitedTopics = s.UnvisitedTopics, listingFailures = s.ListingFailures, responseSignals = s.ResponseSignals,
             s.ListingMs, s.TopicMs, s.Requests, missingAttempts = s.Missing, missingReasons = s.MissingReasons, s.Cached };
     }
@@ -92,9 +98,9 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             today = today.Date;
             var s = Load();
             if (s?.RetryAfterUtc > utcNow() || stopping.IsCancellationRequested) return "idle";
-            // Preserve unvisited work even across midnight. Once all forums have had a turn,
+            // Preserve interrupted snapshots across midnight. Once all forums have had a turn,
             // a new daily start supersedes old retries. Resume never creates a fresh cycle.
-            if (s == null || (!resumeOnly && s.Day < today && ids.All(s.Attempts.ContainsKey)))
+            if (s == null || (!resumeOnly && s.Day < today && ids.All(s.Attempts.ContainsKey) && !ids.Any(s.Remaining.ContainsKey)))
             {
                 if (resumeOnly) return "idle";
                 s = new QuickState { Day = today, PauseLevel = s?.PauseLevel ?? 0 };
@@ -143,16 +149,24 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
         {
             token.ThrowIfCancellationRequested();
             var page = new QuickPage();
+            bool resuming = s.Remaining.TryGetValue(id, out var saved);
+            page.Outstanding = saved?.ToList();
             bool valid;
             try { valid = await parse(id, page, token); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (SolverDependencyUnavailableException)
             {
-                s.Pause("dependency", utcNow());
-                ParseAllCycleStore.WriteJsonAtomic(path, s);
                 CrawlMetrics.Current.Record(Scope, "deferred");
-                LogPause(s);
-                return;
+                if (page.Requests + page.Cached == 0)
+                {
+                    s.Pause("dependency", utcNow());
+                    ParseAllCycleStore.WriteJsonAtomic(path, s);
+                    LogPause(s);
+                    return;
+                }
+                // A partially processed listing has committed rows. Checkpoint the rest.
+                page.PauseReason = "dependency";
+                valid = false;
             }
             catch (Exception ex)
             {
@@ -161,8 +175,33 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
                 valid = false;
             }
             token.ThrowIfCancellationRequested();
-            bool ok = valid && page.Rows > 0 && page.Missing == 0;
-            s.Attempts[id] = s.Attempts.GetValueOrDefault(id) + 1;
+            bool ok = valid && page.Rows > 0 && page.Missing == 0 && page.Absent == 0
+                && page.PauseReason == null && (page.Outstanding == null || page.Outstanding.Count == 0);
+            if (resuming)
+            {
+                s.Resumes[id] = s.Resumes.GetValueOrDefault(id) + 1;
+                CrawlMetrics.Current.Record(Scope, "resumedPasses");
+            }
+            else s.Attempts[id] = s.Attempts.GetValueOrDefault(id) + 1;
+
+            // A continuation belongs to the original pass, even on the last regular attempt.
+            // A bad listing during continuation must not discard the saved work immediately.
+            s.Remaining.Remove(id);
+            if (page.Outstanding?.Count > 0 && (page.PauseReason != null || (resuming && !valid)))
+            {
+                if (s.Resumes.GetValueOrDefault(id) < ResumeLimit)
+                    s.Remaining[id] = page.Outstanding;
+                else
+                {
+                    s.ResumeLimitHits++;
+                    CrawlMetrics.Current.Record(Scope, "resumeLimitHits");
+                }
+            }
+            if (page.Absent > 0 && !s.Remaining.ContainsKey(id))
+            {
+                s.DisappearedTopics += page.Absent;
+                CrawlMetrics.Current.Record(Scope, "disappearedTopics", page.Absent);
+            }
             if (ok)
             {
                 s.Done.Add(id);
@@ -200,7 +239,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
                 CrawlMetrics.Current.Record(Scope, reason, count);
                 ParserLog.Write("rutracker", $"Quick missing forum={id} reason={reason} count={count}");
             }
-            ParserLog.Write("rutracker", $"Quick forum={id} ok={ok} rows={page.Rows} cached={page.Cached} requests={page.Requests} missing={page.Missing} listingMs={page.ListingMs} topicMs={page.TopicMs} unvisited={unvisited}");
+            ParserLog.Write("rutracker", $"Quick forum={id} ok={ok} rows={page.Rows} cached={page.Cached} requests={page.Requests} missing={page.Missing} listingMs={page.ListingMs} topicMs={page.TopicMs} unvisited={unvisited} resumed={resuming} remaining={s.Remaining.GetValueOrDefault(id)?.Count ?? 0} absent={page.Absent}");
             if (s.RetryAfterUtc.HasValue)
             {
                 LogPause(s);

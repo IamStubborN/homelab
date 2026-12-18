@@ -86,13 +86,29 @@ manual Parse. The previous synchronous endpoint remains available. A stale
 
 Keep `Data/temp/rutracker-quick.json` on the persistent mount. Each finished
 forum has an atomic checkpoint. Unvisited forums take priority after a restart.
-A daily start can replace yesterday's cycle once every forum had a turn.
-Each forum gets up to two passes, with a single request per uncached topic
-per pass. Failed topics leave the forum incomplete. An unavailable Solverr
-defers work without spending a forum attempt. A rate limit, access denial,
-challenge or future Retry-After on a failed response stops the pass immediately.
-Three consecutive transient topic failures within one forum or three unusable
-forums also trigger a pause. An interrupted forum uses one attempt.
+A daily start can replace yesterday's cycle once every forum had a turn
+and no interrupted topic lists remain. Each forum gets up to two regular
+passes. An unavailable Solverr before any progress defers work without
+spending an attempt. A rate limit, access denial, challenge or future
+Retry-After on a failed response stops the pass immediately. Three consecutive
+transient topic failures within one forum or three unusable forums also
+trigger a pause.
+
+When a pause interrupts a topic list, the checkpoint retains only outstanding
+topic IDs. The regular pass consumes one attempt. A forum can continue up to
+twice per cycle even after its final regular attempt. Each continuation reads
+the current listing, skips completed IDs and processes untouched topics before
+failed ones. New IDs wait for a fresh pass. A missing ID leaves the forum
+incomplete. An interrupted cycle can delay a fresh daily cycle. A process
+killed before the atomic checkpoint may replay work from the last checkpoint.
+Older checkpoints lack IDs and cannot reconstruct skipped topics.
+
+QuickStatus exposes `interruptedForums` and `remainingTopics` for current
+work. The latter includes failed topics awaiting retry. `resumedPasses`,
+`resumeLimitHits` and `disappearedTopics` count continuations, exhausted
+continuation budgets and IDs absent from the final listing. Topic IDs stay
+in the checkpoint and are excluded from these metrics.
+
 The next eligible scheduled run resumes after 2, 4 or 8 hours of backoff.
 A longer Retry-After can extend this to 24 hours. The level survives restarts
 and resets when a forum completes successfully. The 20-hour worker limit is

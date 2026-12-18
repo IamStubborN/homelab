@@ -931,7 +931,7 @@ index 32e5a69..20da2a0 100644
 
          /// <summary>
 diff --git a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
-index 1010064..9af69d6 100644
+index 1010064..2bbd1f9 100644
 --- a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 +++ b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 @@ -27,6 +27,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
@@ -1005,7 +1005,7 @@ index 1010064..9af69d6 100644
          {
              #region Авторизация
              //if (Cookie == null)
-@@ -344,39 +353,61 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -344,45 +353,93 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
              //}
              #endregion
 
@@ -1023,14 +1023,23 @@ index 1010064..9af69d6 100644
              if (maxTopics > 0 && torrents.Count > maxTopics)
                  torrents = torrents.Take(maxTopics).ToList();
 
-+            if (stats != null) stats.Rows = torrents.Count;
-+            if (torrents.Count == 0) stats?.Failure(true, html, "noRows", listing);
++            bool resumeTopics = stats?.Outstanding != null;
++            if (stats != null)
++            {
++                if (torrents.Count == 0)
++                {
++                    stats.Failure(true, html, "noRows", listing);
++                    return false;
++                }
++                torrents = stats.SelectTopics(torrents);
++            }
              int topicsDone = 0;
              int delayMs = AppInit.conf.Rutracker.parseDelay;
 -            int topicAttempts = Math.Max(1, AppInit.conf.Rutracker.topicFetchAttempts);
 +            int topicAttempts = stats == null ? Math.Max(1, AppInit.conf.Rutracker.topicFetchAttempts) : 1;
 
-             await FileDB.AddOrUpdate(torrents, async (t, db) =>
+-            await FileDB.AddOrUpdate(torrents, async (t, db) =>
++            async Task<bool> UpdateTopic(TorrentDetails t, IReadOnlyDictionary<string, TorrentDetails> db)
              {
 +                cancellationToken.ThrowIfCancellationRequested();
 +                if (stats?.PauseReason != null) return false;
@@ -1039,7 +1048,11 @@ index 1010064..9af69d6 100644
 
                  if (db.TryGetValue(t.url, out TorrentDetails _tcache) && RutrackerParser.ShouldSkipTopicFetch(_tcache, t))
 +                {
-+                    if (stats != null) stats.Cached++;
++                    if (stats != null)
++                    {
++                        stats.Cached++;
++                        stats.Finish(t, true);
++                    }
                      return true;
 +                }
 
@@ -1060,15 +1073,36 @@ index 1010064..9af69d6 100644
 +                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews, out var reason);
                      if (ok)
                      {
++                        stats?.Finish(t, true);
 +                        stats?.TopicSucceeded();
                          topicsDone++;
                          return true;
                      }
 
++                    stats?.Finish(t, false);
 +                    stats?.Failure(false, fullNews, reason, topic);
                      if (attempt < topicAttempts)
                          await Task.Delay(delayMs > 0 ? delayMs : 1500, cancellationToken);
                  }
+
+                 return false;
+-            });
++            }
++
++            // Batch writes group by title. A continuation must honor the saved ID order
++            // even when a failed topic and an untouched row have the same title.
++            if (resumeTopics)
++            {
++                foreach (var torrent in torrents)
++                {
++                    if (stats.PauseReason != null) break;
++                    await FileDB.AddOrUpdate(new[] { torrent }, UpdateTopic);
++                }
++            }
++            else await FileDB.AddOrUpdate(torrents, UpdateTopic);
+
+             return true;
+         }
 diff --git a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs b/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs
 index d1496a8..a42ab8b 100644
 --- a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs

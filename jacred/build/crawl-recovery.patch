@@ -36,10 +36,10 @@ index 7bec66c..ffc813a 100644
          }
      }
 diff --git a/Controllers/Cron/MaintenanceController.cs b/Controllers/Cron/MaintenanceController.cs
-index f9afae4..8103db0 100644
+index f9afae4..e44da75 100644
 --- a/Controllers/Cron/MaintenanceController.cs
 +++ b/Controllers/Cron/MaintenanceController.cs
-@@ -33,6 +33,20 @@ namespace JacRed.Controllers.Cron
+@@ -33,6 +33,22 @@ namespace JacRed.Controllers.Cron
          public async Task<JsonResult> ResumeParseAll()
              => Json(await _parseAllResume.ResumeAsync());
 
@@ -48,8 +48,10 @@ index f9afae4..8103db0 100644
 +        {
 +            var metrics = Infrastructure.Trackers.CrawlMetrics.Current;
 +            var access = Infrastructure.Trackers.TorrentBy.TorrentByAccess.Current;
++            var mega = Infrastructure.Trackers.Megapeer.MegapeerAccess.Current;
 +            return Json(new
 +            {
++                megapeer = new { paused = mega.Paused, resumeUtc = mega.ResumeUtc == default ? (System.DateTimeOffset?)null : mega.ResumeUtc },
 +                utcDays = System.Math.Clamp(days, 1, 35),
 +                counters = metrics.Snapshot(days),
 +                unavailable = metrics.Unavailable,
@@ -580,6 +582,179 @@ index 7da0a66..26d277e 100644
                          ParseAllCycleStore.PersistAfterPageIfNeeded(CyclePath, cycle, TaskParsePath, taskParse, persistCycle: true, attempted, pending.Length);
                          if (attempted == pending.Length || attempted % TrackerSyncHelpers.PersistEveryPages == 0)
                              ParserLog.Write(TrackerName, $"ParseAllTask ok={succeeded}/{attempted}");
+diff --git a/Infrastructure/Trackers/Megapeer/MegapeerParser.cs b/Infrastructure/Trackers/Megapeer/MegapeerParser.cs
+index 7fbef80..5a89d92 100644
+--- a/Infrastructure/Trackers/Megapeer/MegapeerParser.cs
++++ b/Infrastructure/Trackers/Megapeer/MegapeerParser.cs
+@@ -8,7 +8,6 @@ using System.Threading;
+ using System.Threading.Tasks;
+ using System.Web;
+ using JacRed.Infrastructure.Persistence;
+-using JacRed.Infrastructure.Networking;
+ using JacRed.Infrastructure.Parsing;
+ using JacRed.Models.Details;
+ using JacRed.Models.tParse;
+@@ -26,10 +25,6 @@ namespace JacRed.Infrastructure.Trackers.Megapeer
+
+         static readonly Regex TotalCountRe = new(@">Всего: ([0-9]+)", RegexOptions.Compiled);
+
+-        static readonly int[] ParseDelayCycleMs = { 30_000, 60_000, 90_000 };
+-        static int _parseDelayIndex;
+-        static readonly SemaphoreSlim _browseLock = new SemaphoreSlim(1, 1);
+-
+         /// <summary>
+         /// 0-based last browse index from «Всего: N» / 50, capped at <see cref="MaxTaskPages"/>.
+         /// </summary>
+@@ -46,7 +41,7 @@ namespace JacRed.Infrastructure.Trackers.Megapeer
+                 return 0;
+             }
+
+-            int maxpages = total / 50;
++            int maxpages = Math.Max(0, total - 1) / 50;
+             if (maxpages > MaxTaskPages)
+                 maxpages = MaxTaskPages;
+             return maxpages;
+@@ -66,88 +61,64 @@ namespace JacRed.Infrastructure.Trackers.Megapeer
+             return before - tasks.Count;
+         }
+
+-        static int GetNextParseDelayMs()
++        internal static (List<MegapeerDetails> rows, int last) DecodePage(byte[] body, string cat, bool map)
+         {
+-            int i = Interlocked.Increment(ref _parseDelayIndex) - 1;
+-            return ParseDelayCycleMs[Math.Abs(i % ParseDelayCycleMs.Length)];
+-        }
+-
+-        public static async Task<string> GetMegapeerBrowsePage(string url, string cat, CancellationToken cancellationToken = default)
+-        {
+-            // Browse holds the lock through multi-minute delay cycles — skip if busy.
+-            if (!await _browseLock.WaitAsync(0, cancellationToken))
+-            {
+-                ParserLog.Write("megapeer", "GetMegapeerBrowsePage skipped: browse already in progress");
+-                return null;
+-            }
+-            try
+-            {
+-                var headers = new List<(string name, string val)>()
+-                {
+-                    ("dnt", "1"),
+-                    ("pragma", "no-cache"),
+-                    ("referer", $"{AppInit.conf.Megapeer.rqHost()}/cat/{cat}"),
+-                    ("sec-fetch-dest", "document"),
+-                    ("sec-fetch-mode", "navigate"),
+-                    ("sec-fetch-site", "same-origin"),
+-                    ("sec-fetch-user", "?1"),
+-                    ("upgrade-insecure-requests", "1")
+-                };
+-                const int maxRetries = 3;
+-                for (int attempt = 1; attempt <= maxRetries; attempt++)
+-                {
+-                    cancellationToken.ThrowIfCancellationRequested();
+-                    int delayMs = GetNextParseDelayMs();
+-                    await Task.Delay(delayMs, cancellationToken);
+-
+-                    var (content, response) = await HttpClient.BaseGetAsync(url, encoding: Encoding.GetEncoding(1251), useproxy: AppInit.conf.Megapeer.useproxy, addHeaders: headers, cancellationToken: cancellationToken);
+-
+-                    if (!string.IsNullOrEmpty(content) && content.Contains(BrowsePageValidMarker))
+-                        return content;
+-
+-                    var status = response?.StatusCode;
+-                    if (attempt < maxRetries)
+-                    {
+-                        ParserLog.Write("megapeer", $"Rate limit or invalid page (status={(int)(status ?? 0)}), retry {attempt}/{maxRetries} after next cycle delay (30/60/90s)");
+-                        continue;
+-                    }
+-                    return null;
+-                }
+-                return null;
+-            }
+-            finally
++            string html = Encoding.GetEncoding(1251).GetString(body);
++            if (!LooksLikeBrowsePage(html))
+             {
+-                _browseLock.Release();
++                if (Networking.CloudflareClearance.IsChallengeBody(html) ||
++                    html.Contains("captcha", StringComparison.OrdinalIgnoreCase))
++                    throw new MegapeerStop("challenge");
++                throw new MegapeerStop("invalidPage");
+             }
++            var torrents = ParseTorrentsFromPage(html, cat);
++            if (torrents.Count == 0) throw new MegapeerStop("emptyPage");
++            if (map && (!int.TryParse(TotalCountRe.Match(html).Groups[1].Value, NumberStyles.Integer,
++                CultureInfo.InvariantCulture, out int total) || total < torrents.Count))
++                throw new MegapeerStop("missingPager");
++            return (torrents, LastPageFromHtml(html));
+         }
+
+-        public static async Task<bool> ParsePageAsync(string cat, int page, CancellationToken cancellationToken = default)
++        internal static Task<(List<MegapeerDetails> rows, int last)> ReadPageAsync(string cat, int? page, CancellationToken token)
+         {
+-            string html = await GetMegapeerBrowsePage($"{AppInit.conf.Megapeer.rqHost()}/browse.php?cat={cat}&page={page}", cat, cancellationToken);
+-
+-            if (!LooksLikeBrowsePage(html))
+-                return false;
+-
+-            var torrents = ParseTorrentsFromPage(html, cat);
++            string url = $"{AppInit.conf.Megapeer.rqHost().TrimEnd('/')}/browse.php?cat={cat}";
++            if (page.HasValue) url += $"&page={page.Value}";
++            return MegapeerAccess.Current.GetAsync(url, true, data => DecodePage(data, cat, !page.HasValue), token);
++        }
+
++        internal static async Task<(int count, DateTime newest, int missing)> ParsePageAsync(
++            string cat, int page, CancellationToken cancellationToken, bool fullScan = false)
++        {
++            var (torrents, _) = await ReadPageAsync(cat, page, cancellationToken);
++            int missing = 0;
+             await FileDB.AddOrUpdate(torrents, async (t, db) =>
+             {
+-                if (db.TryGetValue(t.url, out TorrentDetails _tcache) && _tcache.title == t.title)
++                if (db.TryGetValue(t.url, out TorrentDetails cached) && cached.title == t.title && !string.IsNullOrEmpty(cached.magnet))
+                     return true;
+
+-                byte[] _t = await HttpClient.Download($"{AppInit.conf.Megapeer.host}/download/{t.downloadId}", referer: AppInit.conf.Megapeer.host);
+-                string magnet = BencodeTo.Magnet(_t);
+-
+-                if (!string.IsNullOrWhiteSpace(magnet))
++                try
+                 {
+-                    t.magnet = magnet;
++                    t.magnet = await MegapeerAccess.Current.GetAsync(
++                        $"{AppInit.conf.Megapeer.host.TrimEnd('/')}/download/{t.downloadId}", false,
++                        bytes =>
++                        {
++                            string magnet = BencodeTo.Magnet(bytes);
++                            if (string.IsNullOrWhiteSpace(magnet)) throw new MegapeerStop("invalidMetadata");
++                            return magnet;
++                        }, cancellationToken);
+                     return true;
+                 }
+-
+-                return false;
++                catch (MegapeerStop ex) when (ex.IsItemFailure)
++                {
++                    missing++;
++                    return false;
++                }
++                finally
++                {
++                    if (fullScan) TrackerSyncHelpers.NoteJobActivity("megapeer");
++                }
+             });
+-
+-            return true;
++            return (torrents.Count, torrents.Max(t => t.createTime), missing);
+         }
+
+         public static List<MegapeerDetails> ParseTorrentsFromPage(string html, string cat)
+@@ -174,7 +145,7 @@ namespace JacRed.Infrastructure.Trackers.Megapeer
+
+                 string sizeName = Match("<td align=\"right\">([^<\n\r]+)", 1).Trim();
+
+-                if (string.IsNullOrWhiteSpace(title))
++                if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(url))
+                     continue;
+
+                 string _sid = Match("alt=\"S\"><font [^>]+>([0-9]+)</font>", 1);
 diff --git a/Infrastructure/Trackers/NNMClub/NNMClubSyncService.cs b/Infrastructure/Trackers/NNMClub/NNMClubSyncService.cs
 index a93174b..f59a996 100644
 --- a/Infrastructure/Trackers/NNMClub/NNMClubSyncService.cs

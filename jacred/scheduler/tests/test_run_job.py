@@ -47,8 +47,27 @@ exit "${TEST_CURL_RC:-0}"
                  if row and not row.startswith("#")]
         job, = [row for row in lines if " rudub-parse " in row]
         self.assertIn('limit_page=1"', job)
+        job, = [row for row in lines if " megapeer-parse " in row]
+        self.assertEqual(job.split()[-1], "6300")
         job, = [row for row in lines if " anibelka-parse " in row]
         self.assertEqual(job.split()[-1], "1800")
+
+    def test_megapeer_requires_all_seven_categories_and_preserves_cooldown(self):
+        state = self.state.with_name("megapeer-parse")
+        state.write_text("1 0\n")
+        for reply in ("ok", "80 - 0 / True", "ok categories=6 parsed=50", "ok categories=7 parsed=0",
+                      "partial categories=7 parsed=350 missing=1"):
+            self.assertEqual(self.run_job("megapeer-parse", reply).returncode, 2)
+        for job in ("megapeer-parse", "megapeer-ParseAllTask", "megapeer-UpdateTasksParse", "megapeer-ParseLatest"):
+            result = self.run_job(job, "paused")
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("SKIP", result.stdout)
+        self.assertEqual(state.read_text(), "1 0\n")
+        self.assertEqual(self.run_job("megapeer-parse", "error cloudflare1006").returncode, 1)
+        self.assertEqual(state.read_text().split()[0], "2")
+        state.write_text("2 0\n")
+        self.assertEqual(self.run_job("megapeer-parse", "ok categories=7 parsed=350").returncode, 0)
+        self.assertFalse(state.exists())
 
     def test_torrentby_map_refresh_has_time_to_finish(self):
         def start(job):

@@ -75,6 +75,33 @@ Measure current cache use and playback demand before imposing a hard memory
 limit; idle memory changes alone do not establish a leak. Keep dated production
 measurements and the selected resource budgets in private operator records.
 
+## MegaPeer
+
+The MegaPeer patch keeps the original catalogue keys for search and uses
+verified HTTPS for outgoing requests. A single queue covers listings and
+metadata across incremental, map, full and latest jobs. It permits at most
+five requests per minute, respects lower positive limits and spaces listing
+requests by 30, 60 and 90 seconds in rotation. The incremental timeout is
+105 minutes to allow metadata downloads for a cold cache. The map refresh
+has a 25-minute budget before the scheduled full crawl.
+
+The first HTTP 403 (including Cloudflare 1006), 429 or challenge pauses jobs
+for 72 hours. Other listing or network failures pause them for one hour.
+Keep `Data/temp/megapeer-resume.json` on the persistent mount. On a corrupt
+file the client suspends requests. An expired deadline allows the next
+eligible job to try again. A pause preserves pending pages and does not
+disable existing search or incoming synchronization. The deadline is a local
+retry policy. Only the site operator controls an IP denial.
+
+Check `megapeer.paused`, `megapeer.resumeUtc` and `counters.megapeer` in
+CrawlMetrics. The log distinguishes `cloudflare1006`, HTTP status codes,
+network errors and unreadable pages. A missing individual file (404/410)
+or invalid metadata leaves the page incomplete and allows other items to
+proceed. The normal per-page failure budget applies to those item errors.
+Only `ok categories=7 parsed=N` with N positive confirms an incremental scan.
+The counts include already indexed rows. Check the newest date and a new ID
+in search before declaring freshness restored.
+
 ## TorrentBy
 
 On the first JacRed startup without `Data/temp/torrentby-resume.json`, the
@@ -200,7 +227,7 @@ ends before the backup starts.
 completion. `SUCCESS` (exit 0) clears crawler submission backoff only for an
 explicit positive response: `ok` / `scheduled`, Mazepa's `ok N`, Bitru's
 `saved N` with N > 0, Knaben's nonzero `fetched` with `failed=0`, all-True
-Rutor/Megapeer/Rutracker category reports, or Ultradox ParseLatest listing
+Rutor/Rutracker category reports, or Ultradox ParseLatest listing
 reports. Asynchronous acknowledgements do not prove ingestion completed.
 
 Transport errors, non-2xx HTTP, and explicit application errors (including

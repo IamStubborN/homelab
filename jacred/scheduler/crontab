@@ -32,7 +32,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 20 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh nnmclub-parse http://jacred:9117/cron/nnmclub/parse 900
 30 0 * * 2 /usr/local/bin/run-job.sh nnmclub-UpdateTasksParse http://jacred:9117/cron/nnmclub/UpdateTasksParse 60
 0 1 * * 2 /usr/local/bin/run-job.sh nnmclub-ParseAllTask http://jacred:9117/cron/nnmclub/ParseAllTask 60
-8 2,6,10,14,18 * * * /usr/local/bin/run-job.sh megapeer-parse http://jacred:9117/cron/megapeer/parse 900
+8 2,6,10,14,18 * * * /usr/local/bin/run-job.sh megapeer-parse http://jacred:9117/cron/megapeer/parse 6300
 30 0 * * 3 /usr/local/bin/run-job.sh megapeer-UpdateTasksParse http://jacred:9117/cron/megapeer/UpdateTasksParse 60
 0 1 * * 3 /usr/local/bin/run-job.sh megapeer-ParseAllTask http://jacred:9117/cron/megapeer/ParseAllTask 60
 27 0,5,8,12,16,20 * * * /usr/local/bin/run-job.sh torrentby-parse http://jacred:9117/cron/torrentby/parse 900

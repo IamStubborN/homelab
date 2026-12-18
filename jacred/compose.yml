@@ -2,7 +2,7 @@ services:
   jacred:
     build:
       context: ./build
-    image: homelab/jacred:20261218-torrentby
+    image: homelab/jacred:20261218-megapeer
     container_name: jacred
     restart: unless-stopped
     stop_grace_period: 60s

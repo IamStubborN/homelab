@@ -129,10 +129,14 @@ if [[ ! "$http_code" =~ ^2[0-9][0-9]$ || "$reply" =~ ^(error|fail|failed|failure
   exit 1
 fi
 
-# Recognize explicit acknowledgements, not merely HTTP 2xx. Rutor/Megapeer
-# use category - page / bool; Rutracker uses category - page - bool.
+# Recognize explicit acknowledgements, not merely HTTP 2xx. Rutor
+# uses category - page / bool; Rutracker uses category - page - bool.
 # False can mean an empty listing, blocked HTML or a failed upstream fetch.
 # Require every reported result to be True before clearing earlier failures.
+if [[ "$JOB_NAME" == megapeer-* && "$reply" == paused ]]; then
+  log "SKIP ${JOB_NAME}: MegaPeer cooldown active, backoff unchanged"
+  exit 0
+fi
 if [[ "$JOB_NAME" == torrentby-* && "$reply" == paused ]]; then
   log "SKIP ${JOB_NAME}: TorrentBy cooldown active, backoff unchanged"
   exit 0
@@ -146,6 +150,12 @@ case "$reply" in
     ;;
 esac
 case "$JOB_NAME" in
+  megapeer-parse)
+    positive=false
+    if [[ "$reply" =~ ^ok[[:space:]]categories=7[[:space:]]parsed=[1-9][0-9]{0,5}$ ]]; then
+      positive=true
+    fi
+    ;;
   torrentby-parse)
     positive=false
     if [[ "$reply" =~ ^ok[[:space:]]categories=9[[:space:]]parsed=[1-9][0-9]{0,5}$ ]]; then
@@ -167,7 +177,7 @@ case "$JOB_NAME" in
       positive=true
     fi
     ;;
-  rutor-parse|megapeer-parse|rutracker-parse)
+  rutor-parse|rutracker-parse)
     if [[ "$reply" =~ ^[0-9]+[[:space:]]+-[[:space:]]+[0-9]+[[:space:]]+[/\-][[:space:]]+true([[:space:]]+[0-9]+[[:space:]]+-[[:space:]]+[0-9]+[[:space:]]+[/\-][[:space:]]+true)*$ ]]; then
       positive=true
     fi

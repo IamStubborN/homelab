@@ -59,7 +59,9 @@ public sealed class RutrackerQuickTests : IDisposable
         await q.Worker;
         Assert.Equal("4",calls[3]);
         now = now.AddHours(2);
-        q.Start(now,true,default);
+        Assert.Equal("idle", q.Start(now,true,default));
+        now = now.AddHours(2);
+        Assert.Equal("scheduled", q.Start(now,true,default));
         await q.Worker;
         Assert.All(ids,id=>Assert.Equal(2,calls.Count(x=>x==id)));
         Assert.Equal("idle",q.Start(now,false,default));

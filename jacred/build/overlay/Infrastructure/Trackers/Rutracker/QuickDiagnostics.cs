@@ -1,0 +1,61 @@
+using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using JacRed.Infrastructure.Networking;
+
+namespace JacRed.Infrastructure.Trackers.Rutracker;
+
+internal sealed partial class QuickPage
+{
+    internal string ListingFailure, PauseReason;
+    internal DateTime? RetryUtc;
+    internal readonly Dictionary<string, int> Signals = new();
+    int transientTopics;
+
+    // These are signatures in returned documents, not origin HTTP status codes.
+    static readonly Regex EmptyShell = new(
+        @"^\s*<html[^>]*>\s*(?:<head>\s*</head>)?\s*<body[^>]*>\s*</body>\s*</html>\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
+
+    internal static string Classify(string html, string fallback, FetchEvidence evidence)
+    {
+        if (evidence?.Cause != null) return evidence.Cause;
+        if (string.IsNullOrWhiteSpace(html)) return "emptyResponse";
+        if (fallback is not ("unexpectedPage" or "invalidListing" or "challenge")) return fallback;
+        bool Has(string marker) => html.Contains(marker, StringComparison.OrdinalIgnoreCase);
+        if (Has("Too Many Requests") || Has("слишком много запросов")) return "rateLimit";
+        if (Has("403 Forbidden") || Has(">Forbidden<") || Has("Access denied") || Has("доступ запрещен")) return "accessDenied";
+        if (Has("503 Service") || Has("Service Unavailable") || Has("технические работы")) return "unavailable";
+        if (Has("502 Bad Gateway") || Has("504 Gateway Time")) return "serverError";
+        if (Has("404 Not Found")) return "notFound";
+        if (Has("type=\"password\"") || Has("type='password'")) return "loginForm";
+        if (html.Length < 2048 && EmptyShell.IsMatch(html)) return "emptyShell";
+        if (evidence?.ChangedPath == true) return "redirect";
+        return fallback;
+    }
+
+    internal void Failure(bool listing, string html, string fallback, FetchEvidence evidence)
+    {
+        string reason = Classify(html, fallback, evidence);
+        if (listing) ListingFailure = reason;
+        else RecordMissing(reason);
+
+        void Count(string key) => Signals[key] = Signals.GetValueOrDefault(key) + 1;
+        string size = evidence?.Size ?? (html == null ? "unknown" : FetchEvidence.Bucket(html));
+        Count("size_" + size);
+        if (evidence?.ChangedPath == true) Count("changedPath");
+
+        if (evidence?.RetryUtc > DateTime.UtcNow) RetryUtc = evidence.RetryUtc;
+        if (reason is "rateLimit" or "accessDenied" or "challenge" || RetryUtc.HasValue)
+            PauseReason = reason;
+        else if (!listing)
+        {
+            bool transient = reason is "emptyResponse" or "emptyBody" or "emptyShell"
+                or "unavailable" or "serverError" or "unexpectedPage" or "loginForm" or "redirect";
+            transientTopics = transient ? transientTopics + 1 : 0;
+            if (transientTopics >= 3) PauseReason = "topicFailures";
+        }
+    }
+
+    internal void TopicSucceeded() => transientTopics = 0;
+}

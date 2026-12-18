@@ -28,7 +28,7 @@ internal static class RutrackerTopic
         if (string.IsNullOrWhiteSpace(html)) return null;
 
         bool topic = html.Contains("post_body", StringComparison.OrdinalIgnoreCase);
-        if (!topic && (html.Contains("/cdn-cgi/challenge-platform/", StringComparison.OrdinalIgnoreCase)
+        if (!topic && (html.Contains("orchestrate/chl_page", StringComparison.OrdinalIgnoreCase)
             || html.Contains("cf-chl-", StringComparison.OrdinalIgnoreCase)))
         {
             reason = "challenge";

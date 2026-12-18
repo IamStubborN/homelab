@@ -103,7 +103,7 @@ index b1f4d74..a46a201 100644
          {
              return await _syncService.ParseAsync(page, cat, maxTopics);
 diff --git a/Infrastructure/Networking/CloudflareClearance.cs b/Infrastructure/Networking/CloudflareClearance.cs
-index 03ede90..a0d3c95 100644
+index 03ede90..9e99f45 100644
 --- a/Infrastructure/Networking/CloudflareClearance.cs
 +++ b/Infrastructure/Networking/CloudflareClearance.cs
 @@ -52,6 +52,7 @@ namespace JacRed.Infrastructure.Networking
@@ -132,7 +132,19 @@ index 03ede90..a0d3c95 100644
                  MaxTimeoutMs = c.maxTimeoutMs;
                  SessionIdleMinutes = c.sessionIdleMinutes;
                  BrowserTimeoutRetries = Math.Max(0, c.browserTimeoutRetries);
-@@ -350,6 +355,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -182,7 +187,10 @@ namespace JacRed.Infrastructure.Networking
+
+             // Реальная задача CF, не jsd/main.js на обычной выдаче.
+             return body.Contains("orchestrate/chl_page", StringComparison.OrdinalIgnoreCase)
+-                || body.Contains("challenge-platform/h/", StringComparison.OrdinalIgnoreCase);
++                || (body.Contains("challenge-platform/h/", StringComparison.OrdinalIgnoreCase)
++                    && (FetchEvidence.Current == null
++                        || !body.Contains("/scripts/jsd/main.js", StringComparison.OrdinalIgnoreCase)
++                        || body.Contains("cf-chl-", StringComparison.OrdinalIgnoreCase)));
+         }
+
+         public static bool IsGuarded(string host)
+@@ -350,6 +358,7 @@ namespace JacRed.Infrastructure.Networking
                  TouchSession(conf, session);
                  return null;
              }
@@ -140,7 +152,15 @@ index 03ede90..a0d3c95 100644
              catch (Exception ex)
              {
                  JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr: {host}: {ex.GetType().Name}: {ex.Message}");
-@@ -606,6 +612,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -440,6 +449,7 @@ namespace JacRed.Infrastructure.Networking
+                 return (FastOutcome.NotAvailable, null);
+             }
+
++            FetchEvidence.Current?.Observe(status, body, url, null);
+             if (status == 200 && !string.IsNullOrWhiteSpace(body))
+                 return (FastOutcome.Ok, body);
+
+@@ -606,6 +616,7 @@ namespace JacRed.Infrastructure.Networking
                  session.ConsecutiveBrowserTimeouts = 0;
                  await CreateSessionAsync(conf, session);
              }
@@ -148,7 +168,15 @@ index 03ede90..a0d3c95 100644
              catch (Exception ex)
              {
                  JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr recycle {host}: {ex.GetType().Name}: {ex.Message}");
-@@ -774,6 +781,8 @@ namespace JacRed.Infrastructure.Networking
+@@ -698,6 +709,7 @@ namespace JacRed.Infrastructure.Networking
+             var solution = root.Value<JObject>("solution");
+             int status = solution?.Value<int?>("status") ?? 0;
+             string html = solution?.Value<string>("response");
++            FetchEvidence.Current?.Solver(url, solution, status, html);
+
+             if (status != 200 || string.IsNullOrWhiteSpace(html))
+                 return (FetchOutcome.PageFailed, null, $"http {status}");
+@@ -774,6 +786,8 @@ namespace JacRed.Infrastructure.Networking
                         || (root.Value<string>("message") ?? "").IndexOf("already exists", StringComparison.OrdinalIgnoreCase) >= 0);
 
              session.Alive = ok;
@@ -157,7 +185,7 @@ index 03ede90..a0d3c95 100644
 
              if (ok)
                  JacRedLog.Warning(JacRedLogCategories.Host, $"FlareSolverr: сессия {session.Name} создана");
-@@ -854,21 +863,107 @@ namespace JacRed.Infrastructure.Networking
+@@ -854,21 +868,107 @@ namespace JacRed.Infrastructure.Networking
 
          #endregion
 
@@ -333,7 +361,7 @@ index 0000000..0aed3d0
 +    }
 +}
 diff --git a/Infrastructure/Networking/HttpClient.cs b/Infrastructure/Networking/HttpClient.cs
-index a79fe45..e0df4c6 100644
+index a79fe45..6ac3d4e 100644
 --- a/Infrastructure/Networking/HttpClient.cs
 +++ b/Infrastructure/Networking/HttpClient.cs
 @@ -142,6 +142,7 @@ namespace JacRed.Infrastructure.Networking
@@ -344,7 +372,16 @@ index a79fe45..e0df4c6 100644
              catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
              {
                  throw;
-@@ -277,6 +278,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -210,6 +211,8 @@ namespace JacRed.Infrastructure.Networking
+
+                         using (HttpResponseMessage response = await client.SendAsync(req, cancellationToken))
+                         {
++                            FetchEvidence.Current?.Observe((int)response.StatusCode, null, url,
++                                response.RequestMessage?.RequestUri?.AbsoluteUri, response.Headers.RetryAfter?.ToString());
+                             if (response.StatusCode == HttpStatusCode.OK)
+                             {
+                                 string okBody;
+@@ -277,6 +280,7 @@ namespace JacRed.Infrastructure.Networking
                          }
                      }
                  }
@@ -894,7 +931,7 @@ index 32e5a69..20da2a0 100644
 
          /// <summary>
 diff --git a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
-index 1010064..a6058e9 100644
+index 1010064..9af69d6 100644
 --- a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 +++ b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 @@ -27,6 +27,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
@@ -968,21 +1005,26 @@ index 1010064..a6058e9 100644
          {
              #region Авторизация
              //if (Cookie == null)
-@@ -344,7 +353,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -344,39 +353,61 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
              //}
              #endregion
 
 +            var timer = Stopwatch.StartNew();
++            using var listing = stats == null ? null : new FetchEvidence();
              string html = await HttpClient.Get($"{AppInit.conf.Rutracker.rqHost()}/forum/viewforum.php?f={cat}{(page == 0 ? "" : $"&start={page * 50}")}", /*cookie: Cookie, */useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
 +            if (stats != null) stats.ListingMs = timer.ElapsedMilliseconds;
              if (html == null || !RutrackerParser.LooksLikeForumListing(html))
++            {
++                stats?.Failure(true, html, "invalidListing", listing);
                  return false;
++            }
 
-@@ -352,31 +363,43 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+             var torrents = RutrackerParser.ParseTorrentsFromPage(html, cat);
              if (maxTopics > 0 && torrents.Count > maxTopics)
                  torrents = torrents.Take(maxTopics).ToList();
 
 +            if (stats != null) stats.Rows = torrents.Count;
++            if (torrents.Count == 0) stats?.Failure(true, html, "noRows", listing);
              int topicsDone = 0;
              int delayMs = AppInit.conf.Rutracker.parseDelay;
 -            int topicAttempts = Math.Max(1, AppInit.conf.Rutracker.topicFetchAttempts);
@@ -991,6 +1033,7 @@ index 1010064..a6058e9 100644
              await FileDB.AddOrUpdate(torrents, async (t, db) =>
              {
 +                cancellationToken.ThrowIfCancellationRequested();
++                if (stats?.PauseReason != null) return false;
                  if (maxTopics > 0 && topicsDone >= maxTopics)
                      return true;
 
@@ -1005,6 +1048,7 @@ index 1010064..a6058e9 100644
                      if (delayMs > 0)
                          await Task.Delay(delayMs, cancellationToken);
 
++                    using var topic = stats == null ? null : new FetchEvidence();
 +                    timer.Restart();
                      var fullNews = await HttpClient.Get(AppInit.conf.Rutracker.rqHost(t.url), useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
 -                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews);
@@ -1016,11 +1060,12 @@ index 1010064..a6058e9 100644
 +                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews, out var reason);
                      if (ok)
                      {
++                        stats?.TopicSucceeded();
                          topicsDone++;
                          return true;
                      }
 
-+                    if (stats != null) stats.RecordMissing(reason);
++                    stats?.Failure(false, fullNews, reason, topic);
                      if (attempt < topicAttempts)
                          await Task.Delay(delayMs > 0 ? delayMs : 1500, cancellationToken);
                  }

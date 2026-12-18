@@ -88,9 +88,14 @@ Keep `Data/temp/rutracker-quick.json` on the persistent mount. Each finished
 forum has an atomic checkpoint. Unvisited forums take priority after a restart.
 A daily start can replace yesterday's cycle once every forum had a turn.
 Each forum gets up to two passes, with a single request per uncached topic
-per pass. Failed topics leave the forum incomplete. Three consecutive unusable
-forums or an unavailable Solverr defer work for two hours. An explicit dependency
-outage preserves the current forum's attempt. The 20-hour worker limit is
+per pass. Failed topics leave the forum incomplete. An unavailable Solverr
+defers work without spending a forum attempt. A rate limit, access denial,
+challenge or future Retry-After on a failed response stops the pass immediately.
+Three consecutive transient topic failures within one forum or three unusable
+forums also trigger a pause. An interrupted forum uses one attempt.
+The next eligible scheduled run resumes after 2, 4 or 8 hours of backoff.
+A longer Retry-After can extend this to 24 hours. The level survives restarts
+and resets when a forum completes successfully. The 20-hour worker limit is
 cooperative and can overrun while an outstanding browser request settles.
 
 Incremental work keeps the regular Solverr pool and existing request spacing.
@@ -110,6 +115,18 @@ without a magnet. `unrecognizedMagnet` indicates an unsupported anchor,
 `invalidMagnet` a rejected URI, and `ambiguousMagnet` conflicting hashes.
 `legacy` covers misses recorded by earlier versions without a reason.
 Counters count attempts, including those recovered on retry.
+
+Check `pauseReason`, `pauseLevel` and `RetryAfterUtc` for deferrals.
+`listingFailures` groups failed forum listings separately. `unvisitedTopics`
+counts rows skipped when a forum was interrupted, including repeat skips.
+`responseSignals` counts failed response size ranges and host or path changes.
+CrawlMetrics prefixes listing and pause reasons with `listing_` and `pause_`.
+An HTTP 200 from Solverr may contain a rate limit page, a login form or an
+empty document. Reasons such as `rateLimit` can come from page content.
+They do not establish the upstream HTTP status. `emptyBody` means Solverr
+returned blank content, `emptyShell` means an empty HTML document, and
+`emptyResponse` means no usable content or more specific evidence reached
+the parser.
 
 A failed topic keeps its existing database entry and leaves the forum
 incomplete. The parser accepts reordered attributes on magnet-link anchors

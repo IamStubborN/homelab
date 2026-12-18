@@ -81,8 +81,29 @@ index 8055e46..3b6fb1c 100644
          [HttpGet]
          public async Task<string> Parse(int parseFrom = 0, int parseTo = 0, int limit_page = 0)
          {
+diff --git a/Controllers/Cron/RutrackerController.cs b/Controllers/Cron/RutrackerController.cs
+index b1f4d74..a46a201 100644
+--- a/Controllers/Cron/RutrackerController.cs
++++ b/Controllers/Cron/RutrackerController.cs
+@@ -15,6 +15,16 @@ namespace JacRed.Controllers.Cron
+             _syncService = syncService;
+         }
+
++        [HttpGet]
++        public string Quick([FromServices] Microsoft.Extensions.Hosting.IHostApplicationLifetime lifetime, bool resumeOnly = false)
++        {
++            if (JacRed.Infrastructure.Trackers.TrackerSyncHelpers.IsTrackerDisabled("rutracker")) return "disabled";
++            return _syncService.Quick.Start(System.DateTime.Today, resumeOnly, lifetime.ApplicationStopping);
++        }
++
++        [HttpGet]
++        public JsonResult QuickStatus() => Json(_syncService.Quick.Status());
++
+         async public Task<string> Parse(int page = 0, string cat = null, int maxTopics = 0)
+         {
+             return await _syncService.ParseAsync(page, cat, maxTopics);
 diff --git a/Infrastructure/Networking/CloudflareClearance.cs b/Infrastructure/Networking/CloudflareClearance.cs
-index 03ede90..0ee7695 100644
+index 03ede90..a0d3c95 100644
 --- a/Infrastructure/Networking/CloudflareClearance.cs
 +++ b/Infrastructure/Networking/CloudflareClearance.cs
 @@ -52,6 +52,7 @@ namespace JacRed.Infrastructure.Networking
@@ -136,7 +157,7 @@ index 03ede90..0ee7695 100644
 
              if (ok)
                  JacRedLog.Warning(JacRedLogCategories.Host, $"FlareSolverr: сессия {session.Name} создана");
-@@ -854,21 +863,94 @@ namespace JacRed.Infrastructure.Networking
+@@ -854,21 +863,107 @@ namespace JacRed.Infrastructure.Networking
 
          #endregion
 
@@ -144,15 +165,34 @@ index 03ede90..0ee7695 100644
 +        static Task<JObject> CallAsync(FlareSolverrSettingsView conf, Dictionary<string, object> payload, int timeoutMs)
 +            => CallSolverAsync(conf.Url, payload, timeoutMs, conf.IsCrawl);
 +
-+        internal static Task<JObject> CallSolverAsync(string solverUrl, Dictionary<string, object> payload,
-+            int timeoutMs, bool crawl, Func<Task<JObject>> send = null, CrawlSolverAdmission admission = null)
++        // A scheduled incremental scan still uses its usual pool. Propagate
++        // dependency errors to its checkpoint logic without changing interactive calls.
++        static readonly AsyncLocal<bool> reportDependencyErrors = new();
++
++        internal static async Task WithDependencyErrorsAsync(Func<Task> run)
          {
 -            try
-+            async Task<JObject> SendAsync()
-             {
+-            {
 -                using var client = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
 -                using var content = new StringContent(JsonConvert.SerializeObject(payload), Encoding.UTF8, "application/json");
 -                using var response = await client.PostAsync(conf.Url, content);
++            bool previous = reportDependencyErrors.Value;
++            reportDependencyErrors.Value = true;
++            try { await run(); }
++            finally { reportDependencyErrors.Value = previous; }
++        }
+
+-                return JObject.Parse(await response.Content.ReadAsStringAsync());
+-            }
+-            catch (Exception ex)
++        internal static Task<JObject> CallSolverAsync(string solverUrl, Dictionary<string, object> payload,
++            int timeoutMs, bool crawl, Func<Task<JObject>> send = null, CrawlSolverAdmission admission = null)
++        {
++            bool strict = crawl || reportDependencyErrors.Value;
++            async Task<JObject> SendAsync()
+             {
+-                JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr недоступен: {ex.GetType().Name}: {ex.Message}");
+-                return null;
 +                try
 +                {
 +                    JObject result;
@@ -168,17 +208,11 @@ index 03ede90..0ee7695 100644
 +                        // only those known lifecycle replies; 503 always backs off.
 +                        bool recoverableSession = response.StatusCode == System.Net.HttpStatusCode.InternalServerError
 +                            && IsRecoverableSessionMessage(result.Value<string>("message"));
-+                        if (crawl && !response.IsSuccessStatusCode && !recoverableSession)
++                        if (strict && !response.IsSuccessStatusCode && !recoverableSession)
 +                            response.EnsureSuccessStatusCode();
 +                    }
-
--                return JObject.Parse(await response.Content.ReadAsStringAsync());
--            }
--            catch (Exception ex)
--            {
--                JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr недоступен: {ex.GetType().Name}: {ex.Message}");
--                return null;
-+                    if (crawl)
++
++                    if (strict)
 +                    {
 +                        string status = result?.Value<string>("status");
 +                        string message = result?.Value<string>("message") ?? "";
@@ -206,7 +240,7 @@ index 03ede90..0ee7695 100644
 +                {
 +                    // Do not include endpoint credentials, cookies or request payloads in logs.
 +                    JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr unavailable: {ex.GetType().Name}");
-+                    if (crawl)
++                    if (strict)
 +                        throw new SolverDependencyUnavailableException("Crawl browser dependency is unavailable; retry this page later.", ex);
 +                    return null;
 +                }
@@ -824,10 +858,28 @@ index cfd7f11..10bedaa 100644
          {
              var (cycle, pending, _) = ReadCycleProgress(trackerSlug);
 diff --git a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
-index 1010064..693b9ae 100644
+index 1010064..9d35df5 100644
 --- a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 +++ b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
-@@ -177,13 +177,16 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -27,6 +27,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+         static string CyclePath => ParseAllCycleStore.CyclePathForTracker(TrackerName);
+
+         readonly IMemoryCache _memoryCache;
++        internal readonly RutrackerQuick Quick;
+
+         static Dictionary<string, List<TaskParse>> taskParse = new Dictionary<string, List<TaskParse>>();
+
+@@ -52,6 +53,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+         public RutrackerSyncService(IMemoryCache memoryCache)
+         {
+             _memoryCache = memoryCache;
++            Quick = new RutrackerQuick("Data/temp/rutracker-quick.json",
++                RutrackerCategories.QuickParseIds.ToArray(), _parseLock,
++                (id, stats, token) => parsePage(id, 0, token, stats: stats), () => DateTime.UtcNow);
+         }
+
+         async ValueTask<bool> TakeLogin()
+@@ -177,13 +181,16 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
 
                      try
                      {
@@ -848,7 +900,7 @@ index 1010064..693b9ae 100644
 
                          if (!taskParse.ContainsKey(c))
                              taskParse.Add(c, new List<TaskParse>());
-@@ -199,7 +202,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -199,7 +206,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
                          if (pruned > 0)
                              ParserLog.Write(TrackerName, $"UpdateTasksParse cat={c}: pageCount={pageCount}, pruned={pruned}, total={val.Count}");
                      }
@@ -859,7 +911,7 @@ index 1010064..693b9ae 100644
                  }
 
                  if (catFilter == null)
-@@ -208,9 +213,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -208,9 +217,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
                          taskParse.Remove(stale);
                  }
 
@@ -871,6 +923,70 @@ index 1010064..693b9ae 100644
          }
 
          public Task<string> ParseAllTaskAsync(string cat = null, int maxPages = 0)
+@@ -334,7 +343,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+             });
+         }
+
+-        async Task<bool> parsePage(string cat, int page, CancellationToken cancellationToken = default, int maxTopics = 0)
++        async Task<bool> parsePage(string cat, int page, CancellationToken cancellationToken = default, int maxTopics = 0, QuickPage stats = null)
+         {
+             #region Авторизация
+             //if (Cookie == null)
+@@ -344,7 +353,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+             //}
+             #endregion
+
++            var timer = Stopwatch.StartNew();
+             string html = await HttpClient.Get($"{AppInit.conf.Rutracker.rqHost()}/forum/viewforum.php?f={cat}{(page == 0 ? "" : $"&start={page * 50}")}", /*cookie: Cookie, */useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
++            if (stats != null) stats.ListingMs = timer.ElapsedMilliseconds;
+             if (html == null || !RutrackerParser.LooksLikeForumListing(html))
+                 return false;
+
+@@ -352,24 +363,35 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+             if (maxTopics > 0 && torrents.Count > maxTopics)
+                 torrents = torrents.Take(maxTopics).ToList();
+
++            if (stats != null) stats.Rows = torrents.Count;
+             int topicsDone = 0;
+             int delayMs = AppInit.conf.Rutracker.parseDelay;
+-            int topicAttempts = Math.Max(1, AppInit.conf.Rutracker.topicFetchAttempts);
++            int topicAttempts = stats == null ? Math.Max(1, AppInit.conf.Rutracker.topicFetchAttempts) : 1;
+
+             await FileDB.AddOrUpdate(torrents, async (t, db) =>
+             {
++                cancellationToken.ThrowIfCancellationRequested();
+                 if (maxTopics > 0 && topicsDone >= maxTopics)
+                     return true;
+
+                 if (db.TryGetValue(t.url, out TorrentDetails _tcache) && RutrackerParser.ShouldSkipTopicFetch(_tcache, t))
++                {
++                    if (stats != null) stats.Cached++;
+                     return true;
++                }
+
+                 for (int attempt = 1; attempt <= topicAttempts; attempt++)
+                 {
+                     if (delayMs > 0)
+                         await Task.Delay(delayMs, cancellationToken);
+
++                    timer.Restart();
+                     var fullNews = await HttpClient.Get(AppInit.conf.Rutracker.rqHost(t.url), useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
++                    if (stats != null)
++                    {
++                        stats.Requests++;
++                        stats.TopicMs += timer.ElapsedMilliseconds;
++                    }
+                     bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews);
+                     if (ok)
+                     {
+@@ -381,6 +403,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+                         await Task.Delay(delayMs > 0 ? delayMs : 1500, cancellationToken);
+                 }
+
++                if (stats != null) stats.Missing++;
+                 return false;
+             });
+
 diff --git a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs b/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs
 index d1496a8..a42ab8b 100644
 --- a/Infrastructure/Trackers/TorrentBy/TorrentByParser.cs

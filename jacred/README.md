@@ -75,6 +75,33 @@ Measure current cache use and playback demand before imposing a hard memory
 limit; idle memory changes alone do not establish a leak. Keep dated production
 measurements and the selected resource budgets in private operator records.
 
+## RuTracker incremental refresh
+
+The scheduler submits `/cron/rutracker/Quick` at 00:20 and 02:20 local time.
+The second start covers a missed submission. Later calls use `resumeOnly=true`
+and never create a new cycle. The 60-second timeout covers submission only.
+`ACCEPTED` means the worker was scheduled. The worker shares its lock with
+manual Parse. The previous synchronous endpoint remains available. A stale
+`rutracker-parse` backoff file does not govern the new job.
+
+Keep `Data/temp/rutracker-quick.json` on the persistent mount. Each finished
+forum has an atomic checkpoint. Unvisited forums take priority after a restart.
+A daily start can replace yesterday's cycle once every forum had a turn.
+Each forum gets up to two passes, with a single request per uncached topic
+per pass. Failed topics leave the forum incomplete. Three consecutive unusable
+forums or an unavailable Solverr defer work for two hours. An explicit dependency
+outage preserves the current forum's attempt. The 20-hour worker limit is
+cooperative and can overrun while an outstanding browser request settles.
+
+Incremental work keeps the regular Solverr pool and existing request spacing.
+Weekly map updates keep the separate crawl pool. Check `/cron/rutracker/QuickStatus`
+on the private network for completed, pending and exhausted forums. ListingMs
+and TopicMs include HTTP wait time. Requests counts topic fetches, and
+missingAttempts accumulates failed topics even if later recovered. Check
+`counters["rutracker:Quick"]` in CrawlMetrics and the tracker log for
+completed, partial, deferred and cancelled runs. A completed scan can contain
+only cached entries. Verify new releases separately through search.
+
 ## MegaPeer
 
 The MegaPeer patch keeps the original catalogue keys for search and uses

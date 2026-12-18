@@ -52,6 +52,19 @@ exit "${TEST_CURL_RC:-0}"
         job, = [row for row in lines if " anibelka-parse " in row]
         self.assertEqual(job.split()[-1], "1800")
 
+    def test_rutracker_submission_is_not_completion(self):
+        for body in ("ok", "549 - 0 - True"):
+            self.assertEqual(self.run_job("rutracker-quick", body).returncode, 2)
+        r = self.run_job("rutracker-quick", "scheduled")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("ACCEPTED", r.stdout)
+        self.assertNotIn("SUCCESS", r.stdout)
+        for reply in ("work", "idle", "disabled"):
+            self.assertIn("SKIP", self.run_job("rutracker-quick", reply).stdout)
+        self.assertEqual(self.run_job("rutracker-quick", "", TEST_CURL_RC="28").returncode, 1)
+        self.assertFalse(self.state.with_name("rutracker-quick").exists())
+        self.assertIn("SKIP", self.run_job("rutracker-quick", "scheduled", TEST_TIME="7 10").stdout)
+
     def test_megapeer_requires_all_seven_categories_and_preserves_cooldown(self):
         state = self.state.with_name("megapeer-parse")
         state.write_text("1 0\n")

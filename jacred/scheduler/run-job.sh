@@ -28,7 +28,7 @@ fi
 # config/app-backup hour (04:00) and the monthly Sunday guest-backup window.
 # This gates new submissions only: JacRed has no supported live crawl pause.
 case "$JOB_NAME" in
-  *-parse|*-ParseAllTask|*-ParseLatest|*-ParseShows|*-UpdateTasksParse|parseall-resume)
+  rutracker-quick|*-parse|*-ParseAllTask|*-ParseLatest|*-ParseShows|*-UpdateTasksParse|parseall-resume)
     read -r local_day local_hour < <(date '+%u %H')
     local_hour=$((10#$local_hour))
     if (( local_hour == 4 || (local_day == 7 && local_hour >= 8 && local_hour < 12) )); then
@@ -150,6 +150,13 @@ case "$reply" in
     ;;
 esac
 case "$JOB_NAME" in
+  rutracker-quick)
+    if [[ "$reply" == scheduled ]]; then
+      log "ACCEPTED ${JOB_NAME}: background job submitted"
+      exit 0
+    fi
+    positive=false
+    ;;
   megapeer-parse)
     positive=false
     if [[ "$reply" =~ ^ok[[:space:]]categories=7[[:space:]]parsed=[1-9][0-9]{0,5}$ ]]; then

@@ -20,7 +20,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Sunday resumes after the Sunday backup window, not before it overnight.
 10 14 * * 0 /usr/local/bin/run-job.sh parseall-resume http://jacred:9117/cron/maintenance/ResumeParseAll 60
 # Tracker refreshes: cheap recent-page fetches keep daytime search reasonably fresh.
-20 0 * * * /usr/local/bin/run-job.sh rutracker-parse http://jacred:9117/cron/rutracker/parse 3600
+20 0,2 * * * /usr/local/bin/run-job.sh rutracker-quick http://jacred:9117/cron/rutracker/Quick 60
+20 6,8,10,12,14,16,18,20 * * * /usr/local/bin/run-job.sh rutracker-quick "http://jacred:9117/cron/rutracker/Quick?resumeOnly=true" 60
 35 1 * * 3 /usr/local/bin/run-job.sh rutracker-UpdateTasksParse http://jacred:9117/cron/rutracker/UpdateTasksParse 60
 35 1 * * 4 /usr/local/bin/run-job.sh kinozal-UpdateTasksParse http://jacred:9117/cron/kinozal/UpdateTasksParse 60
 # Kinozal allows one request a minute (reqMinute: 1), so refresh every six hours.

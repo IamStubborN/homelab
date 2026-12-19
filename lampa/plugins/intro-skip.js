@@ -21,7 +21,8 @@
       var source = card.source || 'tmdb', id = +(source === 'tmdb' || source === 'cub' ? card.id : card.tmdb_id);
       return id > 0 && id % 1 === 0 ? id : 0;
     }
-    function serial(card) { return !!card && (!!card.name || !!card.original_name || card.number_of_seasons > 0) && !card.original_title; }
+    // Lampa also fills title and original_title on every series card, so only the series fields tell them apart.
+    function serial(card) { return !!card && (!!card.name || !!card.original_name || card.number_of_seasons > 0); }
     function anime(card) {
       var genres = (card.genre_ids || []).concat((card.genres || []).map(function (genre) { return genre && genre.id; }));
       return genres.indexOf(16) >= 0 && (card.original_language === 'ja' || (card.origin_country || []).indexOf('JP') >= 0);

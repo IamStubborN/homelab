@@ -108,6 +108,17 @@ test('anime without TheIntroDB data falls back to AniSkip only for an episode an
   assert.equal(h.requests.filter(url => url.startsWith(ANIZIP)).length, 1, 'the mapping is fetched once per show');
 });
 
+test('a series card that Lampa extended with movie titles is still a series', async t => {
+  const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 30000, end_ms: 120000}]}});
+  // Lampa fills title, original_title and release_date on every rendered series card.
+  const card = Object.assign({title: show.name, original_title: show.original_name, release_date: '2020-01-01'}, show);
+  h.L.Player.play({url: 'v', card, season: 1, episode: 1});
+  await flush(); await flush();
+  h.time(35); h.button()['hover:enter'](); assert.deepEqual(h.seeks, [120]);
+  h.L.Player.play({url: 'm', card: {id: 5, title: 'Film', original_title: 'Film'}, season: 1, episode: 1});
+  assert.equal(h.requests.length, 1, 'a film is not looked up');
+});
+
 test('movies, torrents and provider segments start at once', async t => {
   const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 1000, end_ms: 9000}]}});
   h.L.Player.play({url: 'm', card: {id: 5, title: 'Film', original_title: 'Film'}});

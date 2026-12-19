@@ -13,6 +13,9 @@ namespace JacRed.Infrastructure.Trackers.TorrentBy;
 internal sealed class TorrentByStop(string reason) : Exception(reason)
 {
     internal string Reason { get; } = reason;
+    // The server answered, but not with a usable page. Blocks and network errors concern the whole site.
+    internal bool IsPageFailure => Reason is "http404" or "http410" or "invalidPage" or "noReleases"
+        || Reason.StartsWith("http5", StringComparison.Ordinal);
 
     internal static TorrentByStop InvalidListing(string reason)
     {
@@ -97,7 +100,7 @@ internal sealed class TorrentByAccess
             using var response = await client.GetAsync(uri, token);
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
                 throw new TorrentByStop("denied");
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode) throw new TorrentByStop($"http{(int)response.StatusCode}");
             return await response.Content.ReadAsStringAsync(token);
         }, settings.reqMinute, token);
     }

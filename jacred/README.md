@@ -47,13 +47,18 @@ completion does not count new releases.
 ## Crawl recovery and counters
 
 The local build pins JacRed 3.21.1 and applies `build/crawl-recovery.patch`
-and `build/overlay/`. The upstream runtime supplies the entrypoint and UI.
+and `build/overlay/`. The entrypoint, web UI and runtime stage are
+built from the same pinned upstream source, because its published image is no
+longer public.
 Build both JacRed and its scheduler when upgrading this pair.
 
 Background browser operations share one slot. A browser outage starts a
-60-second cooldown. The crawler waits 61 seconds before retrying the same
-page so timer rounding cannot consume the retry at the cooldown boundary.
-Full scans retain pending pages during outages. Weekly Kinozal and RuTracker
+60-second cooldown. A full scan retries the same page after about 1, 2, 4, 8,
+16 and 16 minutes, one second longer than the cooldown at least. Then it spends
+one of the page's three failures and defers the job. Pages that failed before
+go last in the next run, so one page cannot hold back the others. A browser
+session that crashed, or timed out repeatedly, is destroyed before its next
+use. Full scans retain pending pages during outages. Weekly Kinozal and RuTracker
 map updates allow one retry per affected request within the job deadline.
 If the dependency remains unavailable, the job is deferred until a later
 run. A scheduler acknowledgement only confirms submission.
@@ -103,11 +108,14 @@ Keep `Data/temp/rutracker-quick.json` on the persistent mount. Each finished
 forum has an atomic checkpoint. Unvisited forums take priority after a restart.
 A daily start can replace yesterday's cycle once every forum had a turn
 and no interrupted topic lists remain. Each forum gets up to two regular
-passes. An unavailable Solverr before any progress defers work without
-spending an attempt. A rate limit, access denial, challenge or future
+passes. An unavailable Solverr before any progress defers work. The second such
+failure in a row of one forum spends its attempt, or ends its continuation, so
+a page that always breaks the browser cannot freeze the cycle. A rate limit, access denial, challenge or future
 Retry-After on a failed response stops the pass immediately. Three consecutive
 transient topic failures within one forum or three unusable forums also
-trigger a pause.
+trigger a pause. A topic without a magnet next to indexed rows does not count.
+While a rate limit, access denial or challenge pauses Quick, the weekly map
+refresh and the full scan answer `paused`.
 
 When a pause interrupts a topic list, the checkpoint retains only outstanding
 topic IDs. The regular pass consumes one attempt. A forum can continue up to
@@ -212,7 +220,9 @@ for 72 hours. Other listing or network failures pause them for one hour.
 Keep `Data/temp/megapeer-resume.json` on the persistent mount. On a corrupt
 file the client suspends requests. An expired deadline allows the next
 eligible job to try again. A pause preserves pending pages and does not
-disable existing search or incoming synchronization. The deadline is a local
+disable existing search or incoming synchronization. In a full scan an HTTP
+404, 410 or 5xx answer or an unreadable page spends one of that page's three
+failures. The deadline is a local
 retry policy. Only the site operator controls an IP denial.
 
 Check `megapeer.paused`, `megapeer.resumeUtc` and `counters.megapeer` in
@@ -260,7 +270,9 @@ log and a new ID in search to establish freshness.
 
 The weekly map refresh starts at 00:30 on Thursday and has a 90-minute
 budget. The full crawl follows at 02:05. Rejected listings leave the previous
-map intact. A blocked page stays pending without consuming its failure budget.
+map intact. A block or network error leaves the page's failure budget alone. An
+HTTP 404, 410 or 5xx answer or an unreadable page spends one of three failures
+and puts that page last in the next run.
 The scheduler treats `paused` as a skip and preserves its own backoff.
 
 ## Network
@@ -408,4 +420,5 @@ login by password, upstream included, so the cookie cannot renew itself.
 `lostfilm-auth-check.sh` runs 28 minutes after each refresh. When at least
 half of the run's items failed to resolve to magnets, it sends one Telegram
 message (the disk-watchdog bot and chat) and another once LostFilm recovers.
+An undelivered message is sent again after the next refresh.
 Its state is `data/log/.scheduler-backoff/lostfilm-auth`.

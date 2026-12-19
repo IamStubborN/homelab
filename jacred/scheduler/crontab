@@ -68,7 +68,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 2 * * 6 /usr/local/bin/run-job.sh anibelka-ParseLatest http://jacred:9117/cron/anibelka/ParseLatest 900
 43 1 * * * /usr/local/bin/run-job.sh ultradox-parse http://jacred:9117/cron/ultradox/parse 900
 30 0 * * 0 /usr/local/bin/run-job.sh ultradox-UpdateTasksParse http://jacred:9117/cron/ultradox/UpdateTasksParse 60
-0 2 * * 0 /usr/local/bin/run-job.sh ultradox-ParseLatest http://jacred:9117/cron/ultradox/ParseLatest 900
+# No ultradox-ParseLatest: it creates a full cycle, which parseall-resume would then crawl.
 12 2,6,10,14,18 * * * /usr/local/bin/run-job.sh knaben-parse http://jacred:9117/cron/knaben/parse 900
 # Previously disabled jobs remain disabled: Rutracker/Kinozal/Ultradox full
 # cycle kicks, Cloudflare warmup and archive backfills.

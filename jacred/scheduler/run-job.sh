@@ -165,6 +165,10 @@ if [[ "$JOB_NAME" == torrentby-* && "$reply" == paused ]]; then
   log "SKIP ${JOB_NAME}: TorrentBy cooldown active, backoff unchanged"
   exit 0
 fi
+if [[ "$JOB_NAME" == rutracker-* && "$reply" == paused ]]; then
+  log "SKIP ${JOB_NAME}: RuTracker access pause active, backoff unchanged"
+  exit 0
+fi
 positive=false
 case "$reply" in
   ok|scheduled) positive=true ;;

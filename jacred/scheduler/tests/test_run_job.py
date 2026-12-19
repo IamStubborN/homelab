@@ -128,6 +128,12 @@ exit "${TEST_CURL_RC:-0}"
         self.assertEqual(self.run_job("torrentby-parse", "ok categories=9 parsed=887").returncode, 0)
         self.assertFalse(state.exists())
 
+    def test_rutracker_access_pause_is_a_skip(self):
+        for job in ("rutracker-UpdateTasksParse", "rutracker-ParseAllTask"):
+            result = self.run_job(job, "paused")
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("SKIP", result.stdout)
+
     def test_rudub_only_accepts_a_verified_import(self):
         state = self.state.with_name("rudub-parse")
         state.write_text("1 0\n")

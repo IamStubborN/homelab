@@ -127,6 +127,8 @@ namespace JacRed.Infrastructure.Trackers.Megapeer
 
                     var pending = taskParse.ToArray()
                         .SelectMany(t => t.Value.Where(v => ParseAllCycleStore.IsPendingInCycle(v, cycle)).Select(v => (cat: t.Key, val: v)))
+                        // Pages that failed before go last, so they cannot hold back the rest.
+                        .OrderBy(item => item.val.parseAllFailCount)
                         .ToArray();
                     int done = 0;
                     TrackerSyncHelpers.ReportProgress(TrackerName, "ParseAllTask", 0, pending.Length);
@@ -135,8 +137,14 @@ namespace JacRed.Infrastructure.Trackers.Megapeer
                     {
                         ct.ThrowIfCancellationRequested();
                         await TrackerSyncHelpers.WaitWhileHourlyParseBusy(_parseLock, ct, TrackerName);
-                        var result = await MegapeerParser.ParsePageAsync(item.cat, item.val.page, ct, fullScan: true);
-                        ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: result.missing == 0);
+                        bool complete;
+                        try { complete = (await MegapeerParser.ParsePageAsync(item.cat, item.val.page, ct, fullScan: true)).missing == 0; }
+                        catch (MegapeerStop stop) when (stop.IsPageFailure)
+                        {
+                            ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: false);
+                            throw;
+                        }
+                        ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: complete);
 
                         done++;
                         TrackerSyncHelpers.ReportProgress(TrackerName, "ParseAllTask", done, pending.Length, item.cat, item.val.page);
@@ -145,7 +153,7 @@ namespace JacRed.Infrastructure.Trackers.Megapeer
                 }
                 catch (MegapeerStop stop)
                 {
-                    // The origin was not readable. Do not spend a page failure or settle this slot.
+                    // The origin was not readable. Only an answer about this page spends its failure budget.
                     TrackerSyncHelpers.MarkIncomplete(TrackerName);
                     ParserLog.Write(TrackerName, $"Full scan stopped: {stop.Reason}");
                 }

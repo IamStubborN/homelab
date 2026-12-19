@@ -34,6 +34,7 @@ internal sealed class QuickState
     public Dictionary<string, int> Resumes = new();
     public int DisappearedTopics, ResumeLimitHits;
     public Dictionary<string, int> Attempts = new();
+    public Dictionary<string, int> DependencyFailures = new();
     public HashSet<string> Done = new();
     public DateTime? RetryAfterUtc;
     public string PauseReason;
@@ -62,6 +63,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
     const string Scope = "rutracker:Quick";
     const int Budget = 2;
     const int ResumeLimit = 2;
+    const int DependencyLimit = 2;
     internal Task Worker { get; private set; } = Task.CompletedTask;
 
     QuickState Load()
@@ -111,6 +113,18 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             resumedPasses = s.Resumes.Values.Sum(), resumeLimitHits = s.ResumeLimitHits, disappearedTopics = s.DisappearedTopics,
             unvisitedTopics = s.UnvisitedTopics, listingFailures = s.ListingFailures, responseSignals = s.ResponseSignals,
             s.ListingMs, s.TopicMs, s.Requests, missingAttempts = s.Missing, missingReasons = s.MissingReasons, s.Cached };
+    }
+
+    // The site itself refused us. Other RuTracker jobs must respect the same deadline.
+    internal bool AccessPaused
+    {
+        get
+        {
+            QuickState s;
+            try { s = Load(); }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException) { return false; }
+            return s?.RetryAfterUtc > utcNow() && s.PauseReason is ("rateLimit" or "accessDenied" or "challenge");
+        }
     }
 
     internal string Start(DateTime today, bool resumeOnly, CancellationToken stopping)
@@ -198,8 +212,24 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             catch (SolverDependencyUnavailableException)
             {
                 CrawlMetrics.Current.Record(Scope, "deferred");
-                if (page.Requests + page.Cached == 0)
+                // A fresh listing was read: checkpoint its topics below, with the failed one last.
+                if (page.Requests + page.Cached == 0 && (resuming || page.Rows == 0))
                 {
+                    if (resuming && page.Outstanding != null) s.Remaining[id] = page.Outstanding;
+                    int failures = s.DependencyFailures[id] = s.DependencyFailures.GetValueOrDefault(id) + 1;
+                    // An outage is not this forum's fault, but a page that always breaks the browser
+                    // looks the same. After repeated failures let the other forums go first.
+                    if (failures >= DependencyLimit)
+                    {
+                        s.DependencyFailures.Remove(id);
+                        if (resuming)
+                        {
+                            s.Remaining.Remove(id);
+                            s.ResumeLimitHits++;
+                            CrawlMetrics.Current.Record(Scope, "resumeLimitHits");
+                        }
+                        else s.Attempts[id] = s.Attempts.GetValueOrDefault(id) + 1;
+                    }
                     s.Pause("dependency", utcNow());
                     ParseAllCycleStore.WriteJsonAtomic(path, s);
                     RecordPacing();
@@ -217,6 +247,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
                 valid = false;
             }
             token.ThrowIfCancellationRequested();
+            s.DependencyFailures.Remove(id);
             bool ok = valid && page.Rows > 0 && page.Missing == 0 && page.Absent == 0
                 && page.PauseReason == null && (page.Outstanding == null || page.Outstanding.Count == 0);
             if (resuming)
@@ -263,7 +294,10 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             s.Cached += page.Cached;
             int unvisited = Math.Max(0, page.Rows - page.Cached - page.Requests);
             s.UnvisitedTopics += unvisited;
-            consecutiveFailures = !valid || page.Rows == 0 || (page.Requests > 0 && page.Requests == page.Missing) ? consecutiveFailures + 1 : 0;
+            // Next to cached rows, a topic without a magnet is a dead release, not a failing site.
+            bool onlyDeadTopics = page.Cached > 0 && page.Reasons.GetValueOrDefault("noMagnet") == page.Missing;
+            consecutiveFailures = !valid || page.Rows == 0 || (page.Requests > 0 && page.Requests == page.Missing && !onlyDeadTopics)
+                ? consecutiveFailures + 1 : 0;
             if (consecutiveFailures >= 3) page.PauseReason ??= "forumFailures";
             if (page.PauseReason != null)
                 s.Pause(page.PauseReason, utcNow(), page.RetryUtc);

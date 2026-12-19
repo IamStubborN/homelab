@@ -1,5 +1,5 @@
 diff --git a/Application/Maintenance/ParseAllResumeService.cs b/Application/Maintenance/ParseAllResumeService.cs
-index 7bec66c..ffc813a 100644
+index 7bec66c..d5dae0a 100644
 --- a/Application/Maintenance/ParseAllResumeService.cs
 +++ b/Application/Maintenance/ParseAllResumeService.cs
 @@ -18,6 +18,10 @@ namespace JacRed.Application.Maintenance
@@ -13,16 +13,21 @@ index 7bec66c..ffc813a 100644
      }
 
      public sealed class ParseAllResumeService
-@@ -89,6 +93,8 @@ namespace JacRed.Application.Maintenance
+@@ -84,11 +88,12 @@ namespace JacRed.Application.Maintenance
+
+         static ParseAllResumeSnapshot Describe(IParseAllStarter starter)
+         {
+-            var (cycle, pending, mapCount) = ParseAllCycleStore.ReadCycleProgress(starter.TrackerName);
++            var (cycle, pending, mapCount) = ParseAllCycleStore.ReadCycleProgress(starter.TrackerName, out var pages);
+             var job = TrackerSyncHelpers.GetActiveJobs().FirstOrDefault(j =>
                  string.Equals(j.Tracker, starter.TrackerName, StringComparison.OrdinalIgnoreCase)
                  && string.Equals(j.JobLabel, "ParseAllTask", StringComparison.OrdinalIgnoreCase));
 
-+            var outcomes = ParseAllCycleStore.CountSettledOutcomes(
-+                ParseAllCycleStore.LoadTaskParsePages(starter.TrackerName), cycle);
++            var outcomes = ParseAllCycleStore.CountSettledOutcomes(pages, cycle);
              return new ParseAllResumeSnapshot
              {
                  tracker = starter.TrackerName,
-@@ -98,7 +104,11 @@ namespace JacRed.Application.Maintenance
+@@ -98,7 +103,11 @@ namespace JacRed.Application.Maintenance
                  mapCount = mapCount,
                  cycleStartedAtUtc = cycle?.StartedAtUtc,
                  pagesCompleted = job?.PagesCompleted,
@@ -103,10 +108,18 @@ index b1f4d74..a46a201 100644
          {
              return await _syncService.ParseAsync(page, cat, maxTopics);
 diff --git a/Infrastructure/Networking/CloudflareClearance.cs b/Infrastructure/Networking/CloudflareClearance.cs
-index 03ede90..ccc9d86 100644
+index 03ede90..e4987de 100644
 --- a/Infrastructure/Networking/CloudflareClearance.cs
 +++ b/Infrastructure/Networking/CloudflareClearance.cs
-@@ -52,6 +52,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -38,6 +38,7 @@ namespace JacRed.Infrastructure.Networking
+             public bool Alive;
+             public DateTime LastUse = DateTime.MinValue;
+             public int ConsecutiveBrowserTimeouts;
++            public bool NeedsRecycle;
+
+             public BrowserSession(string name, string solverUrl)
+             {
+@@ -52,6 +53,7 @@ namespace JacRed.Infrastructure.Networking
          static readonly AsyncLocal<bool> _crawlLane = new();
 
          static Timer _idleTimer;
@@ -114,7 +127,7 @@ index 03ede90..ccc9d86 100644
 
          /// <summary>
          /// Route FlareSolverr calls to <c>flaresolverr.crawlUrl</c> (ParseAll / UpdateTasks / ParseLatest).
-@@ -86,6 +87,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -86,6 +88,7 @@ namespace JacRed.Infrastructure.Networking
          readonly struct FlareSolverrSettingsView
          {
              public readonly string Url;
@@ -122,7 +135,7 @@ index 03ede90..ccc9d86 100644
              public readonly int MaxTimeoutMs;
              public readonly int SessionIdleMinutes;
              public readonly int BrowserTimeoutRetries;
-@@ -101,6 +103,9 @@ namespace JacRed.Infrastructure.Networking
+@@ -101,6 +104,9 @@ namespace JacRed.Infrastructure.Networking
              public FlareSolverrSettingsView(Models.AppConf.FlareSolverrSettings c, string url)
              {
                  Url = url;
@@ -132,7 +145,7 @@ index 03ede90..ccc9d86 100644
                  MaxTimeoutMs = c.maxTimeoutMs;
                  SessionIdleMinutes = c.sessionIdleMinutes;
                  BrowserTimeoutRetries = Math.Max(0, c.browserTimeoutRetries);
-@@ -182,7 +187,10 @@ namespace JacRed.Infrastructure.Networking
+@@ -182,7 +188,10 @@ namespace JacRed.Infrastructure.Networking
 
              // Реальная задача CF, не jsd/main.js на обычной выдаче.
              return body.Contains("orchestrate/chl_page", StringComparison.OrdinalIgnoreCase)
@@ -144,7 +157,23 @@ index 03ede90..ccc9d86 100644
          }
 
          public static bool IsGuarded(string host)
-@@ -327,7 +335,10 @@ namespace JacRed.Infrastructure.Networking
+@@ -284,6 +293,15 @@ namespace JacRed.Infrastructure.Networking
+             await session.Gate.WaitAsync();
+             try
+             {
++                if (session.NeedsRecycle)
++                {
++                    try { await DestroySessionAsync(conf, session); }
++                    catch (SolverDependencyUnavailableException ex) when (!ex.BackingOff) { }
++                    session.Alive = false;
++                    session.NeedsRecycle = false;
++                    session.ConsecutiveBrowserTimeouts = 0;
++                }
++
+                 if (!session.Alive && !await CreateSessionAsync(conf, session))
+                     return null;
+
+@@ -327,7 +345,10 @@ namespace JacRed.Infrastructure.Networking
                          $"{host}: FlareSolverr session recycle — {failMessage}");
                  }
 
@@ -156,15 +185,24 @@ index 03ede90..ccc9d86 100644
                  session.ConsecutiveBrowserTimeouts = 0;
 
                  if (!await CreateSessionAsync(conf, session))
-@@ -350,6 +361,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -350,6 +371,16 @@ namespace JacRed.Infrastructure.Networking
                  TouchSession(conf, session);
                  return null;
              }
-+            catch (SolverDependencyUnavailableException) { throw; }
++            catch (SolverDependencyUnavailableException ex)
++            {
++                // The caller retries the page later. A crashed browser stays dead until its session
++                // is destroyed; a single timeout says more about the page.
++                if (session.Alive && ex.BrowserMessage != null
++                    && (!IsBrowserTimeoutMessage(ex.BrowserMessage)
++                        || ++session.ConsecutiveBrowserTimeouts >= conf.RecycleAfterTimeouts))
++                    session.NeedsRecycle = true;
++                throw;
++            }
              catch (Exception ex)
              {
                  JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr: {host}: {ex.GetType().Name}: {ex.Message}");
-@@ -440,6 +452,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -440,6 +471,7 @@ namespace JacRed.Infrastructure.Networking
                  return (FastOutcome.NotAvailable, null);
              }
 
@@ -172,7 +210,7 @@ index 03ede90..ccc9d86 100644
              if (status == 200 && !string.IsNullOrWhiteSpace(body))
                  return (FastOutcome.Ok, body);
 
-@@ -606,6 +619,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -606,6 +638,7 @@ namespace JacRed.Infrastructure.Networking
                  session.ConsecutiveBrowserTimeouts = 0;
                  await CreateSessionAsync(conf, session);
              }
@@ -180,7 +218,7 @@ index 03ede90..ccc9d86 100644
              catch (Exception ex)
              {
                  JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr recycle {host}: {ex.GetType().Name}: {ex.Message}");
-@@ -698,6 +712,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -698,6 +731,7 @@ namespace JacRed.Infrastructure.Networking
              var solution = root.Value<JObject>("solution");
              int status = solution?.Value<int?>("status") ?? 0;
              string html = solution?.Value<string>("response");
@@ -188,7 +226,7 @@ index 03ede90..ccc9d86 100644
 
              if (status != 200 || string.IsNullOrWhiteSpace(html))
                  return (FetchOutcome.PageFailed, null, $"http {status}");
-@@ -774,6 +789,8 @@ namespace JacRed.Infrastructure.Networking
+@@ -774,6 +808,8 @@ namespace JacRed.Infrastructure.Networking
                         || (root.Value<string>("message") ?? "").IndexOf("already exists", StringComparison.OrdinalIgnoreCase) >= 0);
 
              session.Alive = ok;
@@ -197,7 +235,7 @@ index 03ede90..ccc9d86 100644
 
              if (ok)
                  JacRedLog.Warning(JacRedLogCategories.Host, $"FlareSolverr: сессия {session.Name} создана");
-@@ -805,6 +822,23 @@ namespace JacRed.Infrastructure.Networking
+@@ -805,6 +841,23 @@ namespace JacRed.Infrastructure.Networking
              _idleTimer.Change(period, period);
          }
 
@@ -221,7 +259,7 @@ index 03ede90..ccc9d86 100644
          static void CloseIfIdle()
          {
              var settings = AppInit.conf?.flaresolverr;
-@@ -831,15 +865,13 @@ namespace JacRed.Infrastructure.Networking
+@@ -831,15 +884,13 @@ namespace JacRed.Infrastructure.Networking
                      if (sessionConf.Url == null)
                          continue;
 
@@ -244,7 +282,7 @@ index 03ede90..ccc9d86 100644
                  }
                  catch (Exception ex)
                  {
-@@ -854,21 +886,110 @@ namespace JacRed.Infrastructure.Networking
+@@ -854,21 +905,115 @@ namespace JacRed.Infrastructure.Networking
 
          #endregion
 
@@ -296,7 +334,12 @@ index 03ede90..ccc9d86 100644
 +                        bool recoverableSession = response.StatusCode == System.Net.HttpStatusCode.InternalServerError
 +                            && IsRecoverableSessionMessage(result.Value<string>("message"));
 +                        if (strict && !response.IsSuccessStatusCode && !recoverableSession)
++                        {
++                            if (response.StatusCode == System.Net.HttpStatusCode.InternalServerError
++                                && result.Value<string>("message") is string failure)
++                                throw new SolverDependencyUnavailableException("Crawl browser operation failed; retry this page later.") { BrowserMessage = failure };
 +                            response.EnsureSuccessStatusCode();
++                        }
 +                    }
 +
 +                    if (strict)
@@ -307,7 +350,7 @@ index 03ede90..ccc9d86 100644
 +                        if (string.IsNullOrWhiteSpace(status)
 +                            || (!string.Equals(status, "ok", StringComparison.OrdinalIgnoreCase)
 +                                && (!sessionRecovery || IsDependencyFailureMessage(message))))
-+                            throw new SolverDependencyUnavailableException("Crawl browser dependency could not complete the operation; retry this page later.");
++                            throw new SolverDependencyUnavailableException("Crawl browser dependency could not complete the operation; retry this page later.") { BrowserMessage = string.IsNullOrWhiteSpace(message) ? null : message };
 +                        if (string.Equals(status, "ok", StringComparison.OrdinalIgnoreCase)
 +                            && payload.TryGetValue("cmd", out var command)
 +                            && (Equals(command, "request.get") || Equals(command, "request.post")))
@@ -368,7 +411,7 @@ index 03ede90..ccc9d86 100644
  }
 diff --git a/Infrastructure/Networking/CrawlSolverAdmission.cs b/Infrastructure/Networking/CrawlSolverAdmission.cs
 new file mode 100644
-index 0000000..0aed3d0
+index 0000000..853eb05
 --- /dev/null
 +++ b/Infrastructure/Networking/CrawlSolverAdmission.cs
 @@ -0,0 +1,50 @@
@@ -409,7 +452,7 @@ index 0000000..0aed3d0
 +                if (utcNow() < retryAfter)
 +                {
 +                    Trackers.CrawlMetrics.Current.Record("solver", "backoffBlocks");
-+                    throw new SolverDependencyUnavailableException("Crawl browser dependency is backing off; retry this page later.");
++                    throw new SolverDependencyUnavailableException("Crawl browser dependency is backing off; retry this page later.") { BackingOff = true };
 +                }
 +                try { return await operation(); }
 +                catch (SolverDependencyUnavailableException)
@@ -453,10 +496,10 @@ index a79fe45..6ac3d4e 100644
                      throw;
 diff --git a/Infrastructure/Networking/SolverDependencyUnavailableException.cs b/Infrastructure/Networking/SolverDependencyUnavailableException.cs
 new file mode 100644
-index 0000000..8219b62
+index 0000000..3104474
 --- /dev/null
 +++ b/Infrastructure/Networking/SolverDependencyUnavailableException.cs
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,17 @@
 +using System;
 +
 +namespace JacRed.Infrastructure.Networking
@@ -464,6 +507,12 @@ index 0000000..8219b62
 +    /// <summary>A crawl dependency failed; the current page has not been evaluated.</summary>
 +    public sealed class SolverDependencyUnavailableException : Exception
 +    {
++        /// <summary>The browser's own answer, if it gave one. Never log it: it can contain the page address.</summary>
++        internal string BrowserMessage { get; init; }
++
++        /// <summary>No request was sent: an earlier failure still blocks the pool.</summary>
++        internal bool BackingOff { get; init; }
++
 +        public SolverDependencyUnavailableException(string message, Exception innerException = null)
 +            : base(message, innerException) { }
 +    }
@@ -520,7 +569,7 @@ index a783247..2c92027 100644
          {
              var outList = new List<AnibelkaListingItem>();
 diff --git a/Infrastructure/Trackers/Anibelka/AnibelkaSyncService.cs b/Infrastructure/Trackers/Anibelka/AnibelkaSyncService.cs
-index f5e5de1..975e746 100644
+index f5e5de1..b4b3e19 100644
 --- a/Infrastructure/Trackers/Anibelka/AnibelkaSyncService.cs
 +++ b/Infrastructure/Trackers/Anibelka/AnibelkaSyncService.cs
 @@ -96,7 +96,7 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
@@ -550,20 +599,36 @@ index f5e5de1..975e746 100644
              }, cancellationToken);
          }
 
-@@ -210,9 +210,10 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+@@ -198,6 +198,8 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+                     var pending = taskParse.ToArray()
+                         .SelectMany(t => t.Value.Where(v => ParseAllCycleStore.IsPendingInCycle(v, cycle))
+                             .Select(v => (cat: t.Key, val: v)))
++                        // Pages that failed before go last, so they cannot hold back the rest.
++                        .OrderBy(item => item.val.parseAllFailCount)
+                         .ToArray();
+                     int done = 0;
+                     TrackerSyncHelpers.ReportProgress(TrackerName, "ParseAllTask", 0, pending.Length);
+@@ -210,14 +212,17 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
 
                          try
                          {
 -                            await ParseSectionPageAsync(host, item.cat, item.val.page, ct);
 +                            var result = await TrackerSyncHelpers.RetryBrowserDependencyAsync(TrackerName,
-+                                token => ParseSectionPageAsync(host, item.cat, item.val.page, token), ct);
++                                token => ParseSectionPageAsync(host, item.cat, item.val.page, token), ct,
++                                gaveUp: () => ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: false));
                              // Empty listings still count as done (Go markPageToday).
 -                            ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: true);
 +                            ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: result.failed == 0);
                          }
                          catch (OperationCanceledException) when (ct.IsCancellationRequested)
                          {
-@@ -255,6 +256,7 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+                             throw;
+                         }
++                        catch (SolverDependencyUnavailableException) { throw; }
+                         catch (Exception ex)
+                         {
+                             ParserLog.Write(TrackerName, $"ParseAllTask f={item.cat} page={item.val.page} error: {ex.Message}");
+@@ -255,6 +260,7 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
                      await RebuildTasksAsync(host, cancellationToken);
 
                  var log = new StringBuilder();
@@ -571,7 +636,7 @@ index f5e5de1..975e746 100644
                  try
                  {
                      var sw = Stopwatch.StartNew();
-@@ -273,9 +275,13 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+@@ -273,9 +279,13 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
 
                              try
                              {
@@ -588,7 +653,7 @@ index f5e5de1..975e746 100644
                              }
                              catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                              {
-@@ -283,6 +289,7 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+@@ -283,6 +293,7 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
                              }
                              catch (Exception ex)
                              {
@@ -596,7 +661,7 @@ index f5e5de1..975e746 100644
                                  ParserLog.Write(TrackerName, $"ParseLatest f={task.Key} page={val.page} error: {ex.Message}");
                              }
 
-@@ -292,14 +299,15 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+@@ -292,14 +303,15 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
 
                      PersistTaskParse();
                      ParseAllCycleStore.SaveState(CyclePath, cycle);
@@ -614,7 +679,7 @@ index f5e5de1..975e746 100644
              }, cancellationToken);
          }
 
-@@ -362,13 +370,14 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+@@ -362,13 +374,14 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
                      { "page", page },
                      { "url", listUrl }
                  });
@@ -631,7 +696,7 @@ index f5e5de1..975e746 100644
              var torrents = new List<AnibelkaDetails>();
              foreach (var item in items)
              {
-@@ -388,6 +397,7 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+@@ -388,6 +401,7 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
                  if (string.IsNullOrEmpty(topicHtml)
                      || !AnibelkaParser.TryParseTopicHtml(topicHtml, out var info))
                  {
@@ -639,7 +704,7 @@ index f5e5de1..975e746 100644
                      continue;
                  }
 
-@@ -413,7 +423,9 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
+@@ -413,7 +427,9 @@ namespace JacRed.Infrastructure.Trackers.Anibelka
                  });
              }
 
@@ -651,7 +716,7 @@ index f5e5de1..975e746 100644
 
          async Task<(int fetched, int added, int updated, int skipped, int failed)> SaveTorrentsAsync(
 diff --git a/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs b/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs
-index 7da0a66..b8f578e 100644
+index 7da0a66..e2c5fbd 100644
 --- a/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs
 +++ b/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs
 @@ -293,11 +293,18 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
@@ -741,13 +806,23 @@ index 7da0a66..b8f578e 100644
          }
 
          public Task<string> ParseAllTaskAsync()
-@@ -420,13 +433,15 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+@@ -409,6 +422,8 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+                         .SelectMany(cat => cat.Value.ToArray()
+                             .SelectMany(arg => arg.Value.Where(v => ParseAllCycleStore.IsPendingInCycle(v, cycle))
+                                 .Select(v => (cat: cat.Key, arg: arg.Key, val: v))))
++                        // Pages that failed before go last, so they cannot hold back the rest.
++                        .OrderBy(item => item.val.parseAllFailCount)
+                         .ToArray();
+                     int attempted = 0;
+                     int succeeded = 0;
+@@ -420,13 +435,16 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
                          await TrackerSyncHelpers.YieldToHourlyParseAndThrottleAsync(
                              _parseLock, TrackerName, AppInit.conf.Kinozal.parseDelay, ct);
 
 -                        bool res = await parsePage(item.cat, item.val.page, item.arg, ct);
 +                        bool res = await TrackerSyncHelpers.RetryBrowserDependencyAsync(TrackerName,
-+                            token => parsePage(item.cat, item.val.page, item.arg, token), ct);
++                            token => parsePage(item.cat, item.val.page, item.arg, token), ct,
++                            gaveUp: () => ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: false));
                          TrackerSyncHelpers.NoteRequest(TrackerName);
 -                        if (ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, res))
 +                        ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, res);
@@ -934,21 +1009,31 @@ index 7fbef80..5a89d92 100644
 
                  string _sid = Match("alt=\"S\"><font [^>]+>([0-9]+)</font>", 1);
 diff --git a/Infrastructure/Trackers/NNMClub/NNMClubSyncService.cs b/Infrastructure/Trackers/NNMClub/NNMClubSyncService.cs
-index a93174b..f59a996 100644
+index a93174b..465a5c6 100644
 --- a/Infrastructure/Trackers/NNMClub/NNMClubSyncService.cs
 +++ b/Infrastructure/Trackers/NNMClub/NNMClubSyncService.cs
-@@ -142,7 +142,8 @@ namespace JacRed.Infrastructure.Trackers.NNMClub
+@@ -132,6 +132,8 @@ namespace JacRed.Infrastructure.Trackers.NNMClub
+
+                     var pending = taskParse.ToArray()
+                         .SelectMany(t => t.Value.Where(v => ParseAllCycleStore.IsPendingInCycle(v, cycle)).Select(v => (cat: t.Key, val: v)))
++                        // Pages that failed before go last, so they cannot hold back the rest.
++                        .OrderBy(item => item.val.parseAllFailCount)
+                         .ToArray();
+                     int done = 0;
+                     TrackerSyncHelpers.ReportProgress(TrackerName, "ParseAllTask", 0, pending.Length);
+@@ -142,7 +144,9 @@ namespace JacRed.Infrastructure.Trackers.NNMClub
                          await TrackerSyncHelpers.YieldToHourlyParseAndThrottleAsync(
                              _parseLock, TrackerName, AppInit.conf.NNMClub.parseDelay, ct);
 
 -                        var status = await parsePage(item.cat, item.val.page, ct);
 +                        var status = await TrackerSyncHelpers.RetryBrowserDependencyAsync(TrackerName,
-+                            token => parsePage(item.cat, item.val.page, token), ct);
++                            token => parsePage(item.cat, item.val.page, token), ct,
++                            gaveUp: () => ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: false));
                          TrackerSyncHelpers.NoteRequest(TrackerName);
                          ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, NNMClubPortalPagination.ShouldSettleTask(status));
 
 diff --git a/Infrastructure/Trackers/ParseAllCycleStore.cs b/Infrastructure/Trackers/ParseAllCycleStore.cs
-index cfd7f11..10bedaa 100644
+index cfd7f11..ca3d4fc 100644
 --- a/Infrastructure/Trackers/ParseAllCycleStore.cs
 +++ b/Infrastructure/Trackers/ParseAllCycleStore.cs
 @@ -107,6 +107,9 @@ namespace JacRed.Infrastructure.Trackers
@@ -978,7 +1063,21 @@ index cfd7f11..10bedaa 100644
              ParserLog.Write(tracker, $"ParseAll skip slot page={page.page} after {DefaultFailBudget} failures");
              return true;
          }
-@@ -286,6 +292,22 @@ namespace JacRed.Infrastructure.Trackers
+@@ -278,14 +284,35 @@ namespace JacRed.Infrastructure.Trackers
+         }
+
+         public static (ParseAllCycleState cycle, int pending, int mapCount) ReadCycleProgress(string trackerSlug)
++            => ReadCycleProgress(trackerSlug, out _);
++
++        /// <summary>Also returns the parsed pages, so callers need not read the checkpoint twice.</summary>
++        public static (ParseAllCycleState cycle, int pending, int mapCount) ReadCycleProgress(
++            string trackerSlug, out IReadOnlyList<TaskParse> pages)
+         {
+-            var pages = LoadTaskParsePages(trackerSlug);
++            pages = LoadTaskParsePages(trackerSlug);
+             var cycle = LoadState(CyclePathForTracker(trackerSlug));
+             int mapCount = cycle?.MapCount > 0 ? cycle.MapCount : pages.Count;
+             int pending = cycle == null ? pages.Count : CountPendingInCycle(pages, cycle);
              return (cycle, pending, mapCount);
          }
 
@@ -1038,7 +1137,7 @@ index 32e5a69..20da2a0 100644
 
          /// <summary>
 diff --git a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
-index 1010064..5b31f94 100644
+index 1010064..e426ce5 100644
 --- a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 +++ b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 @@ -27,6 +27,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
@@ -1059,7 +1158,24 @@ index 1010064..5b31f94 100644
          }
 
          async ValueTask<bool> TakeLogin()
-@@ -177,13 +181,16 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -165,6 +169,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+
+         public Task<string> UpdateTasksParseAsync(string cat = null)
+         {
++            if (Quick.AccessPaused) return Task.FromResult("paused");
+             return Task.FromResult(TrackerSyncHelpers.RunUpdateTasksParseInBackground(TrackerName, _updateTasksWork, checkDisabled: false, async ct =>
+             {
+                 var catFilter = ResolveCatFilter(cat);
+@@ -174,16 +179,28 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+                 foreach (string c in cats)
+                 {
+                     ct.ThrowIfCancellationRequested();
++                    if (Quick.AccessPaused)
++                    {
++                        TrackerSyncHelpers.MarkIncomplete(TrackerName, "UpdateTasksParse");
++                        ParserLog.Write(TrackerName, $"UpdateTasksParse stopped at cat={c}: access paused");
++                        break;
++                    }
 
                      try
                      {
@@ -1067,6 +1183,9 @@ index 1010064..5b31f94 100644
 -                        if (html == null)
 -                            continue;
 -
++                        // Bounded, so that about 240 forums still fit into the job's time limit.
++                        int delayMs = Math.Clamp(AppInit.conf.Rutracker.parseDelay, 0, 2000);
++                        if (delayMs > 0) await Task.Delay(delayMs, ct);
 +                        string html = await TrackerSyncHelpers.RetryBrowserDependencyAsync(TrackerName,
 +                            token => HttpClient.Get($"{AppInit.conf.Rutracker.rqHost()}/forum/viewforum.php?f={c}",
 +                                useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: token).AsTask(),
@@ -1080,7 +1199,7 @@ index 1010064..5b31f94 100644
 
                          if (!taskParse.ContainsKey(c))
                              taskParse.Add(c, new List<TaskParse>());
-@@ -199,7 +206,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -199,7 +216,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
                          if (pruned > 0)
                              ParserLog.Write(TrackerName, $"UpdateTasksParse cat={c}: pageCount={pageCount}, pruned={pruned}, total={val.Count}");
                      }
@@ -1091,7 +1210,7 @@ index 1010064..5b31f94 100644
                  }
 
                  if (catFilter == null)
-@@ -208,9 +217,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -208,13 +227,14 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
                          taskParse.Remove(stale);
                  }
 
@@ -1103,7 +1222,32 @@ index 1010064..5b31f94 100644
          }
 
          public Task<string> ParseAllTaskAsync(string cat = null, int maxPages = 0)
-@@ -334,7 +343,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+         {
++            if (Quick.AccessPaused) return Task.FromResult("paused");
+             return Task.FromResult(TrackerSyncHelpers.RunParseAllTaskInBackground(TrackerName, _parseAllTaskWork, checkDisabled: false, async ct =>
+             {
+                 try
+@@ -239,6 +259,8 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+                         .SelectMany(t => t.Value.Where(v => fullRun
+                             ? ParseAllCycleStore.IsPendingInCycle(v, cycle)
+                             : DateTime.Today != v.updateTime).Select(v => (cat: t.Key, val: v)))
++                        // Pages that failed before go last, so they cannot hold back the rest.
++                        .OrderBy(item => item.val.parseAllFailCount)
+                         .ToArray();
+
+                     if (maxPages > 0 && pending.Length > maxPages)
+@@ -253,7 +275,9 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+                         await TrackerSyncHelpers.YieldToHourlyParseAndThrottleAsync(
+                             _parseLock, TrackerName, AppInit.conf.Rutracker.parseDelay, ct);
+
+-                        bool res = await parsePage(item.cat, item.val.page, ct);
++                        bool res = await TrackerSyncHelpers.RetryBrowserDependencyAsync(TrackerName,
++                            token => parsePage(item.cat, item.val.page, token), ct,
++                            gaveUp: () => { if (fullRun) ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: false); });
+                         TrackerSyncHelpers.NoteRequest(TrackerName);
+                         if (fullRun)
+                             ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, res);
+@@ -334,7 +358,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
              });
          }
 
@@ -1112,7 +1256,7 @@ index 1010064..5b31f94 100644
          {
              #region Авторизация
              //if (Cookie == null)
-@@ -344,45 +353,99 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -344,45 +368,106 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
              //}
              #endregion
 
@@ -1171,11 +1315,19 @@ index 1010064..5b31f94 100644
                      if (delayMs > 0)
                          await Task.Delay(delayMs, cancellationToken);
 
+-                    var fullNews = await HttpClient.Get(AppInit.conf.Rutracker.rqHost(t.url), useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
+-                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews);
 +                    if (stats != null) await stats.Pace.Wait(cancellationToken);
 +                    using var topic = stats == null ? null : new FetchEvidence();
 +                    timer.Restart();
-                     var fullNews = await HttpClient.Get(AppInit.conf.Rutracker.rqHost(t.url), useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
--                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews);
++                    string fullNews;
++                    try { fullNews = await HttpClient.Get(AppInit.conf.Rutracker.rqHost(t.url), useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken); }
++                    catch (SolverDependencyUnavailableException)
++                    {
++                        // The next pass starts with the other topics.
++                        stats?.Finish(t, false);
++                        throw;
++                    }
 +                    timer.Stop();
 +                    if (stats != null)
 +                    {
@@ -1253,7 +1405,7 @@ index d1496a8..a42ab8b 100644
 
          /// <summary>Real listing chrome. Tiny WAF/error bodies are not listings.</summary>
 diff --git a/Infrastructure/Trackers/TrackerSyncHelpers.cs b/Infrastructure/Trackers/TrackerSyncHelpers.cs
-index 8ff63a6..5f21038 100644
+index 8ff63a6..1b9ec27 100644
 --- a/Infrastructure/Trackers/TrackerSyncHelpers.cs
 +++ b/Infrastructure/Trackers/TrackerSyncHelpers.cs
 @@ -106,6 +106,9 @@ namespace JacRed.Infrastructure.Trackers
@@ -1276,14 +1428,25 @@ index 8ff63a6..5f21038 100644
                  })
                  .ToList();
 
-@@ -301,6 +305,53 @@ namespace JacRed.Infrastructure.Trackers
+@@ -301,6 +305,68 @@ namespace JacRed.Infrastructure.Trackers
              await ThrottleAsync(trackerName, delayMs, cancellationToken).ConfigureAwait(false);
          }
 
-+        /// <summary>Retry the same page after a browser outage; callers retain their cycle and checkpoint.</summary>
++        // Six retries span about 47 minutes: enough for a browser restart, while one page that always
++        // breaks the browser no longer holds the tracker and the shared crawl pool forever.
++        const int DefaultBrowserRetries = 6;
++
++        internal static Func<int, TimeSpan> BrowserRetryDelay = retries => // replaced only by tests
++            TimeSpan.FromSeconds(1) + TimeSpan.FromMinutes(1 << Math.Min(retries, 4));
++
++        /// <summary>
++        /// Retry the same page after a browser outage; callers retain their cycle and checkpoint.
++        /// <paramref name="gaveUp"/> runs once before the last failure is rethrown.
++        /// </summary>
 +        internal static async Task<T> RetryBrowserDependencyAsync<T>(string trackerName,
 +            Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken,
-+            TimeSpan? retryDelay = null, string jobLabel = "ParseAllTask", int? maxRetries = null)
++            TimeSpan? retryDelay = null, string jobLabel = "ParseAllTask", int maxRetries = DefaultBrowserRetries,
++            Action gaveUp = null)
 +        {
 +            int retries = 0;
 +            var key = JobKey(trackerName, jobLabel);
@@ -1296,7 +1459,11 @@ index 8ff63a6..5f21038 100644
 +                }
 +                catch (SolverDependencyUnavailableException)
 +                {
-+                    if (maxRetries.HasValue && retries >= maxRetries.Value) throw;
++                    if (retries >= maxRetries)
++                    {
++                        gaveUp?.Invoke();
++                        throw;
++                    }
 +                    ActiveJobs.TryGetValue(key, out var job);
 +                    if (job != null)
 +                        Volatile.Write(ref job.WaitingForDependency, true);
@@ -1306,7 +1473,7 @@ index 8ff63a6..5f21038 100644
 +                    try
 +                    {
 +                        // Allow for timer granularity at the end of the 60-second solver backoff.
-+                        await Task.Delay(retryDelay ?? TimeSpan.FromSeconds(61), cancellationToken).ConfigureAwait(false);
++                        await Task.Delay(retryDelay ?? BrowserRetryDelay(retries), cancellationToken).ConfigureAwait(false);
 +                    }
 +                    finally
 +                    {
@@ -1330,7 +1497,7 @@ index 8ff63a6..5f21038 100644
          public static void NoteJobActivity(string trackerName, string jobLabel = "ParseAllTask")
          {
              if (string.IsNullOrWhiteSpace(trackerName))
-@@ -479,18 +530,35 @@ namespace JacRed.Infrastructure.Trackers
+@@ -479,18 +545,35 @@ namespace JacRed.Infrastructure.Trackers
                      {
                          JacRedLog.Information(JacRedLogCategories.Trackers,
                              $"{trackerName}: {jobLabel} started (background, {limitLabel})");
@@ -1367,24 +1534,29 @@ index 8ff63a6..5f21038 100644
                              $"{trackerName}: {jobLabel} error: {ex.Message}");
                      }
 diff --git a/Infrastructure/Trackers/Ultradox/UltradoxSyncService.cs b/Infrastructure/Trackers/Ultradox/UltradoxSyncService.cs
-index c4f6982..12d5fdf 100644
+index c4f6982..5f890d2 100644
 --- a/Infrastructure/Trackers/Ultradox/UltradoxSyncService.cs
 +++ b/Infrastructure/Trackers/Ultradox/UltradoxSyncService.cs
-@@ -222,6 +222,7 @@ namespace JacRed.Infrastructure.Trackers.Ultradox
+@@ -220,8 +220,11 @@ namespace JacRed.Infrastructure.Trackers.Ultradox
+                     var pending = taskParse.ToArray()
+                         .SelectMany(t => t.Value.Where(v => ParseAllCycleStore.IsPendingInCycle(v, cycle))
                              .Select(v => (cat: t.Key, val: v)))
++                        // Pages that failed before go last, so they cannot hold back the rest.
++                        .OrderBy(item => item.val.parseAllFailCount)
                          .ToArray();
                      int done = 0;
 +                    int succeeded = 0;
                      TrackerSyncHelpers.ReportProgress(TrackerName, "ParseAllTask", 0, pending.Length);
 
                      foreach (var item in pending)
-@@ -237,13 +238,20 @@ namespace JacRed.Infrastructure.Trackers.Ultradox
+@@ -237,13 +240,21 @@ namespace JacRed.Infrastructure.Trackers.Ultradox
                          try
                          {
                              var (_, _, _, _, _, listingOk) =
 -                                await ParseSectionPageAsync(host, item.cat, types, item.val.page, ct);
 +                                await TrackerSyncHelpers.RetryBrowserDependencyAsync(TrackerName,
-+                                    token => ParseSectionPageAsync(host, item.cat, types, item.val.page, token), ct);
++                                    token => ParseSectionPageAsync(host, item.cat, types, item.val.page, token), ct,
++                                    gaveUp: () => ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: false));
                              ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, listingOk);
 +                            if (listingOk)
 +                                succeeded++;
@@ -1400,7 +1572,7 @@ index c4f6982..12d5fdf 100644
                          catch (Exception ex)
                          {
                              ParserLog.Write(TrackerName, $"ParseAllTask {item.cat} page={item.val.page} error: {ex.Message}");
-@@ -252,7 +260,7 @@ namespace JacRed.Infrastructure.Trackers.Ultradox
+@@ -252,7 +263,7 @@ namespace JacRed.Infrastructure.Trackers.Ultradox
 
                          TrackerSyncHelpers.NoteRequest(TrackerName);
                          done++;
@@ -1445,6 +1617,28 @@ index 88f9055..35d5923 100644
 
              if (app.Environment.IsDevelopment())
                  app.UseDeveloperExceptionPage();
+diff --git a/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs b/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
+index ca557c0..7614026 100644
+--- a/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
++++ b/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
+@@ -7,6 +7,17 @@ namespace JacRed.Tests.Kinozal;
+
+ public class KinozalCategoriesTests
+ {
++    [Theory]
++    [InlineData(0, "error categories=0")]
++    [InlineData(1, "partial categories=1")]
++    [InlineData(24, "partial categories=24")]
++    [InlineData(25, "ok categories=25")]
++    public void ParseReportRequiresEveryCategory(int completed, string expected)
++    {
++        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
++        Assert.Equal(expected, KinozalSyncService.ParseReport(completed));
++    }
++
+     [Fact]
+     public void Map_HasExpectedCount_AndNoDuplicateIds()
+     {
 diff --git a/tests/JacRed.Tests/Networking/CrawlSolverAdmissionTests.cs b/tests/JacRed.Tests/Networking/CrawlSolverAdmissionTests.cs
 new file mode 100644
 index 0000000..05f7b7f
@@ -1748,6 +1942,38 @@ index a1a559d..bcd6fa5 100644
      }
 
      [Fact]
+diff --git a/tests/JacRed.Tests/Trackers/ParseAllResumeServiceTests.cs b/tests/JacRed.Tests/Trackers/ParseAllResumeServiceTests.cs
+index 79d74a5..80a71ec 100644
+--- a/tests/JacRed.Tests/Trackers/ParseAllResumeServiceTests.cs
++++ b/tests/JacRed.Tests/Trackers/ParseAllResumeServiceTests.cs
+@@ -92,6 +92,27 @@ public class ParseAllResumeServiceTests : IDisposable
+         }
+     }
+
++    [Fact]
++    public void Status_ReportsPendingAndSettledOutcomesFromOneCheckpoint()
++    {
++        var slug = "resume-" + Guid.NewGuid().ToString("N")[..8];
++        SeedPendingCycle(slug);
++        var taskPath = ParseAllCycleStore.TaskParsePathForTracker(slug);
++        var cycle = ParseAllCycleStore.ReadCycleProgress(slug).cycle;
++        var succeeded = new TaskParse(0);
++        ParseAllCycleStore.MarkDoneInCycle(succeeded, cycle);
++        var legacy = new TaskParse(1) { parseAllCycleId = cycle.CycleId };
++        ParseAllCycleStore.PersistTaskParse(taskPath, new Dictionary<string, List<TaskParse>>
++        {
++            ["1"] = [succeeded, legacy, new TaskParse(2)]
++        });
++
++        var snap = Assert.Single(new ParseAllResumeService(new[] { new FakeStarter(slug) }).Status());
++
++        Assert.Equal(cycle.CycleId, snap.cycleId);
++        Assert.Equal((1, 1, 0, 1), (snap.pending, snap.verifiedSucceeded, snap.skipped, snap.unverifiedSettled));
++    }
++
+     void SeedPendingCycle(string slug)
+     {
+         var cyclePath = ParseAllCycleStore.CyclePathForTracker(slug);
 diff --git a/tests/JacRed.Tests/Trackers/TrackerSyncHelpersBackgroundTests.cs b/tests/JacRed.Tests/Trackers/TrackerSyncHelpersBackgroundTests.cs
 index f0140c4..4139fc3 100644
 --- a/tests/JacRed.Tests/Trackers/TrackerSyncHelpersBackgroundTests.cs
@@ -1851,26 +2077,4 @@ index f0140c4..4139fc3 100644
 +
      [Fact]
      public async Task RunInBackground_ReturnsOkImmediately_AndSecondCallIsWork()
-     {
-diff --git a/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs b/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
-index ca557c0..7614026 100644
---- a/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
-+++ b/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
-@@ -7,6 +7,17 @@ namespace JacRed.Tests.Kinozal;
-
- public class KinozalCategoriesTests
- {
-+    [Theory]
-+    [InlineData(0, "error categories=0")]
-+    [InlineData(1, "partial categories=1")]
-+    [InlineData(24, "partial categories=24")]
-+    [InlineData(25, "ok categories=25")]
-+    public void ParseReportRequiresEveryCategory(int completed, string expected)
-+    {
-+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-+        Assert.Equal(expected, KinozalSyncService.ParseReport(completed));
-+    }
-+
-     [Fact]
-     public void Map_HasExpectedCount_AndNoDuplicateIds()
      {

@@ -16,6 +16,9 @@ namespace JacRed.Infrastructure.Trackers.Megapeer;
 internal sealed class MegapeerStop(string reason) : Exception(reason)
 {
     internal string Reason { get; } = reason;
+    // The server answered, but not with a usable page. Blocks and network errors concern the whole site.
+    internal bool IsPageFailure => Reason is "http404" or "http410" or "invalidPage" or "emptyPage"
+        || Reason.StartsWith("http5", StringComparison.Ordinal);
     internal bool IsItemFailure => Reason is "http404" or "http410" or "invalidMetadata";
 }
 

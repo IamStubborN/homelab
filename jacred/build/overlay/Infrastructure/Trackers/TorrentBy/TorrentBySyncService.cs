@@ -150,6 +150,8 @@ namespace JacRed.Infrastructure.Trackers.TorrentBy
 
                     var pending = taskParse.ToArray()
                         .SelectMany(t => t.Value.Where(v => ParseAllCycleStore.IsPendingInCycle(v, cycle)).Select(v => (cat: t.Key, val: v)))
+                        // Pages that failed before go last, so they cannot hold back the rest.
+                        .OrderBy(item => item.val.parseAllFailCount)
                         .ToArray();
                     int done = 0;
                     TrackerSyncHelpers.ReportProgress(TrackerName, "ParseAllTask", 0, pending.Length);
@@ -158,7 +160,12 @@ namespace JacRed.Infrastructure.Trackers.TorrentBy
                     {
                         ct.ThrowIfCancellationRequested();
                         await TrackerSyncHelpers.WaitWhileHourlyParseBusy(_parseLock, ct, TrackerName);
-                        await TorrentByParser.ParsePageAsync(item.cat, item.val.page, ct);
+                        try { await TorrentByParser.ParsePageAsync(item.cat, item.val.page, ct); }
+                        catch (TorrentByStop stop) when (stop.IsPageFailure)
+                        {
+                            ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: false);
+                            throw;
+                        }
                         ParseAllCycleStore.NoteAttempt(TrackerName, item.val, cycle, ok: true);
 
                         done++;
@@ -168,7 +175,7 @@ namespace JacRed.Infrastructure.Trackers.TorrentBy
                 }
                 catch (TorrentByStop stop)
                 {
-                    // The origin was not readable. Do not spend a page failure or settle this slot.
+                    // The origin was not readable. Only an answer about this page spends its failure budget.
                     TrackerSyncHelpers.MarkIncomplete(TrackerName);
                     ParserLog.Write(TrackerName, $"Full scan stopped: {stop.Reason}");
                 }

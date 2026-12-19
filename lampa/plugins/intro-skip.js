@@ -164,7 +164,8 @@
         var parts = [];
         answer.segments.forEach(function (segment) {
           if (!segment || !/^(intro|recap|credits|postcredits)$/.test(segment.type)) return;
-          var part = span(segment.start, segment.end, 1);
+          // Lampac leaves default values out of its JSON: no start means the first second.
+          var part = span(segment.start === undefined ? 0 : segment.start, segment.end, 1);
           if (!part) return;
           part.type = segment.type;
           part.duration = answer.duration;

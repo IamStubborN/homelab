@@ -306,6 +306,14 @@ function aggregate(t, overrides = {}, auto = true, duration = 1500) {
   return {...h, values};
 }
 
+test('an intro from the first second is offered although the server omits zero and false', async t => {
+  const h = aggregate(t, {segments: [{type: 'intro', end: 86, source: 'SkipDB'}]});
+  await flush(); await flush();
+  h.time(11);
+  assert.equal(h.button().label, 'Пропустить заставку');
+  h.button()['hover:enter'](); assert.deepEqual(h.seeks, [86]);
+});
+
 test('the aggregate request uses the actual cut and waits three seconds before seeking', async t => {
   const h = aggregate(t);
   await flush();

@@ -228,7 +228,8 @@ uses the existing `torrserver` service from `download/compose.yml`.
   the player menu is kept, also for the next episode; a rendition an automatic
   stream (HLS too) happened to play is not carried over. For HLS and DASH the
   quality button and menu show the rendition on screen, unless the source names
-  its own links.
+  its own links. «Авто» in that menu hands the choice back to the player, also
+  for the next episode; Lampa itself starts HLS on its default quality.
 
 The Traefik file-provider `lampa-gst-sessions` route sends Lampac's session
 creation, numeric session, probe, heartbeat, removal, and plugin paths to

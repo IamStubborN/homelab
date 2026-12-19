@@ -1,3 +1,7 @@
+    // The stream on screen whose player can choose its own quality: {work, automatic(), release()}.
+    // dash.js and hls.js set it when they open a stream; 02-quality-button.js reads it.
+    var adaptive = null;
+
     // ── DASH: automatic quality ──
     // Lampa turns dash.js bitrate adaptation off before it opens a stream, so playback never leaves the
     // lowest rendition (360p of a 1080p film). Keep it on until the viewer picks a quality: Lampa's menu
@@ -5,17 +9,17 @@
     // InsufficientBufferRule compares the buffer with the segment length: Lift's 10 s segments look like
     // an empty buffer to it, and it holds the lowest rendition on a 14 Mbit/s link. The other rules stay.
     function automaticDash(player) {
-      var initialize = player.initialize, quality = player.getQualityFor, select = player.setQualityFor;
+      var initialize = player.initialize, select = player.setQualityFor;
+      function abr() { return player.getSettings().streaming.abr; }
+      function release() { abr().autoSwitchBitrate = {audio: true, video: true}; }
       player.initialize = function () {
-        var abr = player.getSettings().streaming.abr;
-        abr.autoSwitchBitrate = {audio: true, video: true};
-        abr.additionalAbrRules.insufficientBufferRule = false;
+        release();
+        abr().additionalAbrRules.insufficientBufferRule = false;
+        adaptive = {work: Lampa.Player.playdata(), release: release, automatic: function () {
+          var auto = abr().autoSwitchBitrate;
+          return !!(auto && auto.video);
+        }};
         return initialize.apply(player, arguments);
-      };
-      // Lampa hands this index to the next episode as if the viewer had picked it.
-      player.getQualityFor = function (type) {
-        var auto = player.getSettings().streaming.abr.autoSwitchBitrate;
-        return type === 'video' && auto && auto.video ? undefined : quality.apply(player, arguments);
       };
       // Replace what is buffered: a lower choice would otherwise wait for up to a minute of the old picture.
       player.setQualityFor = function (type, index) { return select.call(player, type, index, true); };

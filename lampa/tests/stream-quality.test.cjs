@@ -13,10 +13,11 @@ function setup({loaded = true} = {}) {
     return player;
   }});
   MediaPlayer.events = {ERROR: 'error'};
+  const work = {url: 'lift.mpd'}, Lampa = {Player: {playdata: () => work}};
   const window = loaded ? {dashjs: {MediaPlayer, Protection: 'kept'}} : {};
-  const install = vm.runInNewContext('(function () {' + part('02-dash-quality.js') + '\nreturn installDashQuality; })()', {window});
+  const {install, stream} = vm.runInNewContext('(function () {' + part('02-dash-quality.js') + '\nreturn {install: installDashQuality, stream: () => adaptive}; })()', {window, Lampa});
   return {
-    window, install, MediaPlayer,
+    window, install, stream, work, MediaPlayer,
     // Lampa 3.4.6 DashStream.create and its menu choice.
     open() {
       const player = window.dashjs.MediaPlayer().create();
@@ -36,15 +37,14 @@ test('a DASH stream opens with the bitrate adaptation Lampa switches off', () =>
   assert.deepEqual(player.opened, ['video', 'https://lampa.test/lift.mpd', true]);
 });
 
-test('a quality the viewer picks stays, also for the next episode; an automatic one is not carried over', () => {
-  const h = setup(), player = h.open();
-  player.current = 2;
-  assert.equal(player.getQualityFor('video'), undefined, 'Lampa saves nothing for the next episode');
-  assert.equal(player.getQualityFor('audio'), 2);
+test('a DASH quality the viewer picks stays until the stream is released again', () => {
+  const h = setup(), player = h.open(), stream = h.stream();
+  assert.equal(stream.work, h.work); assert.equal(stream.automatic(), true);
   h.pick(player, 1);
-  assert.equal(player.getQualityFor('video'), 1);
+  assert.equal(player.getQualityFor('video'), 1); assert.equal(stream.automatic(), false);
   assert.equal(player.replaced, true, 'the choice shows at once, not after the buffered picture');
-  assert.equal(player.getSettings().streaming.abr.autoSwitchBitrate, false);
+  stream.release();
+  assert.equal(stream.automatic(), true);
 });
 
 test('dash.js is wrapped once, keeps its other exports, and may load later', () => {
@@ -59,16 +59,27 @@ test('dash.js is wrapped once, keeps its other exports, and may load later', () 
 });
 
 // Lampa 3.5.3: the panel keeps its first list until the player closes, the source's own links first.
-function panel(own) {
+function panel(own, {native = false} = {}) {
   const follows = {}, TEXT = {'1080p': 'FHD', '720p': 'HD'};
   let label = 'auto', menu = null, work = {quality: own};
   const button = {text(value) { if (value === undefined) return label; label = value; return button; }};
   const follow = {follow: (name, fn) => { follows[name] = fn; }};
-  const Lampa = {Player: {listener: follow, playdata: () => work}, PlayerVideo: {listener: follow}, PlayerPanel: {render: () => ({find: () => button})},
+  const player = {fixed: true, releases: 0};
+  const params = {level: 0, track: 1};
+  const Lampa = {Player: {listener: follow, playdata: () => work}, PlayerVideo: {listener: follow, saveParams: () => params}, Select: {listener: follow}, PlayerPanel: {render: () => ({find: () => button})},
     Utils: {qualityToText: title => TEXT[title] || title}};
-  vm.runInNewContext('(function () {' + part('02-quality-button.js') + '\n})()', {Lampa});
+  const open = vm.runInNewContext('(function () { var adaptive = null;' + part('02-quality-button.js') + '\nreturn stream => { adaptive = stream; }; })()', {Lampa});
+  const start = next => { work = next; player.fixed = true; open({work, automatic: () => !player.fixed, release() { player.fixed = false; player.releases++; }}); };
+  start(work);
   if (own) { menu = own; label = Lampa.Utils.qualityToText(Object.keys(own)[0]); }
-  return {label: () => label, size: (width, height) => follows.videosize({width, height}),
+  return {player, start, save: () => ({...Lampa.PlayerVideo.saveParams()}),
+    // Lampa's own handler: one array for the stream's renditions, marks on its items.
+    menu() {
+      const select = {items: native ? [...menu] : menu, onSelect(item) { menu.forEach(level => { level.selected = false; }); item.selected = true; if (menu.includes(item)) player.fixed = true; }};
+      follows.preshow({active: select});
+      return {titles: Array.from(select.items, item => (item.selected ? '*' : '') + item.title), items: select.items, pick: index => select.onSelect(select.items[index])};
+    },
+    label: () => label, size: (width, height) => follows.videosize({width, height}),
     close() { menu = null; label = 'auto'; follows.destroy({}); },
     levels(levels, current) { if (!menu) { menu = levels; label = Lampa.Utils.qualityToText(current); } follows.levels({levels, current}); return levels; }};
 }
@@ -102,4 +113,38 @@ test('links named by the source, a single rendition and renditions without a siz
   const own = panel({'1080p': 'a.m3u8', '720p': 'b.m3u8'}); own.levels(hlsLevels(), '1080p'); own.size(1280, 720); assert.equal(own.label(), 'FHD');
   const single = panel(); single.levels(hlsLevels().slice(0, 1), '240p'); single.size(1920, 1080); assert.equal(single.label(), '240p');
   const unsized = panel(); unsized.levels([{title: '240p'}, {title: '1080p'}], '1080p'); unsized.size(426, 240); assert.equal(unsized.label(), 'FHD');
+});
+
+test('«Авто» leads the menu, is marked while the stream chooses, and gives the choice back', () => {
+  const h = panel(), levels = h.levels(hlsLevels(), '1080p'); h.size(1920, 1080);
+  let menu = h.menu();
+  assert.deepEqual(menu.titles, ['Авто', '240p', '720p', '*1080p'], 'Lampa fixed its default quality');
+  assert.equal(levels.length, 3, 'the array belongs to hls.js');
+  menu.pick(0); assert.equal(h.player.releases, 1);
+  h.size(1280, 720); menu = h.menu();
+  assert.deepEqual(menu.titles, ['*Авто', '240p', '720p', '1080p']); assert.equal(menu.items[0].subtitle, 'Сейчас 720p');
+  menu.pick(0); assert.equal(h.player.releases, 1, 'already automatic');
+  h.menu().pick(1); assert.equal(h.player.fixed, true);
+  assert.equal(h.menu().titles[0], 'Авто');
+});
+
+test('«Авто» outlives a reload and the next episode, not another title or a later manual choice', () => {
+  const h = panel(); h.levels(hlsLevels(), '1080p'); h.menu().pick(0);
+  h.player.fixed = true; h.levels(hlsLevels(), '1080p'); assert.equal(h.player.fixed, false, 'the stream was loaded again');
+  h.close(); h.start({continue_play: true}); h.levels(hlsLevels(), '1080p'); assert.equal(h.player.fixed, false);
+  h.menu().pick(2); h.close(); h.start({continue_play: true}); h.levels(hlsLevels(), '720p'); assert.equal(h.player.fixed, true);
+  h.menu().pick(0); h.close(); h.start({}); h.levels(hlsLevels(), '1080p'); assert.equal(h.player.fixed, true);
+  h.close(); h.start({continue_play: true}); h.levels(hlsLevels(), '1080p'); assert.equal(h.player.fixed, true, 'forgotten by then');
+});
+
+test('the next episode keeps a fixed quality, not the rendition an automatic stream happened to play', () => {
+  const h = panel(); h.levels(hlsLevels(), '240p');
+  assert.deepEqual(h.save(), {level: 0, track: 1});
+  h.menu().pick(0); assert.deepEqual(h.save(), {track: 1});
+});
+
+test('menus that cannot choose by themselves get no «Авто»', () => {
+  const other = panel(null, {native: true}); other.levels(hlsLevels(), '1080p'); assert.equal(other.menu().titles[0], '*240p', 'another menu');
+  const links = panel(); links.levels(hlsLevels().map(level => ({...level, change_quality: true})), '1080p'); assert.equal(links.menu().titles.length, 3);
+  const single = panel(); single.levels(hlsLevels().slice(0, 1), '240p'); assert.equal(single.menu().titles.length, 1);
 });

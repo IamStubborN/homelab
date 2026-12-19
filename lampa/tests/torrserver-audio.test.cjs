@@ -3119,13 +3119,18 @@ test('dash.js that loads after the plugin is prepared when a title starts', t =>
   assert.notEqual(h.context.window.dashjs.MediaPlayer, MediaPlayer);
 });
 
-test('the next episode keeps a fixed HLS quality, not the rendition an automatic stream happened to play', t => {
+test('an HLS stream keeps a fixed level for the next episode and goes back to automatic through nextLevel', t => {
   const h = harness(t), save = () => ({...h.context.Lampa.PlayerVideo.saveParams()});
   h.setPlaydata({url: 'https://cdn.example/1.m3u8'});
   const hls = h.createHls(); hls.currentLevel = 0;
-  hls.autoLevelEnabled = true; assert.deepEqual(save(), {track: 1});
-  hls.autoLevelEnabled = false; assert.deepEqual(save(), {track: 1, level: 0});
-  hls.autoLevelEnabled = true; h.setPlaydata({url: 'https://cdn.example/2.mpd'});
+  Object.defineProperty(hls, 'autoLevelEnabled', {get: () => hls.nextLevel === -1});
+  assert.deepEqual(save(), {track: 1, level: 0});
+  const levels = [{title: '240p'}, {title: '1080p'}], select = {items: levels, onSelect() {}};
+  h.context.Lampa.PlayerVideo.listener.send('levels', {levels, current: '240p'});
+  h.context.Lampa.Select.listener.send('preshow', {active: select});
+  select.onSelect(select.items[0]);
+  assert.equal(hls.nextLevel, -1); assert.deepEqual(save(), {track: 1});
+  h.setPlaydata({url: 'https://cdn.example/2.mpd'});
   assert.deepEqual(save(), {track: 1, level: 0}, 'an earlier title does not decide for this one');
 });
 

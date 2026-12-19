@@ -2242,6 +2242,18 @@ test('Continue can look up the same HTTP hash without claiming the pending nativ
   assert.equal(h.L.Torserver.files, nativeFiles);
 });
 
+test('Zetflix movie opens its own picker only after selection', async t => {
+  const h = setup(t, {movie: {name: undefined, title: 'Film'}, quality: 1080});
+  await h.finish('/lite/events', [{balanser: 'zetflix', name: 'Zetflix', show: true, url: '/lite/zetflix'}]);
+  assert.ok(!h.requests.some(r => r.url.pathname === '/lite/zetflix'));
+  assert.equal(h.rows().length, 1);
+  h.fire(h.rows()[0], 'hover:enter');
+  const activity = h.L.Activity.active();
+  assert.equal(activity.component, 'lampac');
+  assert.equal(activity.lampac_custom_select, 'zetflix');
+  assert.equal(activity.homelab_provider.card, 'movie_42');
+});
+
 test('sleep recovery keeps the explicit restart through real picker refresh and provider handoff', async t => {
   const h = setup(t, {deferred: true, browse: true});
   h.syncRows([3,4].map(episode => ({position: 72, duration: 80, watched_at: episode * 1000,

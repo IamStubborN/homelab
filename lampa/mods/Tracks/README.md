@@ -75,6 +75,8 @@ probe, then check GStreamer, ASS, external tracks and HLS recovery separately.
 cancellation. Cache misses for the same file are serialized with a bounded
 pool of 32 locks. A waiter times out after 13 seconds. A failed analysis is
 suppressed for 15 seconds. The client timeout is 15 seconds.
+FFprobe may only use HTTP(S). The viewer's account parameters are added only to
+addresses of this Lampac, never to a TorrServer or a provider.
 Check the deployed Lampac dynamic compiler, Shared libraries, FFprobe binary,
 read/write access to `database/tracks` and the authenticated route separately.
 

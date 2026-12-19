@@ -110,8 +110,11 @@ public class TracksController : BaseController
 
                 string exe = CoreInit.Win32NT ? "data/ffprobe.exe" : System.IO.File.Exists("data/ffprobe") ? "data/ffprobe" : "ffprobe";
                 outPut = await Probe.Run(exe, new[] {
-                    "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams",
-                    AccsDbInvk.Args(uri.AbsoluteUri, HttpContext)
+                    "-v", "quiet", "-protocol_whitelist", "http,https,tcp,tls,crypto",
+                    "-print_format", "json", "-show_format", "-show_streams",
+                    // Account parameters identify the viewer to this Lampac; no other host may see them.
+                    string.Equals(uri.Authority, HttpContext.Request.Host.Value, StringComparison.OrdinalIgnoreCase)
+                        ? AccsDbInvk.Args(uri.AbsoluteUri, HttpContext) : uri.AbsoluteUri
                 }, HttpContext.RequestAborted);
                 if (HttpContext.RequestAborted.IsCancellationRequested)
                     return ContentTo("{}");

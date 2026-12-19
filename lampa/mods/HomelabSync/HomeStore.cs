@@ -74,7 +74,7 @@ public static class HomeStore
                 if (item.position > 1) watching.Add(tile);
                 continue;
             }
-            if (!item.card.StartsWith("tv_") || item.season is null or < 0 or > 999 || item.episode is < 1 or > 99999) continue;
+            if (!item.card.StartsWith("tv_") || item.season is null or < 0 or > 9999 || item.episode is < 1 or > 99999) continue;
             int season = item.season.Value;
             var schedule = query.schedules?.GetValueOrDefault(item.card);
             var sizes = schedule?.seasons;
@@ -84,7 +84,7 @@ public static class HomeStore
             if (count > 0 && item.episode >= count)
             {
                 if (season == 0) continue;
-                next.season = sizes.Where(p => p.Key > season && p.Key <= 999 && p.Value > 0)
+                next.season = sizes.Where(p => p.Key > season && p.Key <= 9999 && p.Value > 0)
                     .Select(p => p.Key).DefaultIfEmpty().Min();
                 if (next.season == 0) continue;
                 next.episode = 1;

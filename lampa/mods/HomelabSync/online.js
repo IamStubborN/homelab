@@ -59,7 +59,8 @@
   function qualityHeight(label) {
     var text = String(label || '');
     if (/\b(4k|uhd)\b/i.test(text)) return 2160;
-    var match = /(?:^|\D)(2160|1440|1080|720|576|480|360)(?:p|i|\D|$)/i.exec(text);
+    // «1080 серия» is an episode number, not a picture size.
+    var match = /(?:^|\D)(2160|1440|1080|720|576|480|360)(?!(?:-?[яй])?\s*(?:серия|эпизод|выпуск|episode)(?!\s*\d{1,2}(?:\D|$)))(?:p|i|\D|$)/i.exec(text);
     return match ? +match[1] : 0;
   }
   // A decoded or announced picture size → its quality. Width first: cinema crops (1920x800) still count as 1080p.
@@ -802,7 +803,7 @@
     // A stream fetched too long ago may have expired: hand the row back to Lampac's resolver and fetch again.
     if (next.homelab_lazy && typeof next.url === 'string' && Date.now() - next.homelab_fetched > PREFETCH_TTL) { next.url = next.homelab_lazy; next.homelab_lazy = null; next.homelab_fetching = false; }
     if (typeof next.url !== 'function' && !(next.homelab_special && next.url === null) || next.homelab_fetching) return;
-    var lazy = next.url, address = '', headers = {}, key = L.Storage.get('aesgcmkey', '');
+    var lazy = next.url, address = '', headers = {}, key = L.Storage.get('kit_aesgcmkey', '');
     try { address = lampacUrl(source.file.url); } catch (_) {}
     if (!address || typeof fetch !== 'function') return;
     if (key) headers['X-Kit-AesGcm'] = key;

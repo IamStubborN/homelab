@@ -74,6 +74,10 @@ try
     Check(HomeStore.Read("other", native).watching.Length == 0, "specials stay separate");
     native.native[0].season = 3;
     Check(HomeStore.Read("other", native).watching.Single().next.episode == 3, "provider season missing in TMDB");
+    var yearly = Change("0", 115);
+    yearly.card = "tv_7"; yearly.season = 2024; yearly.episode = 5;
+    Check(ResumeStore.Save("yearly", yearly).ok && HomeStore.Read("yearly", new HomeQuery { schedules = new() {
+        ["tv_7"] = new HomeSchedule {seasons = new() { [2024] = 5, [2025] = 3 }} }}).watching.Single().next.season == 2025, "season numbered by year");
     Check(Save(new ResumeItem {card = series.card, deleted = true, baseRevision = version.revision}).ok &&
           HomeStore.Read(scope, query).watching.Length == 2, "projection leaves dismissal predecessor intact");
     var file = Directory.GetFiles("database", "*.json", SearchOption.AllDirectories).Single(path => File.ReadAllText(path).Contains(Current().revision));

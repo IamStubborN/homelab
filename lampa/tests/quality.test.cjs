@@ -288,3 +288,11 @@ test('TV quality observations stay with the native studio and its specific trans
   assert.equal(picked.text(), '720p · заявлено 4K');
   assert.equal(other.text(), '2160p');
 });
+
+test('an episode number is not a picture size', () => {
+  const vm = require('node:vm'), context = {};
+  vm.runInNewContext(require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/shared/quality.js'), 'utf8'), context);
+  for (const text of ['1080 серия', '720-я серия', '480 эпизод', '1080 Episode']) assert.equal(context.qualityHeight(text), 0, text);
+  for (const [text, height] of [['1 серия 1080', 1080], ['1080p серия', 1080], ['1080 серия 5', 1080], ['1080 серия 720p', 720], ['WEB-DL 2160p', 2160], ['1080', 1080]])
+    assert.equal(context.qualityHeight(text), height, text);
+});

@@ -452,12 +452,14 @@ test('the next "call" episode is fetched quietly in the last minutes, so Next st
   next.url = lazy;
   const list = [first, next];
   h.L.PlayerPlaylist = {get: () => list, position: () => 0};
+  h.L.Storage.set('kit_aesgcmkey', 'kit-key');
   h.L.Player.play(first);
   const video = h.L.PlayerVideo.video(); video.duration = 1200; video.currentTime = 100;
   const asked = () => h.calls.filter(entry => String(entry.url).includes('/lite/kinobase/video'));
   h.videoEvent('timeupdate'); assert.equal(asked().length, 0, 'nothing is fetched early in the episode');
   video.currentTime = 1100; h.videoEvent('timeupdate'); h.videoEvent('timeupdate');
   assert.equal(asked().length, 1, 'one request near the end');
+  assert.equal(asked()[0].options.headers['X-Kit-AesGcm'], 'kit-key', 'with the sources of this profile');
   const url = new URL(asked()[0].url);
   assert.equal(url.searchParams.get('e'), '4'); assert.equal(url.searchParams.get('uid'), 'test'); assert.equal(url.searchParams.get('profile_id'), 'a');
   asked()[0].finish({url: 'stream-4', quality: {'1080p': 'q1080', '2160p': 'q2160'}}); await flush();

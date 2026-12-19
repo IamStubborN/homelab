@@ -2422,7 +2422,10 @@ test('a paused video with buffered frames is not failed by the deadline', t => {
   assert.deepEqual(errors, []);
   h.video().paused = false;
   h.fireTimer(180000);
-  assert.equal(hls.stops, 1, 'once playing again, a stall still ends at the deadline');
+  assert.equal(hls.stops, 0, 'the buffered 30 s are still played');
+  h.video().currentTime = 40;
+  h.fireTimer(30000);
+  assert.equal(hls.stops, 1, 'once the buffer runs dry, the stall ends');
 });
 
 test('a late external lookup keeps the mark on the track that is playing', async t => {
@@ -3030,6 +3033,30 @@ test('an audio rendition cut by the same outage is retried too', t => {
   hls.trigger('fragBuffered', {frag: {type: 'main', sn: 1}});
   hls.trigger('error', fragError(502, 'audio')); h.fireTimer(2000);
   assert.equal(errors.length, 0);
+  // The picture is buffered already, so no main fragment follows.
+  hls.trigger('fragBuffered', {frag: {type: 'audio', sn: 8}});
+  assert.throws(() => h.fireTimer(150000), /timer 150000 is scheduled/);
+});
+
+test('audio alone does not prove that a broken picture is back', t => {
+  const h = harness(t), {hls, errors} = onlineHls(h);
+  hls.trigger('fragBuffered', {frag: {type: 'main', sn: 1}});
+  hls.trigger('error', fragError(502)); h.fireTimer(2000);
+  hls.trigger('fragBuffered', {frag: {type: 'audio', sn: 8}});
+  h.fireTimer(150000);
+  assert.equal(errors.length, 1);
+});
+
+test('the online deadline waits while a paused video has frames ahead', t => {
+  const h = harness(t), {hls, errors} = onlineHls(h);
+  hls.trigger('fragBuffered', {frag: {type: 'main', sn: 1}});
+  hls.trigger('error', fragError(502)); h.fireTimer(2000);
+  hls.media = {paused: true, currentTime: 10, buffered: {length: 1, start: () => 0, end: () => 40}};
+  h.fireTimer(150000);
+  assert.equal(errors.length, 0);
+  hls.media.paused = false;
+  h.fireTimer(150000);
+  assert.equal(errors.length, 1);
 });
 
 test('a 404 after the outage resolves the stream again: links kept in Lampac memory are gone', t => {

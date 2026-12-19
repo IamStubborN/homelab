@@ -583,7 +583,8 @@ def read_online_subtitle(url, now=time.monotonic):
             while True:
                 if now() > deadline:
                     raise Rejected("too slow")
-                chunk = response.read(64 * 1024)
+                # read() would wait for the full block, past the deadline on a dripping host.
+                chunk = response.read1(64 * 1024)
                 if not chunk:
                     return b"".join(chunks)
                 size += len(chunk)

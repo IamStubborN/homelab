@@ -170,7 +170,7 @@
     if (!mode.ai) bookmarks.slice(0,2).forEach(bookmark);
     var searches = seeds.map(function (seed) {
       var path = kind(seed) + '/' + seed.id;
-      if (mode.ai) return local(job, '/ai/generate/recommend/' + seed.id + '/' + kind(seed), 12000);
+      if (mode.ai) return local(job, '/ai/generate/recommend/' + seed.id + '/' + kind(seed), 30000);
       return tmdb(job, path + '/recommendations');
     });
     Promise.all(searches).then(function (responses) {

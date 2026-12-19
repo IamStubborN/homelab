@@ -66,6 +66,7 @@
   function playback(data) {
     var start = rememberStart(data);
     if (!start || start.generation !== generation) return null;
+    start.played = true;
     return Object.assign({data: data, saved: -Infinity}, start);
   }
   function enqueue(key, url, record, cursor, checkpoint) {
@@ -299,10 +300,11 @@
     var data = event && event.data;
     var start = rememberStart(data);
     if (!start || start.generation !== generation) return;
-    // A hand launch after destroy is distinct from duplicate ready and
-    // automatic playlist events, even when the provider reuses a work.
-    if (!data.continue_play && data.homelab_resume_at == null && previousEpisode &&
-        previousEpisode.cursor === start.cursor && start.cursor.stale) rememberStart(data, sourceCursor(start.card));
+    // A list that stays open launches the same work again by hand. That is a
+    // new action: follow the current record, not the one from its first launch.
+    // A start still waiting for the first read already adopts what that read brings.
+    if (!data.continue_play && data.homelab_resume_at == null && start.played && !start.cold)
+      rememberStart(data, {generation: generation, card: start.card, cursor: cursorFor(start.card)});
     if (data.homelab_resume_at == null || !data.timeline) return;
     // A timeline edit in the torrent file menu takes precedence over the
     // pending seek. Both file references share the native timeline.

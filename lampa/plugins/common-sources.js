@@ -351,7 +351,8 @@
   function qualityHeight(label) {
     var text = String(label || '');
     if (/\b(4k|uhd)\b/i.test(text)) return 2160;
-    var match = /(?:^|\D)(2160|1440|1080|720|576|480|360)(?:p|i|\D|$)/i.exec(text);
+    // «1080 серия» is an episode number, not a picture size.
+    var match = /(?:^|\D)(2160|1440|1080|720|576|480|360)(?!(?:-?[яй])?\s*(?:серия|эпизод|выпуск|episode)(?!\s*\d{1,2}(?:\D|$)))(?:p|i|\D|$)/i.exec(text);
     return match ? +match[1] : 0;
   }
   // A decoded or announced picture size → its quality. Width first: cinema crops (1920x800) still count as 1080p.
@@ -961,6 +962,8 @@
         if (!/^[a-z0-9_.-]{1,80}$/i.test(key) || discovered[key] || source.show === false || !source.url) return;
         discovered[key] = true;
         var value = {key: key, name: String(source.name || key).replace(/\s*~.*$/, '').replace(/\s+-\s+(?:\d{3,4}p|4k|uhd|hd)$/i, '') || key};
+        // Zetflix opens a browser to resolve movie streams even for a catalog request.
+        if (key === 'zetflix' && !movie.name) { fallback(value, 'Открыть в источнике'); return; }
         try { enqueue(value, address(source.url, true), {root: true, seasonIndex: 0, voice: ''}); } catch (_) { fallback(value); }
       });
     }
@@ -1490,7 +1493,7 @@
       if (seasonCache.length > 32) seasonCache.shift();
     }
     function validSeason(entry) {
-      return entry && Number.isInteger(entry.season_number) && entry.season_number >= 0 && entry.season_number <= 999;
+      return entry && Number.isInteger(entry.season_number) && entry.season_number >= 0 && entry.season_number <= 9999;
     }
     function stopSeasons() {
       if (seasonJob) clearTimeout(seasonJob.timer);
@@ -1650,7 +1653,7 @@
       if (settingsOpen && event && event.target && !panel[0].contains(event.target) && !summary[0].contains(event.target)) closeSettings();
     });
     function seasonList() {
-      var known = Array.isArray(movie.seasons) ? movie.seasons.map(function (entry) { return entry && entry.season_number; }).filter(function (value) { return Number.isInteger(value) && value >= 0 && value <= 999; }) : [];
+      var known = Array.isArray(movie.seasons) ? movie.seasons.map(function (entry) { return entry && entry.season_number; }).filter(function (value) { return Number.isInteger(value) && value >= 0 && value <= 9999; }) : [];
       if (!known.length && Number.isInteger(movie.number_of_seasons) && movie.number_of_seasons > 0) for (var i = 1; i <= Math.min(movie.number_of_seasons, 999); i++) known.push(i);
       if (known.indexOf(pending.season) < 0) known.push(pending.season);
       return known.sort(function (a, b) { return a - b; });

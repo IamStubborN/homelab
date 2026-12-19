@@ -39,7 +39,7 @@
           !Number.isFinite(item.duration) || item.duration <= 0 || item.duration > 86400 ||
           !Number.isFinite(item.position) || item.position < 0 || item.position > item.duration + 1 ||
           item.card.indexOf('tv_') === 0 && (!Number.isInteger(item.episode) || item.episode < 1 || item.episode > 99999 ||
-            !Number.isInteger(item.season) || item.season < 0 || item.season > 999)) return false;
+            !Number.isInteger(item.season) || item.season < 0 || item.season > 9999)) return false;
       live = true;
       if (item.kind === 'torrent') return !item.online && typeof item.torrent === 'string' &&
         /^[a-f0-9]{40}$/.test(item.torrent) && Number.isInteger(item.index) && item.index > 0 && item.index <= 999999;

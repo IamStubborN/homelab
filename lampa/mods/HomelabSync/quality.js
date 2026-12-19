@@ -26,7 +26,8 @@
   function qualityHeight(label) {
     var text = String(label || '');
     if (/\b(4k|uhd)\b/i.test(text)) return 2160;
-    var match = /(?:^|\D)(2160|1440|1080|720|576|480|360)(?:p|i|\D|$)/i.exec(text);
+    // «1080 серия» is an episode number, not a picture size.
+    var match = /(?:^|\D)(2160|1440|1080|720|576|480|360)(?!(?:-?[яй])?\s*(?:серия|эпизод|выпуск|episode)(?!\s*\d{1,2}(?:\D|$)))(?:p|i|\D|$)/i.exec(text);
     return match ? +match[1] : 0;
   }
   // A decoded or announced picture size → its quality. Width first: cinema crops (1920x800) still count as 1080p.

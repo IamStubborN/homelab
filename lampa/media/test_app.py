@@ -1867,6 +1867,31 @@ class OnlineSubtitleTests(unittest.TestCase):
         self.assertEqual(seen[0][1].get("Referer"), "https://scalp-as.stloadi.live/")
         self.assertNotIn("Referer", seen[1][1])
 
+    def test_a_host_that_drips_bytes_is_dropped_at_the_deadline(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1000")
+                self.end_headers()
+                try:
+                    for _ in range(40):
+                        self.wfile.write(b"x")
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        start = time.monotonic()
+        # The clock of the reader runs 100 times faster: its whole budget is a fraction of a second.
+        with mock.patch.object(app, "public_addresses", return_value=["127.0.0.1"]), self.assertRaises(app.Rejected):
+            app.read_online_subtitle(f"http://cdn.example:{server.server_port}/a.vtt",
+                                     now=lambda: start + (time.monotonic() - start) * 100)
+        self.assertLess(time.monotonic() - start, 1.5)
+
     def test_lampac_is_read_without_an_address_check_and_errors_carry_the_status(self):
         port, seen = self.serve({"/proxy/a.vtt": (200, {}, self.VTT)})
         with mock.patch.object(app, "LAMPAC_BASE", f"http://127.0.0.1:{port}"):

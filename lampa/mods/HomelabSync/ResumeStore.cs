@@ -102,7 +102,7 @@ public static class ResumeStore
             Copy(tombstone, item);
             return true;
         }
-        if (!Match(item.timeline, @"^[a-zA-Z0-9_\-]{1,128}$") || item.season < 0 || item.season > 999 || item.episode < 0 || item.episode > 99999 ||
+        if (!Match(item.timeline, @"^[a-zA-Z0-9_\-]{1,128}$") || item.season < 0 || item.season > 9999 || item.episode < 0 || item.episode > 99999 ||
             !double.IsFinite(item.position) || !double.IsFinite(item.duration) || item.position < 0 || item.duration <= 0 ||
             item.duration > 86400 || item.position > item.duration + 1)
             return false;

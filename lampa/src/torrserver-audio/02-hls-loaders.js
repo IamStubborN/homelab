@@ -296,10 +296,13 @@
           }});
         } catch (error) {}
         function settle() { clearTimeout(deadline); deadline = null; retries = 0; outage = false; lastError = null; }
-        // Only a buffered main fragment proves the stream is back.
+        // A buffered main fragment proves the stream is back. So does a fragment of the rendition
+        // that failed: with the picture already buffered no main fragment has to follow.
         listen(BaseHls.Events.FRAG_BUFFERED, function (name, data) {
-          if (!data.frag || data.frag.type !== 'main' || data.frag.sn === 'initSegment' || timer !== null || terminated) return;
-          started = true;
+          if (!data.frag || data.frag.sn === 'initSegment' || timer !== null || terminated) return;
+          var main = data.frag.type === 'main';
+          if (!main && !(lastError && lastError.frag && lastError.frag.type === data.frag.type)) return;
+          if (main) started = true;
           if (retries) { settle(); phase('buffered', work); }
         });
         function recover(data) {
@@ -352,6 +355,11 @@
         }
         function expire() {
           if (disposed || terminated || Lampa.Player.playdata() !== work) return;
+          // Paused with frames ahead hls.js may load nothing: that is not an outage.
+          if (hls.media && hls.media.paused && bufferedAhead(hls.media) >= 1) {
+            deadline = setTimeout(expire, ONLINE_DEADLINE);
+            return;
+          }
           var error = Object.assign({}, lastError, {fatal: true});
           finishFailure(error);
           hls.stopLoad();
@@ -466,7 +474,8 @@
           if (active && active.work === work) clear();
         }
 
-        function beginDeadline() {
+        function beginDeadline() { startDeadline(180000); }
+        function startDeadline(wait) {
           if (terminated || obsolete() || deadlineTimer !== null) return;
           // One deadline includes loader retries and task recreation. Only a
           // buffered main fragment proves recovery, not another manifest load.
@@ -475,14 +484,16 @@
             if (obsolete()) return;
             // A paused video with frames buffered ahead is not stuck: hls.js
             // loads nothing while the buffer is full. Count again from resume.
-            if (hls.media && hls.media.paused && bufferedAhead(hls.media) >= 1) return beginDeadline();
+            // While playing, let the viewer watch what is buffered: the torrent may recover meanwhile.
+            var ahead = hls.media ? bufferedAhead(hls.media) : 0;
+            if (ahead >= 1) return startDeadline(hls.media.paused ? 180000 : Math.min(180000, Math.ceil(ahead) * 1000));
             finishFailure();
             if (rollingBack) return;
             hls.trigger(BaseHls.Events.ERROR, Object.assign({}, lastError || {
               type: BaseHls.ErrorTypes.NETWORK_ERROR,
               details: 'manifestLoadTimeOut'
             }, {fatal: true}));
-          }, 180000);
+          }, wait);
         }
 
         listen(BaseHls.Events.MANIFEST_LOADING, beginDeadline);

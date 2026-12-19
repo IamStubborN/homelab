@@ -55,9 +55,15 @@ public static class PreferencesStore
         lock (Gate)
         {
             var path = PathFor(scope);
-            return File.Exists(path)
-                ? JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(path))
-                : new();
+            if (!File.Exists(path)) return new();
+            try { return JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(path)) ?? new(); }
+            catch (JsonException)
+            {
+                // Keep the unreadable file for inspection, as ResumeStore does,
+                // instead of failing every read and write for this scope.
+                try { File.Move(path, path + ".corrupt-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), true); } catch (IOException) { }
+                return new();
+            }
         }
     }
 
@@ -90,7 +96,8 @@ public static class PreferencesStore
             var temp = path + ".tmp";
             try
             {
-                File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(data));
+                using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+                { JsonSerializer.Serialize(stream, data); stream.Flush(true); }
                 File.Move(temp, path, true);
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }

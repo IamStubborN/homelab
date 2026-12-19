@@ -171,7 +171,8 @@ def fingerprint(model, container, mounts, root):
     digest.update(container["Id"].encode())
     digest.update(container["Image"].encode())
     runtime = root / "lampa/runtime"
-    for name in ("Dockerfile", ".dockerignore", "verify-sqlite-build.py", "patch-timecode.py", "timecode-owner.js"):
+    for name in ("Dockerfile", ".dockerignore", "verify-sqlite-build.py", "patch-timecode.py", "timecode-owner.js",
+                 "patch-kinopub.py"):
         digest.update(name.encode())
         digest.update((runtime / name).read_bytes())
     for mount in mounts:
@@ -263,7 +264,8 @@ def probe_candidate(root, state, record):
     probe.mkdir(mode=0o700)
     # Only our extension source is copied; no household config, data or credentials.
     config = probe / "init.conf"
-    modules = ["LampaWeb", "HomelabSync"]
+    # Kit and KinoPub carry our image patches: a patch that no longer compiles must fail here.
+    modules = ["LampaWeb", "HomelabSync", "Online", "KinoPub", "Kit"]
     save(config, {"listen": {"version": True, "ip": "127.0.0.1", "port": 9118},
                   "chromium": {"enable": False}, "gst": {"enable": False},
                   "LampaWeb": {"autoupdate": False},
@@ -301,7 +303,8 @@ def probe_candidate(root, state, record):
         docker(*args, record["candidate"], "Core.dll")
         created = True
         docker("start", name)
-        endpoints = ("/version?type=hash", "/homelab-sync.js", "/homelab-sync/resume?uid=homelab-check")
+        endpoints = ("/version?type=hash", "/homelab-sync.js", "/homelab-sync/resume?uid=homelab-check",
+                     "/kit", "/lite/kinopubpro")
         return http_ready(name, endpoints)
     finally:
         if created:

@@ -484,10 +484,55 @@ test('changing IMDb invalidates both the countdown and cached timestamps', async
 
 test('a new cut with the same work gets fresh timings', async t => {
   const h = aggregate(t);
-  await flush(); h.time(12, 1670); await flush();
+  await flush(); h.time(12, 1670);
+  t.mock.timers.tick(14999); assert.equal(h.requests.length, 1, 'the length may still be growing');
+  t.mock.timers.tick(1); await flush();
   assert.match(h.requests[1], /duration=1670/);
   t.mock.timers.tick(3100);
   assert.deepEqual(h.seeks, []);
+});
+test('a growing playlist keeps manual buttons, asks again at intervals and respects a refusal', async t => {
+  const h = aggregate(t, {duration: 1600});
+  await flush();
+  assert.equal(h.button().label, 'Пропустить заставку');
+  for (let duration = 1510; duration <= 1600; duration += 10) { h.time(12, duration); t.mock.timers.tick(1000); await flush(); }
+  assert.equal(h.requests.length, 1, 'no request per segment');
+  assert.equal(h.button().label, 'Пропустить заставку');
+  h.L.Controller.homelab_intro.back();
+  t.mock.timers.tick(5000); await flush();
+  assert.equal(h.requests.length, 2);
+  assert.match(h.requests[1], /duration=1600/);
+  h.time(13, 1600); t.mock.timers.tick(3100);
+  assert.equal(h.button(), undefined, 'the trusted answer does not bring the refused prompt back');
+  assert.deepEqual(h.seeks, []);
+});
+
+test('a shorter cut is looked up at once', async t => {
+  const h = aggregate(t);
+  await flush(); h.time(12, 1600); h.time(12, 1400); await flush();
+  assert.equal(h.requests.length, 2);
+  assert.match(h.requests[1], /duration=1400/);
+  t.mock.timers.tick(20000); await flush();
+  assert.equal(h.requests.length, 2);
+});
+
+test('an intro that does not fit the first seconds of a growing playlist still appears', async t => {
+  // The server drops an intro that ends past half of the length it was asked about.
+  const h = lampa(t, {[endpoint]: url => {
+    const duration = Number(/duration=([\d.]+)/.exec(url)[1]);
+    return {version: 1, id: show.id, season: 1, episode: 1, duration,
+      segments: duration >= 300 ? [{type: 'intro', start: 60, end: 150, trusted: true, source: 'TheIntroDB'}] : []};
+  }}, {url: path => 'https://lampac.test' + path + '?uid=u1'});
+  h.window.homelabSyncConfig = {timings: 1};
+  h.L.Player.play({card: {...show, imdb_id: 'tt0000001'}, season: 1, episode: 1});
+  let shown;
+  for (let at = 0; at < 160 && !shown; at++) {
+    h.time(at, 40 + Math.floor(at / 3) * 6); t.mock.timers.tick(1000); await flush(); await flush();
+    if (h.button()) shown = at;
+  }
+  assert.ok(shown < 150, 'shown at ' + shown);
+  const asked = h.requests.filter(url => url.startsWith(endpoint)).length;
+  assert.ok(asked <= 12, 'requests: ' + asked);
 });
 
 test('a brief menu visit stops auto and restores remote access to the manual button', async t => {

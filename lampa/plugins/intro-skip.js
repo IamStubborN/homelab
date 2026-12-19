@@ -2,7 +2,7 @@
   'use strict';
   // Use one overlay for provider and community timestamps, including late arrivals.
   if (window.homelabIntroSkip) return;
-  var TIMEOUT = 6000, RETRY = 30000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400;
+  var TIMEOUT = 6000, RETRY = 30000, GROWTH = 15000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400;
   var INTRODB = 'https://api.theintrodb.org/v2/media', SKIPDB = 'https://api.skipdb.tv/api/segments', ANIZIP = 'https://api.ani.zip/mappings', ANISKIP = 'https://api.aniskip.com/v2/skip-times/';
 
   function install() {
@@ -250,7 +250,7 @@
     }
     function cancelSession(keep) {
       restore();
-      if (active) clearTimeout(active.retry);
+      if (active) { clearTimeout(active.retry); clearTimeout(active.growth); }
       active = null; hide(); clearTimeout(prefetch); prefetch = null;
       Object.keys(pending).forEach(function (key) { if (!keep || keep.key !== key) cancelLookup(key); });
     }
@@ -343,16 +343,30 @@
       if (duration) item.key += ':' + duration;
       state.request = item.key;
       lookup(item, function (value, empty) {
-        if (!live(state) || state.duration !== duration) return;
+        if (!live(state) || state.request !== item.key) return;
         if (!value) {
+          setParts(state, []);
+          if (state.started) draw(state);
           if (empty && !retrying) state.retry = setTimeout(function () {
             if (live(state) && state.duration === duration) load(state, duration, true);
           }, RETRY);
           return;
         }
-        state.parts = value.skip.map(function (part) { return Object.assign({}, part); });
+        setParts(state, value.skip.map(function (part) { return Object.assign({}, part); }));
         if (state.started) draw(state);
       });
+    }
+    // New timings for the same playback must not bring back what the viewer refused.
+    function setParts(state, parts) {
+      state.refused = state.refused.concat(state.parts.filter(function (part) { return part.dismissed || part.manual; }));
+      parts.forEach(function (part) {
+        state.refused.forEach(function (old) {
+          if (old.type !== part.type || old.start >= part.end || part.start >= old.end) return;
+          if (old.dismissed) part.dismissed = true;
+          if (old.manual) part.manual = true;
+        });
+      });
+      state.parts = parts;
     }
     function roundedDuration(seconds) { return Math.round(seconds * 10) / 10; }
     function inside(part, video) {
@@ -456,13 +470,29 @@
       // 'start' precedes PlayerVideo.url(), so the previous video's duration can
       // still be visible there. Wait for this player's own metadata.
       if (state.duration === undefined || (state.duration > 0 && Math.abs(state.duration - event.duration) > 2)) {
-        hide();
-        state.parts = [];
-        if (state.request && pending[state.request]) cancelLookup(state.request);
+        // A GST playlist grows while it encodes ahead. Its timings stay, manual only (the cut no
+        // longer matches), and are asked for again every GROWTH ms at most: the server drops an
+        // intro that does not fit the length known so far, so waiting for the final one could miss it.
+        var first = state.duration === undefined, grown = event.duration > state.duration;
+        clearTimeout(state.retry);
+        if (!grown) {
+          clearTimeout(state.growth); state.growth = 0;
+          hide();
+          setParts(state, []);
+          if (state.request && pending[state.request]) cancelLookup(state.request);
+          state.request = '';
+        }
         if (state.provider) {
           state.duration = event.duration;
-          state.parts = providerParts(state.provider, event.duration);
-        } else load(state, roundedDuration(event.duration));
+          setParts(state, providerParts(state.provider, event.duration));
+        } else if (first || !grown) load(state, roundedDuration(event.duration));
+        else {
+          state.duration = roundedDuration(event.duration);
+          if (!state.growth) state.growth = setTimeout(function () {
+            state.growth = 0;
+            if (live(state)) load(state, state.duration);
+          }, GROWTH);
+        }
       }
       if (state.parts.length) draw(state);
     });
@@ -493,7 +523,7 @@
       var item = target(data), owner = scope(), imported = restore();
       cancelSession(item);
       if (!item) return;
-      active = {work: data, item: item, owner: owner, reserve: !!data.url_reserve, parts: [], provider: imported && imported.work === data && imported.original === data.segments ? data.segments : null};
+      active = {work: data, item: item, owner: owner, reserve: !!data.url_reserve, parts: [], refused: [], provider: imported && imported.work === data && imported.original === data.segments ? data.segments : null};
       if (!active.provider && usable(data.segments)) active.duration = 0; // Native-only provider in unsupported players.
       else if (!active.provider && !aggregateBase()) load(active, 0);
       bindAudio();

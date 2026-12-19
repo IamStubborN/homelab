@@ -213,6 +213,18 @@ test('a cold hand start adopts the initial GET only before its first measurement
   assert.equal(body(h.calls.at(-1)).baseRevision, 'r1');
 });
 
+test('pressing play again before the first read keeps waiting for its revision', async t => {
+  const h = harness(t), work = {card: {id: 42, name: 'Series'}, season: 1, episode: 2, timeline: {hash: '42'},
+    homelab_torrent_hash: saved.torrent, homelab_file_index: 1};
+  h.run('mods/HomelabSync/continue.js');
+  h.window.homelabContinue.load();
+  h.L.Player.listener.send('create', {data: work}); h.start(work); h.destroy();
+  h.L.Player.listener.send('create', {data: work}); h.start(work);
+  h.calls[0].finish({version: 1, items: [saved]}); await flush();
+  h.video().currentTime = 13; h.videoEvent('timeupdate');
+  assert.equal(body(h.calls.at(-1)).baseRevision, 'r1');
+});
+
 test('after a conflict duplicate ready and automatic playlist steps cannot take over the winner', async t => {
   const h = await start(t);
   h.play(12);
@@ -297,6 +309,36 @@ test('an explicit new create on a reused work may resume saving after a conflict
   h.L.Player.listener.send('create', {data: work}); h.start(work);
   h.video().currentTime = 65; h.videoEvent('timeupdate');
   assert.equal(body(h.calls.at(-1)).baseRevision, 'r2');
+});
+
+test('replaying the first file of an open list after another episode follows the current record', async t => {
+  const h = await start(t);
+  const work = episode => ({card: {id: 42, name: 'Series'}, season: 1, episode, timeline: {hash: '4' + episode},
+    homelab_torrent_hash: saved.torrent, homelab_file_index: episode});
+  const play = (data, position) => {
+    h.L.Player.listener.send('create', {data}); h.start(data);
+    h.video().currentTime = position; h.videoEvent('timeupdate');
+  };
+  const answer = async revision => { h.calls.at(-1).finish({success: true, observed: 1010, revision}); await flush(); };
+  const first = work(1);
+  play(first, 12); assert.equal(body(h.calls.at(-1)).baseRevision, 'r1'); await answer('r2'); h.destroy();
+  play(work(2), 14); assert.equal(body(h.calls.at(-1)).baseRevision, 'r2'); await answer('r3'); h.destroy();
+  play(first, 16);
+  assert.equal(body(h.calls.at(-1)).episode, 1);
+  assert.equal(body(h.calls.at(-1)).baseRevision, 'r3');
+});
+
+test('replaying an open list after another device moved on follows the position it shows', async t => {
+  const h = await start(t), work = {card: {id: 42, name: 'Series'}, season: 1, episode: 2, timeline: {hash: '42'},
+    homelab_torrent_hash: saved.torrent, homelab_file_index: 1};
+  h.L.Player.listener.send('create', {data: work}); h.start(work);
+  h.video().currentTime = 12; h.videoEvent('timeupdate');
+  h.calls.at(-1).finish({success: true, observed: 1010, revision: 'r2'}); await flush();
+  h.destroy(); h.tick(15000); h.api.load();
+  h.calls.at(-1).finish({version: 1, items: [{...saved, position: 72, observed: 2000, revision: 'r9'}]}); await flush();
+  h.L.Player.listener.send('create', {data: work}); h.start(work);
+  h.video().currentTime = 75; h.videoEvent('timeupdate');
+  assert.equal(body(h.calls.at(-1)).baseRevision, 'r9');
 });
 
 for (const destroyFirst of [true, false]) test('automatic torrent episode keeps its owner across profile and destroy, destroy first ' + destroyFirst, async t => {

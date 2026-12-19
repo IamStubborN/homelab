@@ -1319,6 +1319,27 @@ test('movie match keeps the active voice button that replaces the release tag on
   search.cancel();
 });
 
+test('Zetflix movie stays selectable without starting its browser during common search', async t => {
+  const h = setup(t);
+  const movie = {...h.movie, title: 'Film'};
+  delete movie.name;
+  const search = new h.window.HomelabSources.Search(movie, {}, () => {});
+  search.start(); await flush();
+  await h.finish('/lite/events', {life: true, memkey: 'catalog'});
+  await h.finish('/lifeevents', {ready: true, online: [h.source('Zetflix'), h.source('rezka')]});
+  assert.ok(h.requests.some(r => r.url.pathname === '/lite/rezka'));
+  assert.ok(!h.requests.some(r => r.url.pathname.toLowerCase() === '/lite/zetflix'));
+  assert.ok(search.rows.some(r => r.provider === 'zetflix' && r.native));
+  search.cancel();
+});
+
+test('Zetflix episodes still request the season catalog', async t => {
+  const h = setup(t); await h.start();
+  await h.finish('/lite/events', [h.source('zetflix')]);
+  assert.ok(h.requests.some(r => r.url.pathname === '/lite/zetflix'));
+  h.search.cancel();
+});
+
 test('online source change hands off the selected row only after close, with playback position and scope', t => {
   const h = setup(t), activity = {}, calls = [];
   let opened = true;

@@ -36,6 +36,12 @@ try
         """{"spoilers":true,"spoilers":false}""", "[]", "null"
     }) Check(!Save("A", invalid));
     Check(PreferencesStore.Read("A")["language"].GetString() == "uk");
+    var damaged = Directory.GetFiles(Path.Combine("database", "homelab-sync-preferences"), "*.json");
+    Check(damaged.Length == 1);
+    File.WriteAllText(damaged[0], "{\"language\":");
+    Check(PreferencesStore.Read("A").Count == 0);
+    Check(Save("A", """{"language":"ru"}""") && PreferencesStore.Read("A")["language"].GetString() == "ru");
+    Check(Directory.GetFiles(Path.GetDirectoryName(damaged[0]), "*.corrupt-*").Length == 1);
     Console.WriteLine("Preference validation, scope separation and concurrent patches passed");
 }
 finally

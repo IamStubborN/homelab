@@ -37,6 +37,58 @@ class SearchFallbackTests(unittest.TestCase):
             self.assertEqual(self.request_search(), (200, fallback))
             backend.assert_called_once_with(app.LAMPAC_FALLBACK_BASE + '/ai/search/example', timeout=5)
 
+    def test_viewer_who_left_does_not_cost_a_second_request(self):
+        for error in (BrokenPipeError, ConnectionResetError):
+            handler = app.Handler.__new__(app.Handler)
+            handler.path = '/ai/search/example'
+            with patch.object(app, 'search_cards', return_value={'results': []}), \
+                    patch.object(app, 'json_response', side_effect=error), patch.object(app, 'http_json') as backend:
+                handler.do_GET()
+                backend.assert_not_called()
+
+    def test_long_or_excess_requests_never_reach_the_model(self):
+        with patch.object(app, 'search_cards') as search, patch.object(app, 'http_json') as backend:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.request_search('я' * 401)
+            self.assertEqual(error.exception.code, 400)
+            with patch.object(app, 'AI_SLOTS', threading.BoundedSemaphore(1)) as slots:
+                slots.acquire()
+                backend.return_value = {'results': [{'id': 42}]}
+                self.assertEqual(self.request_search(), (200, {'results': [{'id': 42}]}))
+                backend.assert_called_once_with(app.LAMPAC_FALLBACK_BASE + '/ai/search/example', timeout=5)
+                slots.release()
+                search.return_value = {'results': []}
+                self.assertEqual(self.request_search()[0], 200)
+                self.assertTrue(slots.acquire(blocking=False), 'the slot is returned')
+                slots.release()
+                search.side_effect = OSError('synthetic unavailable')
+
+                def fallback(*args, **kwargs):
+                    self.assertTrue(slots.acquire(blocking=False), 'the fallback holds no slot')
+                    slots.release()
+                    return {'results': []}
+                backend.side_effect = fallback
+                self.assertEqual(self.request_search()[0], 200)
+            self.assertEqual((search.call_count, backend.call_count), (2, 2))
+
+    def test_recommendations_share_one_deadline(self):
+        clock = [0.0]
+        timeouts = []
+
+        def slow(*args, timeout, **kwargs):
+            timeouts.append(timeout)
+            clock[0] += timeout
+            return {'id': 42}
+
+        def model(*args, timeout, **kwargs):
+            slow(timeout=timeout)
+            return '[{"title":"Example","type":"movie"}]'
+        with patch.object(app.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(app, 'tmdb', side_effect=slow), patch.object(app, 'completion', side_effect=model):
+            with self.assertRaises(TimeoutError):
+                app.recommendations('42', 'movie')
+        self.assertEqual(timeouts, [5, 16])
+
     def test_valid_empty_tmdb_result_does_not_call_fallback(self):
         candidates = '[{"title":"Example", "type":"movie"}]'
         with patch.object(app, 'completion', return_value=candidates), patch.object(

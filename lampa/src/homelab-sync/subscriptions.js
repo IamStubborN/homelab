@@ -96,7 +96,13 @@
       cancel();
       if (!message || found) {
         item.checked = Date.now();
+        item.failures = 0;
         if (!found) save(item);
+      } else if (!manual) {
+        // An unfinished scan says nothing about availability: ask again, but less often during an outage.
+        item.failures = (item.failures || 0) + 1;
+        item.failed = Date.now();
+        save(item);
       }
       if (!manual) nextCheck = Date.now() + 20 * 60000;
       if (found) {
@@ -131,13 +137,15 @@
       try { tmdb.get(route, {}, search, function () { search(); }); } catch (_) { search(); }
     } else search();
   }
+  // Counted from the last unfinished scan: one cancelled by navigation only waits out the short cooldown.
+  function retryAfter(item) { return [0, 20 * 60000, hour, 6 * hour][Math.min(item.failures || 0, 3)]; }
   // At most one due subscription per foreground tick, never during playback.
   function tick() {
     if (job || Date.now() < nextCheck || document.hidden || L.Player.opened() || !sync.scope()) return;
     var active = L.Activity.active();
     if (!active || active.component !== 'main') return;
     var due = list().filter(function (item) {
-      return !item.found && Date.now() - (item.attempt || 0) >= 120000 && Date.now() - (item.checked || 0) >= (item.date > today() ? 24 : 6) * hour;
+      return !item.found && Date.now() - (item.attempt || 0) >= 120000 && Date.now() - (item.failed || 0) >= retryAfter(item) && Date.now() - (item.checked || 0) >= (item.date > today() ? 24 : 6) * hour;
     }).sort(function (a,b) { return (a.attempt || 0) - (b.attempt || 0); });
     if (due.length) {
       nextCheck = Date.now() + 120000;
@@ -167,7 +175,7 @@
       choose('Озвучка', ['', 'Дубляж', 'LostFilm', 'HDrezka Studio', 'RuDub', 'Red Head Sound', 'AniLibria', 'AniDUB'].map(function (name) {
         return {title: name || 'Любая озвучка', voice: name};
       }), function (v) {
-        var entry = Object.assign({}, item, {height: q.height, voice: v.voice, checked: 0, attempt: 0, found: 0, revision: Date.now()});
+        var entry = Object.assign({}, item, {height: q.height, voice: v.voice, checked: 0, attempt: 0, failures: 0, failed: 0, found: 0, revision: Date.now()});
         if (!save(entry)) return L.Noty.show('Не удалось сохранить. Лимит календаря — ' + limit);
         L.Noty.show('Добавлено в «Ожидаю» на этом устройстве');
         if (!entry.date || entry.date <= today()) check(entry, false);

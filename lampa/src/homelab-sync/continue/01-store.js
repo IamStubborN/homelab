@@ -74,7 +74,7 @@
       ['poster', 'backdrop'].forEach(function (name) { if (typeof entry[name] === 'string' && /^\/[\w.-]+$/.test(entry[name])) clean[name] = entry[name]; });
       if (entry.seasons && typeof entry.seasons === 'object') {
         clean.seasons = {};
-        Object.keys(entry.seasons).forEach(function (n) { if (/^\d{1,3}$/.test(n) && Number.isInteger(entry.seasons[n])) clean.seasons[n] = entry.seasons[n]; });
+        Object.keys(entry.seasons).forEach(function (n) { if (/^\d{1,4}$/.test(n) && Number.isInteger(entry.seasons[n])) clean.seasons[n] = entry.seasons[n]; });
       }
       var aired = entry.aired;
       if (aired && Number.isInteger(aired.season) && Number.isInteger(aired.episode) && /^\d{4}-\d{2}-\d{2}$/.test(aired.date || '')) clean.aired = {season: aired.season, episode: aired.episode, date: aired.date};

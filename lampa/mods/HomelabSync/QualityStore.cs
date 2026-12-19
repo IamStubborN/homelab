@@ -97,7 +97,7 @@ public static class QualityStore
     static bool Match(string text, string pattern) => text != null && System.Text.RegularExpressions.Regex.IsMatch(text, pattern);
     public static bool Valid(QualityReport report) =>
         report != null && Match(report.card, @"^(tv|movie)_[1-9][0-9]{0,10}$") && Match(report.provider, @"^[a-zA-Z0-9_.\-]{1,80}$") &&
-        report.season >= 0 && report.season <= 999 && report.voice != null && report.voice.Length <= 200 &&
+        report.season >= 0 && report.season <= 9999 && report.voice != null && report.voice.Length <= 200 &&
         report.version is 0 or 1 or 2 && Heights.Contains(report.claimed) && Heights.Contains(report.measured) &&
         report.available != null && report.available.Length <= 7 && report.available.All(h => h > 0 && Heights.Contains(h)) &&
         Heights.Contains(report.selected) && (report.selected == 0 || report.selected >= Math.Max(report.claimed, report.available.DefaultIfEmpty().Max())) &&

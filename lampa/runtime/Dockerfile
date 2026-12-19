@@ -24,12 +24,15 @@ RUN python verify-sqlite-build.py original.so libe_sqlite3.so
 # matroskademux rejects blocks over 15 MiB (32 MiB since 1.28); some releases carry ~31 MiB
 # attachment blocks. Rebuild only that plugin from the Debian source of the
 # installed version with a higher limit (see download/torrserver/Dockerfile).
+# The mirror keeps only the newest version; an older one comes from the Debian
+# snapshot of the day the base image installed it.
 FROM runtime-base AS matroska
 
 ARG MATROSKA_MAX_BLOCK_MIB=64
 USER root
 
-RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+RUN installed="$(date -u -r "$(ls /var/lib/dpkg/info/gstreamer1.0-plugins-good*.list)" +%Y%m%dT%H%M%SZ)" \
+    && sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install --no-install-recommends --yes \
       dpkg-dev \
@@ -43,7 +46,12 @@ RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.s
       zlib1g-dev \
     && version="$(dpkg-query -W -f='${Version}' gstreamer1.0-plugins-good)" \
     && mkdir /src && cd /src \
-    && apt-get source --only-source "gst-plugins-good1.0=${version}" \
+    && { apt-get source --only-source "gst-plugins-good1.0=${version}" || { \
+         suite="$(sed -n 's/^Suites: \([^ ]*\).*/\1/p' /etc/apt/sources.list.d/debian.sources | head -n 1)" \
+         && echo "deb-src [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.pgp] http://snapshot.debian.org/archive/debian/${installed} ${suite} main" \
+            > /etc/apt/sources.list.d/snapshot.list \
+         && apt-get update \
+         && apt-get source --only-source "gst-plugins-good1.0=${version}"; }; } \
     && cd gst-plugins-good1.0-*/ \
     && sed -i "s/^#define MAX_BLOCK_SIZE ([0-9]* \* 1024 \* 1024)$/#define MAX_BLOCK_SIZE (${MATROSKA_MAX_BLOCK_MIB} * 1024 * 1024)/" gst/matroska/*.[ch] \
     && grep -qF "#define MAX_BLOCK_SIZE (${MATROSKA_MAX_BLOCK_MIB} * 1024 * 1024)" gst/matroska/matroska-demux.c \
@@ -61,7 +69,18 @@ COPY --from=runtime-base /lampac/module/Sync/TimeCode/plugin.js original.js
 COPY patch-timecode.py timecode-owner.js ./
 RUN python patch-timecode.py original.js > plugin.js
 
-FROM runtime-base
+FROM python@sha256:504679006065cdab9a85e983e269140d3c5a279492395a6863b25b1ffb377f86 AS kinopub
+WORKDIR /build
+COPY --from=runtime-base /lampac/module/OnlinePaid/KinoPub/Controller.cs /lampac/module/OnlinePaid/KinoPub/Service.cs OnlinePaid/KinoPub/
+COPY --from=runtime-base /lampac/module/Kit/Controllers/BindController.cs Kit/Controllers/
+COPY patch-kinopub.py ./
+RUN python patch-kinopub.py .
+
+FROM runtime-base AS kinopub-runtime
+COPY --from=kinopub --chown=lampac:lampac /build/OnlinePaid/KinoPub/ /lampac/module/OnlinePaid/KinoPub/
+COPY --from=kinopub --chown=lampac:lampac /build/Kit/Controllers/ /lampac/module/Kit/Controllers/
+
+FROM kinopub-runtime
 
 USER root
 

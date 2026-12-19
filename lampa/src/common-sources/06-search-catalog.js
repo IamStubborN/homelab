@@ -137,6 +137,8 @@
         if (!/^[a-z0-9_.-]{1,80}$/i.test(key) || discovered[key] || source.show === false || !source.url) return;
         discovered[key] = true;
         var value = {key: key, name: String(source.name || key).replace(/\s*~.*$/, '').replace(/\s+-\s+(?:\d{3,4}p|4k|uhd|hd)$/i, '') || key};
+        // Zetflix opens a browser to resolve movie streams even for a catalog request.
+        if (key === 'zetflix' && !movie.name) { fallback(value, 'Открыть в источнике'); return; }
         try { enqueue(value, address(source.url, true), {root: true, seasonIndex: 0, voice: ''}); } catch (_) { fallback(value); }
       });
     }

@@ -10,7 +10,7 @@ function fixture() {
   const window = {appready:true, $, HomelabSync:{scope:()=> profile + 'secret', ownerKey:()=>profile, subscribe(fn){switchProfile=fn;}},
     HomelabSources: { Search: function(card,selection,changed,options) {
       this.cancel=()=>{this.cancelled=true;};
-      this.start=()=>{requests.push({card,selection,options,search:this});callback=rows=>changed({rows,errors:[]});};
+      this.start=()=>{requests.push({card,selection,options,search:this});callback=(rows,errors=[])=>changed({rows,errors});};
     },canonVoice:v=>({studio:v.toLowerCase()}), browse(item){routes.push(item.card);return true;} },
     Lampa: { Storage:{get:(k,d)=>store[k]||d,set:(k,v)=>{store[k]=JSON.parse(JSON.stringify(v));}},
       Api:{sources:{tmdb:{get:(path,params,ok)=>{routes.push(path);ok({});}}}},
@@ -22,7 +22,7 @@ function fixture() {
   vm.runInNewContext(src,{Date:Clock,window,$,document:{hidden:false},setTimeout:f=>timers.push(f),clearTimeout(){},setInterval:f=>interval=f});
   return {store,requests,routes,notices,events,advance(ms){now+=ms;},wake(){timers.at(-1)();},
     open(card){events.full({type:'complite',data:{movie:card},object:{activity:{render:()=>({find:()=>$()})}}});enter();},
-    profile(s){profile=s;switchProfile();},playing(v){playing=v;}, tick(){interval();}, done(rows){callback(rows);},
+    profile(s){profile=s;switchProfile();},playing(v){playing=v;}, tick(){interval();}, done(rows,errors){callback(rows,errors);},
     calendar(){calendar();}, rows(){return panel.items;}, pick(i){panel.onSelect(panel.items[i]);}};
 }
 const card = {id:1,title:'Film',release_date:'2021-01-02'};
@@ -65,6 +65,22 @@ test('a cancelled scan retries on the home screen after a short cooldown, comple
  f.advance(120000);f.events.activity({type:'start'});f.wake();assert.equal(f.requests.length,2);
  f.done([]);f.advance(3600000);f.tick();assert.equal(f.requests.length,2);
  f.advance(5*3600000);f.tick();assert.equal(f.requests.length,3);
+});
+test('unfinished scans back off from 20 minutes to 6 hours, a complete one resets that',()=>{
+ const f=fixture();f.open(card);f.pick(0);f.pick(0);f.done([]);
+ let n=f.requests.length;
+ const due=ms=>{f.advance(ms-60000);f.tick();assert.equal(f.requests.length,n);f.advance(60000);f.tick();assert.equal(f.requests.length,++n);};
+ due(6*3600000);
+ for(const wait of [20*60000,3600000,6*3600000,6*3600000]){f.done([],['source']);due(wait);}
+ f.done([]);due(6*3600000);f.done([],['source']);due(20*60000);
+});
+test('a scan cancelled by navigation does not restart the backoff, new conditions clear it',()=>{
+ const f=fixture();f.open(card);f.pick(0);f.pick(0);f.done([],['source']);
+ for(const wait of [20*60000,3600000]){f.advance(wait);f.tick();f.done([],['source']);}
+ f.advance(6*3600000);f.tick();const n=f.requests.length;
+ f.events.activity({type:'init'});f.advance(120000);f.tick();assert.equal(f.requests.length,n+1);
+ f.done([],['source']);f.calendar();f.pick(0);f.pick(3);f.pick(0);f.pick(0);
+ f.events.activity({type:'init'});f.advance(20*60000);f.tick();assert.equal(f.requests.length,n+3);
 });
 test('unknown episode is never taken to mean season 1 episode 1',()=>{
  const f=fixture();f.open({name:'Series',id:10,number_of_seasons:10});

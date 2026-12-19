@@ -504,7 +504,8 @@ openssl rand -hex 32 > lampa/config/passwd
 `/ai/` by Traefik). Both routes live on the Lampa host name, so they are
 reachable only from the LAN and VPN, and share one Traefik rate limit (10 a
 minute, burst 5). The adapter calls the model through `cli-proxy-api` and reads
-TMDB through Lampac's `/tmdb` proxy.
+TMDB through Lampac's `/tmdb` proxy. At most four requests use the model at a
+time; the others, like failed ones, go to Lampac's own AI route.
 
 It classifies a request as title identification or recommendations, looks up
 title clues in TMDB and checks explicit type, year and exclusions. When the

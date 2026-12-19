@@ -356,8 +356,8 @@ def search_cards(query):
     return {"results": unique_cards(verified + results)}
 
 
-def card_details(card_id, card_type):
-    details = tmdb("/" + ("tv" if card_type == "tv" else "movie") + "/" + urllib.parse.quote(card_id), language="ru-RU")
+def card_details(card_id, card_type, *, lookup=None):
+    details = (lookup or tmdb)("/" + ("tv" if card_type == "tv" else "movie") + "/" + urllib.parse.quote(card_id), language="ru-RU")
     details["media_type"] = card_type
     return details
 
@@ -369,19 +369,34 @@ def facts(card_id, card_type):
 
 
 def recommendations(card_id, card_type):
-    details = card_details(card_id, card_type)
+    # The viewer waits 30 seconds, the Lampac fallback included.
+    deadline = time.monotonic() + 21
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("recommendation deadline")
+        return left
+
+    def lookup(path, **params):
+        return tmdb(path, timeout=min(remaining(), 5), **params)
+
+    details = card_details(card_id, card_type, lookup=lookup)
     prompt = (
         "Return only JSON, an array of up to 8 objects with keys title and type. "
         "Recommend similar films or series. type must be movie or tv. Do not include explanations.\n"
         + json.dumps(details, ensure_ascii=False)
     )
-    candidates = parse_json(completion("You are a film recommendation engine.", prompt, max_tokens=900))
-    return {"results": resolve_candidates(candidates if isinstance(candidates, list) else [])}
+    candidates = parse_json(completion("You are a film recommendation engine.", prompt, max_tokens=900, timeout=remaining()))
+    return {"results": resolve_candidates(candidates if isinstance(candidates, list) else [], lookup=lookup)}
 
 
 # Recaps are stateless. The server sees only the explicitly selected episodes.
 # The model can select sentences, but its own prose never reaches the viewer.
 RECAP_SLOTS = threading.BoundedSemaphore(2)
+# Anyone on the network can open the GET routes, and every request costs a model call.
+AI_SLOTS = threading.BoundedSemaphore(4)
+MAX_QUERY = 400
 
 
 def image_path(value):
@@ -557,26 +572,40 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
-        try:
-            if path == "/health":
-                return json_response(self, 200, {"status": "ok", "model": MODEL})
-            if path.startswith("/ai/search/"):
-                query = urllib.parse.unquote(path.removeprefix("/ai/search/"))
-                return json_response(self, 200, search_cards(query))
-            match = re.fullmatch(r"/ai/generate/(facts|recommend)/([^/]+)/([^/]+)", path)
-            if match:
-                operation, card_id, card_type = match.groups()
-                result = facts(card_id, card_type) if operation == "facts" else recommendations(card_id, card_type)
-                return json_response(self, 200, result)
+        if path == "/health":
+            return json_response(self, 200, {"status": "ok", "model": MODEL})
+        query = urllib.parse.unquote(path.removeprefix("/ai/search/")) if path.startswith("/ai/search/") else None
+        match = re.fullmatch(r"/ai/generate/(facts|recommend)/([^/]+)/([^/]+)", path)
+        if query is None and not match:
             return json_response(self, 404, {})
+        if query is not None and len(query) > MAX_QUERY:
+            return json_response(self, 400, {"error": "query_too_long"})
+        operation = "search" if query is not None else match.group(1)
+        try:
+            result = self.model_answer(operation, query, match)
+            if result is None:
+                # Keep the original Lampac/CUB implementation available when the
+                # local adapter or CLIProxy is busy or temporarily unavailable.
+                try:
+                    result = http_json(LAMPAC_FALLBACK_BASE + path, timeout={"search": 5, "recommend": 8}.get(operation, HTTP_TIMEOUT))
+                except Exception:
+                    return json_response(self, 502, {"status": 502, "message": "AI backend unavailable"})
+            json_response(self, 200, result)
+        except (BrokenPipeError, ConnectionResetError):
+            return  # The viewer left: nobody is waiting for a fallback.
+
+    def model_answer(self, operation, query, match):
+        # A slot covers the model's work only, never the fallback or a slow viewer.
+        if not AI_SLOTS.acquire(blocking=False):
+            return None
+        try:
+            if operation == "search":
+                return search_cards(query)
+            return (facts if operation == "facts" else recommendations)(*match.group(2, 3))
         except Exception:
-            # Keep the original Lampac/CUB implementation available when the
-            # local adapter or CLIProxy is temporarily unavailable.
-            try:
-                fallback = http_json(LAMPAC_FALLBACK_BASE + path, timeout=5 if path.startswith("/ai/search/") else HTTP_TIMEOUT)
-                return json_response(self, 200, fallback)
-            except Exception:
-                return json_response(self, 502, {"status": 502, "message": "AI backend unavailable"})
+            return None
+        finally:
+            AI_SLOTS.release()
 
 
 if __name__ == "__main__":

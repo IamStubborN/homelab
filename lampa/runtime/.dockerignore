@@ -2,5 +2,6 @@
 !Dockerfile
 !verify-sqlite-build.py
 !.dockerignore
+!patch-kinopub.py
 !patch-timecode.py
 !timecode-owner.js

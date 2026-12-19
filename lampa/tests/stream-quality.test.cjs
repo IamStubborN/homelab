@@ -72,7 +72,10 @@ function panel(own, {native = false} = {}) {
   const start = next => { work = next; player.fixed = true; open({work, automatic: () => !player.fixed, release() { player.fixed = false; player.releases++; }}); };
   start(work);
   if (own) { menu = own; label = Lampa.Utils.qualityToText(Object.keys(own)[0]); }
-  return {player, start, save: () => ({...Lampa.PlayerVideo.saveParams()}),
+  return {player, start,
+    // Lampa opened a reserve link for the same title: a new stream object, the panel untouched.
+    stale() { const old = {work, releases: 0, automatic: () => false, release() { old.releases++; }}; open(old); return old; },
+    empty: () => follows.levels({levels: [], current: 'AUTO'}), save: () => ({...Lampa.PlayerVideo.saveParams()}),
     // Lampa's own handler: one array for the stream's renditions, marks on its items.
     menu() {
       const select = {items: native ? [...menu] : menu, onSelect(item) { menu.forEach(level => { level.selected = false; }); item.selected = true; if (menu.includes(item)) player.fixed = true; }};
@@ -147,4 +150,13 @@ test('menus that cannot choose by themselves get no «Авто»', () => {
   const other = panel(null, {native: true}); other.levels(hlsLevels(), '1080p'); assert.equal(other.menu().titles[0], '*240p', 'another menu');
   const links = panel(); links.levels(hlsLevels().map(level => ({...level, change_quality: true})), '1080p'); assert.equal(links.menu().titles.length, 3);
   const single = panel(); single.levels(hlsLevels().slice(0, 1), '240p'); assert.equal(single.menu().titles.length, 1);
+});
+
+test('a stream replaced under the open menu gets the choice, and an empty first list does not block the next', () => {
+  const h = panel(), work = {url: 'reserve'}; h.start(work);
+  h.levels(hlsLevels(), '1080p');
+  const old = h.stale(), menu = h.menu(); h.start(work); menu.pick(0);
+  assert.equal(old.releases, 0); assert.equal(h.player.releases, 1);
+  const empty = panel(); empty.empty(); empty.levels(hlsLevels(), '240p'); empty.size(1920, 1080);
+  assert.equal(empty.label(), 'FHD'); assert.equal(empty.menu().titles[0], 'Авто');
 });

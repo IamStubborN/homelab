@@ -15,7 +15,7 @@
         if (released && player && !player.automatic()) player.release();
         // The panel keeps its first list until the player closes, and prefers the links a source names itself
         // (Lampa drops a map of one link).
-        if (menu || !event.levels || own && Object.keys(own).length) return;
+        if (menu || !event.levels || !event.levels.length || own && Object.keys(own).length) return;
         menu = event.levels;
         levels = Array.from(menu).filter(function (level) { return level.width && level.height; });
       });
@@ -43,7 +43,9 @@
         select.items = [auto].concat(Array.from(menu));
         select.onSelect = function (item) {
           released = item === auto ? player.work : null;
-          if (released && !player.automatic()) player.release();
+          // A reserve link may have replaced the stream under the open menu.
+          var now = stream();
+          if (released && now && !now.automatic()) now.release();
           return choose.apply(this, arguments);
         };
       });

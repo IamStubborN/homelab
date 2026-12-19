@@ -5,6 +5,11 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 for (const name of ['mods/HomelabSync/plugin', 'mods/HomelabSync/history', 'mods/HomelabSync/online',
+  'mods/HomelabSync/priority',
+  'mods/HomelabSync/player-care',
+  'mods/HomelabSync/subscriptions',
+  'mods/HomelabSync/discover',
+  'mods/HomelabSync/recap',
   'mods/HomelabSync/continue', 'mods/HomelabSync/quality', 'plugins/account-sync', 'plugins/playlist-thumbnails',
   'plugins/common-sources', 'plugins/chapters', 'plugins/intro-skip']) {
   test(name + ' registers each startup listener only once before app ready', () => {

@@ -46,6 +46,30 @@ if ! flock -n 9; then
   exit 0
 fi
 
+playback_active() {
+  local marker="${JACRED_PRIORITY_DIR:-/run/lampa-priority}/playback-active" mtime now
+  [[ -f "$marker" && ! -L "$marker" ]] || return 1
+  mtime=$(stat -c %Y "$marker" 2>/dev/null) || return 1
+  now=$(date +%s)
+  [[ "$mtime" =~ ^[0-9]{1,12}$ ]] && (( mtime <= now && now - mtime < 90 ))
+}
+
+case "$JOB_NAME" in
+  rutracker-quick)
+    if (( local_hour >= 22 )); then exit 0; fi
+    source "$(dirname "$0")/quick-gate.sh"
+    ;;
+  # Only skip frequent incremental jobs. Preserve daily and weekly work.
+  kinozal-parse|rutor-parse|bitru-parse|nnmclub-parse|megapeer-parse|torrentby-parse|toloka-parse|\
+  selezen-parse|animelayer-parse|rudub-parse|subsplease-parse|anidub-parse|aniliberty-parse|\
+  lostfilm-parse|anibelka-parse|knaben-parse)
+    if playback_active; then
+      log "SKIP $JOB_NAME: playback active, retry at next normal slot"
+      exit 0
+    fi
+    ;;
+esac
+
 backoff_file=""
 failures=0
 next_attempt=0
@@ -145,6 +169,12 @@ positive=false
 case "$reply" in
   ok|scheduled) positive=true ;;
   work|work_login|disabled|syncapi|idle)
+    # A previous day's cooldown can cover both daily start slots. Keep one
+    # owed start, even when the previous cycle has zero pending forums.
+    if [[ "$JOB_NAME" == rutracker-quick && "${4:-}" != due &&
+          "$JOB_URL" == "$quick_base" && ( "$reply" == idle || "$reply" == work ) ]]; then
+      defer_quick
+    fi
     log "SKIP ${JOB_NAME}: ${reply}; backoff unchanged (http=${http_code} ${elapsed}s)"
     exit 0
     ;;
@@ -152,6 +182,7 @@ esac
 case "$JOB_NAME" in
   rutracker-quick)
     if [[ "$reply" == scheduled ]]; then
+      rm -f "$quick_marker"
       log "ACCEPTED ${JOB_NAME}: background job submitted"
       exit 0
     fi

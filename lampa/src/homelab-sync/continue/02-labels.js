@@ -15,6 +15,7 @@
   function percentOf(item) { return item.advance || !(item.duration > 0) ? 0 : Math.max(0, Math.min(100, item.position / item.duration * 100)); }
   function progressText(item) {
     var label = item.card.indexOf('tv_') === 0 ? episodeLabel(item.season, item.episode) : '';
+    if (item.replay) return label + ' · Сначала';
     if (item.advance) return (item.fresh ? 'Новая серия: ' : 'Следующая: ') + (label || 'серия');
     return (label ? label + ' · ' : '') + remaining(item.position, item.duration);
   }
@@ -33,6 +34,8 @@
   }
   function displayItem(item) {
     if (!item || !candidate(item)) return;
+    var pref = seriesPreference(item);
+    if (pref && pref.replay) return replayEntry(item, pref.replay);
     var plan = projection[item.card];
     if (plan && plan.stamp === fingerprint(item)) {
       if (!plan.tile) return;
@@ -52,7 +55,10 @@
     return displayItem(merged().find(function (item) { return item.card === cardKey; }));
   }
   function list() {
-    var result = merged().map(displayItem).filter(Boolean);
+    var result = merged().filter(function (item) {
+      var pref = seriesPreference(item);
+      return !pref || pref.replay;
+    }).map(displayItem).filter(Boolean);
     return result.sort(function (a, b) { return (b.fresh ? 1 : 0) - (a.fresh ? 1 : 0) || b.observed - a.observed; }).slice(0, 20);
   }
   var metadataTimers = {}, metadataDirty = false;
@@ -67,7 +73,7 @@
     }
     queueTitles();
     var schedules = merged().filter(function (item) {
-      return !item.deleted && watched(item) && hasEpisode(item) && !(resolving[item.card] > now);
+      return !item.deleted && hasEpisode(item) && (watched(item) || (seriesPreference(item) || {}).aired) && !(resolving[item.card] > now);
     });
     // Check schedules separately from visible titles. Rotate through large
     // histories before retrying previously queried series.

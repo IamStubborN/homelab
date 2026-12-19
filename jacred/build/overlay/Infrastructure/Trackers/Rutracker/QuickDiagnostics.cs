@@ -45,6 +45,23 @@ internal sealed partial class QuickPage
         Count("size_" + size);
         if (evidence?.ChangedPath == true) Count("changedPath");
 
+        if (reason is "unexpectedPage" or "invalidListing" or "noRows")
+        {
+            // Fixed, low-cardinality structural groups. Never hash or persist provider content.
+            string prefix = listing ? "listing_" : "topic_";
+            bool Has(string marker) => html.Contains(marker, StringComparison.OrdinalIgnoreCase);
+            int shape = (Has("<form") ? 1 : 0) | (Has("<script") ? 2 : 0)
+                      | (Has("<table") ? 4 : 0) | (Has("<a ") ? 8 : 0);
+            Count(prefix + "shape" + shape.ToString("X"));
+            if (Has("torTopic") || Has("tt-")) Count(prefix + "rowMarker");
+            if (Has("post_body") || Has("post-body")) Count(prefix + "postMarker");
+            if (Has("такой темы не существует") || Has("тема удалена") || Has("topic does not exist"))
+                Count(prefix + "removedHint");
+            if (Has("тема закрыта") || Has("topic is locked")) Count(prefix + "lockedHint");
+            if (Has("maintenance") || Has("профилактические работы")) Count(prefix + "maintenanceHint");
+            if (Has("captcha")) Count(prefix + "captchaHint");
+        }
+
         if (evidence?.RetryUtc > DateTime.UtcNow) RetryUtc = evidence.RetryUtc;
         if (reason is "rateLimit" or "accessDenied" or "challenge" || RetryUtc.HasValue)
             PauseReason = reason;

@@ -931,7 +931,7 @@ index 32e5a69..20da2a0 100644
 
          /// <summary>
 diff --git a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
-index 1010064..2bbd1f9 100644
+index 1010064..5b31f94 100644
 --- a/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 +++ b/Infrastructure/Trackers/Rutracker/RutrackerSyncService.cs
 @@ -27,6 +27,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
@@ -1005,16 +1005,18 @@ index 1010064..2bbd1f9 100644
          {
              #region Авторизация
              //if (Cookie == null)
-@@ -344,45 +353,93 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
+@@ -344,45 +353,99 @@ namespace JacRed.Infrastructure.Trackers.Rutracker
              //}
              #endregion
 
++            if (stats != null) await stats.Pace.Wait(cancellationToken);
 +            var timer = Stopwatch.StartNew();
 +            using var listing = stats == null ? null : new FetchEvidence();
              string html = await HttpClient.Get($"{AppInit.conf.Rutracker.rqHost()}/forum/viewforum.php?f={cat}{(page == 0 ? "" : $"&start={page * 50}")}", /*cookie: Cookie, */useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
 +            if (stats != null) stats.ListingMs = timer.ElapsedMilliseconds;
              if (html == null || !RutrackerParser.LooksLikeForumListing(html))
 +            {
++                stats?.Pace.Observe(timer.ElapsedMilliseconds, false);
 +                stats?.Failure(true, html, "invalidListing", listing);
                  return false;
 +            }
@@ -1026,6 +1028,7 @@ index 1010064..2bbd1f9 100644
 +            bool resumeTopics = stats?.Outstanding != null;
 +            if (stats != null)
 +            {
++                stats.Pace.Observe(stats.ListingMs, torrents.Count > 0);
 +                if (torrents.Count == 0)
 +                {
 +                    stats.Failure(true, html, "noRows", listing);
@@ -1061,16 +1064,19 @@ index 1010064..2bbd1f9 100644
                      if (delayMs > 0)
                          await Task.Delay(delayMs, cancellationToken);
 
++                    if (stats != null) await stats.Pace.Wait(cancellationToken);
 +                    using var topic = stats == null ? null : new FetchEvidence();
 +                    timer.Restart();
                      var fullNews = await HttpClient.Get(AppInit.conf.Rutracker.rqHost(t.url), useproxy: AppInit.conf.Rutracker.useproxy, cancellationToken: cancellationToken);
 -                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews);
++                    timer.Stop();
 +                    if (stats != null)
 +                    {
 +                        stats.Requests++;
 +                        stats.TopicMs += timer.ElapsedMilliseconds;
 +                    }
 +                    bool ok = RutrackerParser.ApplyTopicPageDetails(t, fullNews, out var reason);
++                    stats?.Pace.Observe(timer.ElapsedMilliseconds, ok);
                      if (ok)
                      {
 +                        stats?.Finish(t, true);

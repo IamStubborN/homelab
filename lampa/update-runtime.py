@@ -130,8 +130,7 @@ def current(root):
     require(build.get("context") == str(root / "lampa/runtime") and
             build.get("dockerfile", "Dockerfile") == "Dockerfile" and
             not (set(build) - {"context", "dockerfile"}), "Unexpected runtime build configuration.")
-    require(len(service.get("volumes", [])) == len(MOUNTS) and len(container["Mounts"]) == len(MOUNTS),
-            "Mount set changed; review the updater before use.")
+    verify_signal_mount(model, container["Mounts"])
     mounts = []
     for target, (relative, readonly) in MOUNTS.items():
         source = root / "lampa" / relative
@@ -146,6 +145,22 @@ def current(root):
                 "Symlinks inside bind trees need manual review.")
         mounts.append({"source": str(source), "target": target, "readonly": readonly})
     return model, container, mounts
+
+
+def verify_signal_mount(model, active):
+    # The signal is volatile. Validate its identity but never snapshot/restore
+    # a shared volume alongside the service's private bind mounts.
+    volumes = model["services"]["lampa"].get("volumes", [])
+    path = "/run/lampa-priority"
+    spec = [v for v in volumes if v.get("target") == path]
+    actual = [v for v in active if v.get("Destination") == path]
+    require(len(volumes) == len(active) == len(MOUNTS) + 1 and len(spec) == len(actual) == 1 and
+            spec[0].get("type") == actual[0].get("Type") == "volume" and
+            spec[0].get("source") == "lampa-priority" and not spec[0].get("read_only") and
+            not spec[0].get("volume", {}).get("subpath") and actual[0].get("RW") and
+            model.get("volumes", {}).get("lampa-priority", {}).get("name") ==
+            actual[0].get("Name") == "homelab_lampa-priority",
+            "Unexpected playback signal volume or mount set.")
 
 
 def fingerprint(model, container, mounts, root):
@@ -325,6 +340,8 @@ def frozen_model(model, image):
     # No dependencies or unrelated services can be created by this model.
     result = {"name": "homelab", "services": {"lampa": service},
               "networks": {key: model["networks"][key] for key in service.get("networks", {})}}
+    if any(v.get("source") == "lampa-priority" for v in service.get("volumes", [])):
+        result["volumes"] = {"lampa-priority": model["volumes"]["lampa-priority"]}
     # Compose interpolates JSON too; resolved dollar characters must remain literal.
     def literal(value):
         if isinstance(value, str):

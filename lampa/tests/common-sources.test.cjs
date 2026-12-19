@@ -1318,3 +1318,26 @@ test('movie match keeps the active voice button that replaces the release tag on
   assert.equal(search.rows[0].match.voice_name, 'Licensed Dub');
   search.cancel();
 });
+
+test('online source change hands off the selected row only after close, with playback position and scope', t => {
+  const h = setup(t), activity = {}, calls = [];
+  let opened = true;
+  const work = {card:h.movie,season:2,episode:3,homelab_online:{provider:'one',voice:'Preferred'}};
+  h.L.Player = {playdata:()=>work, opened:()=>opened,close(){opened=false;}};
+  h.L.Activity={active:()=>activity,push(){assert.fail('unexpected picker');}};
+  h.window.HomelabOnlineResume={select(...args){calls.push(args);return true;}};
+  const selectedRow={kind:'online',provider:'two',seasonIndex:1,identityVoice:'Preferred',match:{episode:true}};
+  assert.equal(h.window.HomelabSources.recover(work,{selectedRow,position:72,duration:121},false),true);
+  assert.equal(opened,false);assert.equal(calls.length,0);h.tick(0);
+  const [picked,,selection,,context]=calls[0];
+  assert.equal(picked,selectedRow);assert.equal(selection.season,2);assert.equal(selection.episode,3);
+  assert.equal(context.position,72);assert.equal(context.duration,121);assert.equal(context.scope,'profile-a');
+});
+test('recent local failure lowers the provider within a voice without removing it', t => {
+  const h=setup(t),api=h.window.HomelabSources;
+  h.window.homelabPlaybackStatus={penalty:p=>p==='one'?1:0};
+  const rows=['one','two'].map((provider,i)=>({kind:'online',key:provider,provider,providerName:provider,identityVoice:'LostFilm',qualities:[i?720:1080]}));
+  assert.ok(api.compareRows(...rows)>0);
+  const group=api.groupRows(rows)[0];
+  assert.equal(group.rows.length,2);assert.equal(group.best.provider,'two');
+});

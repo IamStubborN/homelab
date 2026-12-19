@@ -472,6 +472,8 @@
     var items = [{html: state.summary, noenter: true}], day;
     if (warning) items.unshift({html: label(warning), noenter: true});
     items = items.concat(titleActions(id.indexOf('tv_') === 0, subtitle));
+    if (/^tv_\d+$/.test(id) && window.homelabContinue && typeof window.homelabContinue.recoverSeries === 'function')
+      items.push({title: 'Я уснул', subtitle: 'Выбрать серию из истории', action: 'recover-series'});
     if (resumable) items.push({title: 'Продолжить', subtitle: resumeSubtitle, resume: true, action: 'resume'});
     items.push({title: flags.watched ? 'Снять отметку просмотра' : 'Отметить просмотренным', subtitle: 'Только в «Истории дома» на этом устройстве', action: 'mark', enabled: !flags.watched});
     items.push({title: flags.hidden ? 'Вернуть в историю' : 'Скрыть из истории', action: flags.hidden ? 'restore' : 'hide'});
@@ -502,7 +504,8 @@
           }
         }
         closePanel(); L.Controller.toggle('content');
-        if (item.resume) window.homelabContinue.resume(current);
+        if (item.action === 'recover-series') window.homelabContinue.recoverSeries(id);
+        else if (item.resume) window.homelabContinue.resume(current);
         else if (item.action === 'source' && window.homelabContinue && typeof window.homelabContinue.resume === 'function') window.homelabContinue.resume(current, {choose: true});
         else if (item.action === 'open' || item.action === 'source') L.Router.call('full', state.card);
         else state.change(id, item.action, item.enabled);

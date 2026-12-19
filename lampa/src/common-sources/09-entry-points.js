@@ -267,8 +267,15 @@
     }});
     return true;
   }
+  function directIdentity(row, tv) {
+    if (tv && row.match && ((row.match.voice_name || '').length > 200 || (row.match.translate || '').length > 200)) return false;
+    return /^[a-z0-9_.-]{1,80}$/i.test(row.provider) && typeof row.identityVoice === 'string' && row.identityVoice.length <= 200 && Number.isInteger(row.seasonIndex) && row.seasonIndex >= 0 && row.seasonIndex <= 999;
+  }
   function recover(work, snapshot, sameProvider) {
     if (!snapshot || !work || !work.card || !Number.isInteger(work.card.id) || L.Player.playdata() !== work || !L.Player.opened() || typeof L.Player.close !== 'function') return false;
+    var selected = snapshot.selectedRow;
+    if (selected && (!directIdentity(selected, work.card.name) || sameProvider || selected.native || selected.kind !== 'online' || selected.unavailable ||
+        !window.HomelabOnlineResume || typeof window.HomelabOnlineResume.select !== 'function')) return false;
     if (snapshot.target) {
       if (!snapshot.target.card || snapshot.target.card.id !== work.card.id || !!snapshot.target.card.name !== !!work.card.name) return false;
       work = snapshot.target;
@@ -282,11 +289,15 @@
       position: Number.isFinite(snapshot.position) ? Math.max(0, snapshot.position) : 0, duration: Number.isFinite(snapshot.duration) ? snapshot.duration : 0, quality: qualityHeight(Object.keys(work.quality || {}).length === 1 ? Object.keys(work.quality)[0] : '') || pref.quality};
     if (snapshot.otherVoice) { context.excludeVoice = voice; context.voice = ''; }
     var modal = L.Modal, torrentModal = modal && modal.opened && modal.opened() && modal.render && modal.render().find('.torrent-files').length ? modal.render()[0] : null;
+    var care = window.HomelabPlayerCare;
+    if (care && care.handoff) care.handoff(L.Player.playdata());
     L.Player.close();
     if (torrentModal && sync.scope() === scope && !L.Player.opened() && L.Activity.active() === activity && modal.opened() && modal.render()[0] === torrentModal) modal.close();
     setTimeout(function () {
       if (sync.scope() !== scope || L.Activity.active() !== activity || L.Player.opened()) return;
       var adapter = window.HomelabOnlineResume;
+      if (selected && adapter && adapter.select && adapter.select(selected, movie,
+        {season: context.season, episode: context.episode}, context.quality, context)) return;
       if (sameProvider && source && adapter && adapter.valid(source)) {
         if (!adapter.resume({card: (movie.name ? 'tv_' : 'movie_') + movie.id, online: Object.assign({}, source), season: context.season, episode: context.episode, position: context.position}, movie,
           function () { L.Noty.show('Источник не ответил. Выберите другой вариант'); }, {quality: context.quality, fromDuration: context.duration, cursor: cursor})) L.Noty.show('Откройте источник заново');

@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 import threading
 import unittest
@@ -169,3 +170,112 @@ class SearchFallbackTests(unittest.TestCase):
             app, 'tmdb', side_effect=catalog
         ), patch.object(app, 'web_candidates', return_value=[{'imdb_id': 'tt1234567'}]):
             self.assertEqual(self.request_search('фильм где маяк перемещается во времени'), (200, {'results': [card]}))
+
+
+class RecapTests(unittest.TestCase):
+    def setUp(self):
+        self.body = {"id": 32, "watched": [{"season": 1, "episode": 1}, {"season": 1, "episode": 3}]}
+
+    @staticmethod
+    def catalog(path, **params):
+        number = int(path.rsplit("/", 1)[-1])
+        return {"show_id": 32, "season_number": 1, "episode_number": number,
+                "overview": f"Эпизод {number}. На берегу маяк.",
+                "still_path": f"/frame{number}.jpg",
+                "credits": {"cast": [{"name": "Актёр", "character": "Смотритель",
+                                      "profile_path": "//external.invalid/image.jpg"}]}}
+
+    def test_explicit_episodes_only_and_no_remote_ai_by_default(self):
+        self.body["watched"].append(self.body["watched"][0])
+        with patch.object(app, "tmdb", side_effect=self.catalog) as tmdb, patch.object(app, "completion") as ai:
+            code, data = app.recap(self.body)
+        self.assertEqual(code, 200)
+        ai.assert_not_called()
+        self.assertCountEqual([c.args[0] for c in tmdb.call_args_list],
+                              ["/tv/32/season/1/episode/1", "/tv/32/season/1/episode/3"])
+        self.assertEqual([s["still_path"] for s in data["slides"]], ["/frame1.jpg", "/frame3.jpg"])
+        self.assertEqual(data["cast"], [{"name": "Актёр", "character": "Смотритель", "profile_path": None}])
+        self.assertFalse(data["partial"])
+
+    def test_mismatched_metadata_is_excluded(self):
+        def wrong(path, **kwargs):
+            result = self.catalog(path)
+            if path.endswith("/3"):
+                result.update(episode_number=4, overview="Unwatched")
+            return result
+        with patch.object(app, "tmdb", side_effect=wrong):
+            code, data = app.recap(self.body)
+        self.assertEqual(code, 200)
+        self.assertTrue(data["partial"])
+        self.assertNotIn("Unwatched", str(data))
+        self.assertEqual(len(data["slides"]), 1)
+
+    def test_no_catalog_and_no_descriptions(self):
+        with patch.object(app, "tmdb", side_effect=TimeoutError()):
+            self.assertEqual(app.recap(self.body)[0], 503)
+        with patch.object(app, "tmdb", side_effect=lambda path, **kw: dict(self.catalog(path), overview="")):
+            self.assertEqual(app.recap(self.body)[0], 422)
+
+    def test_ai_cannot_inject_spoilers_or_observe_extra_request_fields(self):
+        with patch.object(app, "tmdb", side_effect=self.catalog), patch.object(
+            app, "completion", return_value='["Spoiler"]'
+        ) as ai:
+            code, data = app.recap(dict(self.body, ai=True, profile="secret"))
+        self.assertEqual(code, 200)
+        self.assertNotIn("Spoiler", str(data))
+        self.assertFalse(data["ai"])
+        self.assertNotIn("secret", ai.call_args.args[1])
+        self.assertNotIn("frame", ai.call_args.args[1])
+        with patch.object(app, "tmdb", side_effect=self.catalog), patch.object(app, "completion", return_value='[1]'):
+            _, data = app.recap(dict(self.body, ai=True, question="Что на берегу?"))
+        self.assertTrue(data["ai"])
+        self.assertEqual(data["answer"], "На берегу маяк.")
+
+    def test_character_lookup_and_unknown(self):
+        with patch.object(app, "tmdb", side_effect=self.catalog):
+            _, data = app.recap(dict(self.body, question="Кто такой Смотритель?"))
+            _, missing = app.recap(dict(self.body, question="Где ледник?"))
+        self.assertIn("Актёр", data["answer"])
+        self.assertIn("нет ответа", missing["answer"])
+
+    def test_bad_request_never_calls_tmdb(self):
+        with patch.object(app, "tmdb") as backend:
+            for change in ({"id": True}, {"question": "x"*401}, {"watched": self.body["watched"] * 13},
+                           {"watched": [{"season": 1, "episode": 0}]}, {"watched": []}):
+                self.assertEqual(app.recap(dict(self.body, **change))[0], 400)
+            backend.assert_not_called()
+
+    def post(self, path, body):
+        with app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            thread.start()
+            try:
+                request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}" + path,
+                                                 data=json.dumps(body).encode(),
+                                                 headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    return response.read()
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def test_http_and_rejections(self):
+        with patch.object(app, "tmdb", side_effect=self.catalog):
+            result = json.loads(self.post("/ai/recap", self.body))
+        self.assertEqual(len(result["slides"]), 2)
+        with patch.object(app, "http_json") as fallback, patch.object(app, "speech") as speech:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.post("/ai/recap/speech", {"text": "a"*1501})
+            self.assertEqual(error.exception.code, 400)
+            speech.assert_not_called()
+            fallback.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("espeak-ng"), "run inside ai-adapter image")
+    def test_real_russian_speech_http(self):
+        import io
+        import wave
+        body = self.post("/ai/recap/speech", {"text": "В предыдущей серии герои встретились на маяке."})
+        with wave.open(io.BytesIO(body), "rb") as wav:
+            self.assertGreater(wav.getnframes(), wav.getframerate())
+            self.assertEqual(len(wav.readframes(wav.getnframes())), wav.getnframes()*2)

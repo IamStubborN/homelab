@@ -50,6 +50,7 @@
   // options.choose opens the source picker for the exact episode and position
   // instead of the captured source.
   function resume(item, options) {
+    if (item.replay) options = {choose: true};
     cancelResume();
     var key = context(), selected = sourceCursor(item.card, item.revision);
     if (L.Player.opened()) return L.Noty.show('Сначала закройте текущий просмотр');

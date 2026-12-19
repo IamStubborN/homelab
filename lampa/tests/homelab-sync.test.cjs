@@ -1188,9 +1188,10 @@ test('the CUB last episode takes precedence over an unordered episode inventory'
   assert.equal(calls[0].episode, 7); assert.equal(calls[0].season, 4);
 });
 
-function historyMenu(entry, events = [], rows = []) {
+function historyMenu(entry, events = [], rows = [], extra = {}) {
   const h = harness({screen:true}), calls = [], subscribers = new Set();
   h.context.window.homelabContinue = {
+    ...extra,
     find: () => entry,
     subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
     resume(item, options) { calls.push({item, options}); }
@@ -1332,4 +1333,13 @@ test('filtered history keeps four lookups active and carries surplus matches to 
   comp.hooks.onNext(value => { page = value; }, assert.fail);
   assert.deepEqual([...page.results].map(card => card.id), [22, 23, 24]);
   assert.equal(pending.length, 4);
+});
+
+test('home history can return to an episode after the finale left Continue', () => {
+  let recovered;
+  const {h, action} = historyMenu(null, [], [], {recoverSeries(id) { recovered = id; }});
+  const recovery = action('recover-series');
+  assert.ok(recovery);
+  h.selection.onSelect(recovery);
+  assert.equal(recovered, 'tv_42');
 });

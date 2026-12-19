@@ -327,6 +327,10 @@
   // An unchecked claim of a provider known to inflate its quality ranks as unknown until a probe checks it.
   function rankQuality(row) { return row.doubtful && !row.measured ? 0 : row.qualities[0] || 0; }
   function soundPenalty(row) { return row.soundWarning || row.canon && row.canon.warning ? 1 : 0; }
+  function localPenalty(row) {
+    var status = window.homelabPlaybackStatus;
+    return row.kind === 'online' && status && status.penalty ? status.penalty(row.provider) : 0;
+  }
   function reliability(row) { return row.rating && !row.rating.neutral ? row.rating.score || 0 : 0; }
   // tie (optional) breaks equal-quality rows before the name order; groups use it for their source count.
   function compareRows(a, b, tie) {
@@ -334,6 +338,7 @@
     function group(row) { return row.native ? 2 : row.kind === 'online' ? 0 : 1; }
     match = group(a) - group(b); if (match) return match;
     if (a.release && b.release) { match = seeded(b) - seeded(a); if (match) return match; }
+    match = localPenalty(a) - localPenalty(b); if (match) return match;
     match = rankQuality(b) - rankQuality(a); if (match) return match;
     match = soundPenalty(a) - soundPenalty(b); if (match) return match;
     match = reliability(b) - reliability(a); if (match) return match;
@@ -481,7 +486,7 @@
       if (!closed || !run) return;
       closed = false; run.listeners.push(update); run.resumeVoices();
     };
-    this.activate = function () { if (self.alive()) run.activate(); };
+    this.activate = function () { if (self.alive()) { run.activate(); run.watch(); } };
     this.start = function () {
       if (run || closed) return;
       if (!scope || scope !== sync.scope() || !sync.url('/lite/events')) {
@@ -493,15 +498,21 @@
       run = runningSearches[key];
       if (run) {
         run.listeners.push(update);
-        if (!options.warm) run.activate();
+        if (!options.warm) self.activate();
         update(); return;
       }
       run = runningSearches[key] = new SearchRun(movie, selection, function (session) {
-        if (session.complete() && runningSearches[key] === session) delete runningSearches[key];
+        if (session.complete()) {
+          session.unwatch();
+          if (runningSearches[key] === session) delete runningSearches[key];
+        }
         session.listeners.slice().forEach(function (fn) { fn(); });
       }, options);
       run.listeners = [update];
       run.start();
+      // Individual fetches have timeouts, but a stalled callback can strand the whole run.
+      // Bound the shared search (not each subscriber), leaving completed results on screen.
+      run.watch();
     };
     this.cancel = function () {
       if (closed) return;
@@ -554,6 +565,22 @@
       finishedAt = Date.now();
       searchCache.values[cacheKey] = {at: finishedAt, rows: self.rows.slice(), urls: probeUrls, retrySoon: retrySoon};
     }
+    var watchdog;
+    this.unwatch = function () { clearTimeout(watchdog); watchdog = null; };
+    this.watch = function () {
+      // Warm searches may wait indefinitely for the viewer to open the picker.
+      if (preparing || watchdog != null || !live() || self.complete()) return;
+      watchdog = setTimeout(function () {
+        if (!alive || self.complete()) return;
+        var current = live();
+        self.cancel();
+        if (runningSearches[cacheKey] === self) delete runningSearches[cacheKey];
+        if (!current) return;
+        if (window.HomelabPlayerCare) window.HomelabPlayerCare.timeout();
+        changed(self);
+      }, 90000);
+      timers.push(watchdog);
+    };
     function notify() { if (live()) { remember(); changed(self); } }
     function later(fn, delay) { var timer = setTimeout(function () { if (live()) fn(); }, delay); timers.push(timer); }
     // Household quality log (HomelabSync): heights a probe or a playback really showed, per provider voice.
@@ -1155,6 +1182,7 @@
   function bestFirst(a, b) {
     var match = (a.unavailable ? 1 : 0) - (b.unavailable ? 1 : 0); if (match) return match;
     match = seeded(b) - seeded(a); if (match) return match;
+    match = localPenalty(a) - localPenalty(b); if (match) return match;
     match = rankQuality(b) - rankQuality(a); if (match) return match;
     match = soundPenalty(a) - soundPenalty(b); if (match) return match;
     match = reliability(b) - reliability(a); if (match) return match;
@@ -1723,10 +1751,6 @@
       if (!last || !inList(last) || !visibleNode(last)) last = listNodes()[0] || last;
       if (active()) L.Controller.toggle('content');
     }
-    function directIdentity(row) {
-      if (tv && row.match && ((row.match.voice_name || '').length > 200 || (row.match.translate || '').length > 200)) return false;
-      return /^[a-z0-9_.-]{1,80}$/i.test(row.provider) && typeof row.identityVoice === 'string' && row.identityVoice.length <= 200 && Number.isInteger(row.seasonIndex) && row.seasonIndex >= 0 && row.seasonIndex <= 999;
-    }
     function openNative(row, item) {
       var point = resumePoint(item), title = movie.name || movie.title;
       if (!recovery && !browsing) {
@@ -1790,7 +1814,7 @@
           if (active()) self.start();
         });
         launchTorrent(operation, release, movie);
-      } else if (row.native || !directIdentity(row)) {
+      } else if (row.native || !directIdentity(row, tv)) {
         // The bridge only accepts bounded identities; open the provider natively rather than claim it is loading.
         openNative(row, item);
       } else if (!window.HomelabOnlineResume || !window.HomelabOnlineResume.select(row, movie, selection, q || recovery && recovery.quality, resumePoint(item))) {
@@ -1907,7 +1931,7 @@
     // confirmed online source or the saved provider can skip that step.
     function primaryChoice(item, point) {
       var row = item.best, choice = choiceLabel(item);
-      if (item.heroChoice || !choice || row.release || item.rows.length !== 1 || !directIdentity(row) || unnamedOnline(row) || row.unavailable) return choice;
+      if (item.heroChoice || !choice || row.release || item.rows.length !== 1 || !directIdentity(row, tv) || unnamedOnline(row) || row.unavailable) return choice;
       var saved = point && point.position > 0 && item.mine && mine && row.provider === mine.provider;
       return saved || isChecked(item) ? '' : choice;
     }
@@ -2077,6 +2101,7 @@
     }
     function sourceDetails(entry) {
       var stats = entry.rating, parts = [], available = entry.available || entry.qualities;
+      if (localPenalty(entry)) parts.push('Недавняя ошибка на этом устройстве');
       var tech = technicalDetails(entry); if (tech) parts.push(tech);
       if (available.length) parts.push('Доступно ' + available.map(qualityLabel).join(' / '));
       if (stats) {
@@ -2998,8 +3023,15 @@
     }});
     return true;
   }
+  function directIdentity(row, tv) {
+    if (tv && row.match && ((row.match.voice_name || '').length > 200 || (row.match.translate || '').length > 200)) return false;
+    return /^[a-z0-9_.-]{1,80}$/i.test(row.provider) && typeof row.identityVoice === 'string' && row.identityVoice.length <= 200 && Number.isInteger(row.seasonIndex) && row.seasonIndex >= 0 && row.seasonIndex <= 999;
+  }
   function recover(work, snapshot, sameProvider) {
     if (!snapshot || !work || !work.card || !Number.isInteger(work.card.id) || L.Player.playdata() !== work || !L.Player.opened() || typeof L.Player.close !== 'function') return false;
+    var selected = snapshot.selectedRow;
+    if (selected && (!directIdentity(selected, work.card.name) || sameProvider || selected.native || selected.kind !== 'online' || selected.unavailable ||
+        !window.HomelabOnlineResume || typeof window.HomelabOnlineResume.select !== 'function')) return false;
     if (snapshot.target) {
       if (!snapshot.target.card || snapshot.target.card.id !== work.card.id || !!snapshot.target.card.name !== !!work.card.name) return false;
       work = snapshot.target;
@@ -3013,11 +3045,15 @@
       position: Number.isFinite(snapshot.position) ? Math.max(0, snapshot.position) : 0, duration: Number.isFinite(snapshot.duration) ? snapshot.duration : 0, quality: qualityHeight(Object.keys(work.quality || {}).length === 1 ? Object.keys(work.quality)[0] : '') || pref.quality};
     if (snapshot.otherVoice) { context.excludeVoice = voice; context.voice = ''; }
     var modal = L.Modal, torrentModal = modal && modal.opened && modal.opened() && modal.render && modal.render().find('.torrent-files').length ? modal.render()[0] : null;
+    var care = window.HomelabPlayerCare;
+    if (care && care.handoff) care.handoff(L.Player.playdata());
     L.Player.close();
     if (torrentModal && sync.scope() === scope && !L.Player.opened() && L.Activity.active() === activity && modal.opened() && modal.render()[0] === torrentModal) modal.close();
     setTimeout(function () {
       if (sync.scope() !== scope || L.Activity.active() !== activity || L.Player.opened()) return;
       var adapter = window.HomelabOnlineResume;
+      if (selected && adapter && adapter.select && adapter.select(selected, movie,
+        {season: context.season, episode: context.episode}, context.quality, context)) return;
       if (sameProvider && source && adapter && adapter.valid(source)) {
         if (!adapter.resume({card: (movie.name ? 'tv_' : 'movie_') + movie.id, online: Object.assign({}, source), season: context.season, episode: context.episode, position: context.position}, movie,
           function () { L.Noty.show('Источник не ответил. Выберите другой вариант'); }, {quality: context.quality, fromDuration: context.duration, cursor: cursor})) L.Noty.show('Откройте источник заново');
@@ -3240,5 +3276,5 @@
     prefetch(event.data.movie, event.object, event.object.activity.render());
   });
   var active = L.Activity.active(); if (active && active.component === 'full' && active.activity) addButton(active.card, active.activity.render());
-  window.HomelabSources = {Search: Search, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, browse: browse, resume: resumeSource, recover: recover};
+  window.HomelabSources = {Search: Search, sourceVoice: sourceVoice, directIdentity: directIdentity, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, browse: browse, resume: resumeSource, recover: recover};
 })(typeof setTimeout === 'function' && setTimeout, typeof clearTimeout === 'function' && clearTimeout);

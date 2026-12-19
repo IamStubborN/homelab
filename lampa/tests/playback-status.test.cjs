@@ -933,3 +933,84 @@ test('playback diagnostics retire a silent cache lookup and all owned timers on 
   h.destroy();
   assert.deepEqual({...read()}, {id: 'playback-status', requests: 0, timers: 0});
 });
+
+function sourcePicker(t, {automatic = false, delayed = false} = {}) {
+  const h = harness(t), calls = [], searches = [];
+  let saved = JSON.stringify({automatic});
+  h.window.localStorage = {getItem: () => saved, setItem(key, value) { saved = value; }};
+  const row = (provider, identityVoice) => ({kind: 'online', provider, identityVoice, match: {episode: true}, qualities: [1080]});
+  const rows = [row('one', 'Studio'), row('two', 'Other'), row('three', 'Studio'), {...row('four', 'Studio'), unavailable: true}];
+  h.window.HomelabOnlineResume = {select() {}};
+  h.window.HomelabSources = {
+    directIdentity: () => true, canonVoice: () => ({studio:'lostfilm'}), sourceVoice: s => s.voice, voiceMatch: (a,b) => a === b ? 2 : 0, compareRows: () => 0,
+    Search: function (movie, selection, changed, options) {
+      this.rows = rows; this.selection = selection; this.options = options;
+      this.cancel = () => {this.cancelled = true;}; this.start = () => {searches.push(this); if (!delayed) changed();};
+      this.finish = changed;
+    },
+    recover: (...args) => { calls.push(args); return true; }
+  };
+  const video = realistic(h);
+  h.run('plugins/playback-status.js');
+  const work = {card:{id:5, name:'Fixture'}, season:2, episode:3, homelab_online:{provider:'one',voice:'Studio'}};
+  h.start(work); video.play(); video.data(); video.duration=900; video.currentTime=85;
+  return {h,work,video,rows,calls,searches,source:buttons(h).source,saved:()=>saved};
+}
+test('in-player picker searches only this episode, keeps video on cancel and captures at confirmation', t => {
+  const {h, source, video, searches, calls} = sourcePicker(t);
+  assert.ok(shown(source)); source.trigger('hover:enter');
+  assert.equal(searches[0].selection.season,2); assert.equal(searches[0].selection.episode,3);
+  assert.equal(searches[0].options.torrents,false); assert.ok(searches[0].cancelled);
+  const menu = h.select(); assert.equal(menu.items[0].title,'three');
+  assert.equal(menu.items[1].title,'two'); assert.equal(menu.items[2].action,'all');
+  h.L.Select.closeAll(); menu.onBack(); assert.equal(calls.length,0);
+  source.trigger('hover:enter'); video.currentTime=113; h.choose(h.select().items[1]);
+  assert.equal(calls[0][1].selectedRow.provider,'two'); assert.equal(calls[0][1].position,113);
+  assert.equal(calls[0][1].duration,900);
+  h.destroy(); assert.ok(!shown(source));
+});
+test('failed attempts stay local, resettable and auto replacement is off by default', t => {
+  const {h, source, searches, saved} = sourcePicker(t);
+  h.videoEvent('error',{fatal:true});h.tick(4000);
+  assert.equal(searches.length,0); assert.equal(h.window.homelabPlaybackStatus.penalty('one'),1);
+  assert.doesNotMatch(saved(),/Fixture|Studio|https/);
+  source.trigger('hover:enter');h.choose(h.select().items.find(item=>item.action==='reset'));
+  assert.equal(h.window.homelabPlaybackStatus.penalty('one'),0);
+  source.trigger('hover:enter');h.choose(h.select().items.find(item=>item.action==='auto'));
+  assert.equal(JSON.parse(saved()).automatic,true);
+});
+test('automatic replacement is exact voice only, and a replacement failure cannot loop', t => {
+  const {h,work,calls} = sourcePicker(t,{automatic:true});
+  h.videoEvent('error',{fatal:true});h.tick(2500);assert.equal(calls.length,1);
+  assert.equal(calls[0][1].selectedRow.provider,'three');
+  h.start({...work,homelab_online:{provider:'three',voice:'Studio'}});
+  h.videoEvent('error',{fatal:true});h.tick(4000);assert.equal(calls.length,1);
+});
+test('automatic replacement rejects non-matching voices and offline failures', t => {
+  const {h,rows,calls,searches,work} = sourcePicker(t,{automatic:true});
+  rows[2].identityVoice='Other';
+  h.videoEvent('error',{fatal:true});h.tick(2500);assert.equal(calls.length,0);
+  h.start({...work,homelab_online:{provider:'three',voice:'Studio'}});
+  h.window.navigator={onLine:false}; h.videoEvent('error',{fatal:true}); h.tick(3000);
+  assert.equal(searches.length,1);assert.equal(h.window.homelabPlaybackStatus.penalty('three'),0);
+});
+test('profile change cancels pending in-player searches and stale callbacks', t => {
+  const {h,source,searches,calls} = sourcePicker(t,{delayed:true});
+  source.trigger('hover:enter'); h.profile('other'); searches[0].finish();
+  assert.ok(searches[0].cancelled);assert.equal(calls.length,0);assert.equal(h.select(),null);
+});
+test('a later successful playback clears local penalties, while a stuck clock does not', t => {
+  const {h,work,video} = sourcePicker(t);
+  h.videoEvent('error',{fatal:true});
+  h.start({...work});video.fire('playing');video.fire('timeupdate');
+  h.tick(10500);video.fire('timeupdate');
+  assert.equal(h.window.homelabPlaybackStatus.penalty('one'),1);
+  video.advance(2);
+  assert.equal(h.window.homelabPlaybackStatus.penalty('one'),0);
+});
+test('identical free-form translations do not qualify for automatic replacement', t => {
+  const {h,calls,searches} = sourcePicker(t,{automatic:true});
+  h.window.HomelabSources.canonVoice=()=>({studio:'text:free label'});
+  h.videoEvent('error',{fatal:true});h.tick(4000);
+  assert.equal(searches.length,0);assert.equal(calls.length,0);
+});

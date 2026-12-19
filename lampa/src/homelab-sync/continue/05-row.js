@@ -85,7 +85,7 @@
       if (seasonScope !== sync.scope()) { clearSeasons(); clearCards(); seasonScope = sync.scope(); stamp = ''; }
       var data = list().filter(function (item) { return !!item.fresh === fresh; }), index = history();
       var snapshots = data.map(function (item) { return JSON.stringify([item, index.episodes[item.card + ':' + item.season]]); });
-      var next = JSON.stringify([snapshots, writeError || readError, loadedOnce]);
+      var next = JSON.stringify([snapshots, hiddenSeries().length, writeError || readError, loadedOnce]);
       if (next === stamp) return; stamp = next;
       var focused = L.Controller.own(self), nextOrder = JSON.stringify(data.map(function (item) { return item.card; })), changedOrder = nextOrder !== order, wanted = {};
       html.find('.homelab-resume-sync').text(!fresh && (writeError || readError) ? 'Продолжение не синхронизировано: показаны последние данные' : '');
@@ -178,10 +178,10 @@
       });
       Object.keys(byCard).forEach(function (card) { if (!wanted[card]) { byCard[card].native.destroy(); delete byCard[card]; } });
       cards = data.map(function (item) { return byCard[item.card].native; });
-      if (empty) empty.text(loadedOnce ? 'Здесь появятся незавершённые просмотры' : 'Загрузка…');
+      if (empty) empty.text(emptyTitle());
       if (changedOrder) {
         order = nextOrder; orderList = data.map(function (item) { return item.card; }); scroll.clear(); empty = null;
-        if (!cards.length && !fresh) { empty = window.$('<div class="homelab-resume-empty selector"></div>').text(loadedOnce ? 'Здесь появятся незавершённые просмотры' : 'Загрузка…'); scroll.append(empty); }
+        if (!cards.length && !fresh) { empty = window.$('<div class="homelab-resume-empty selector"></div>').text(emptyTitle()).on('hover:enter', restoreMenu); scroll.append(empty); }
         cards.forEach(function (native) { scroll.append(native.render(true)); });
         // Until the remote moved along the row, the cursor belongs at its start: the list from the server
         // reorders the cached one while the app starts, and the card that was first need not stay first.
@@ -196,6 +196,21 @@
     // Long press (or remote hold) opens the card's actions. Removal keeps the
     // tombstone semantics; focus moves to a neighbour only when the card leaves.
     // @include shared/title-actions.js
+    function emptyTitle() {
+      return hiddenSeries().length ? 'Отложенные сериалы · нажмите ОК' : loadedOnce ? 'Здесь появятся незавершённые просмотры' : 'Загрузка…';
+    }
+    function restoreMenu() {
+      var hidden = hiddenSeries(), owner = context(), previous = L.Controller.enabled().name;
+      if (!hidden.length || !L.Select) return;
+      function back() { L.Controller.toggle(previous); }
+      L.Select.show({title: 'Вернуть в ряд', items: hidden.map(function (item) {
+        return {title: plain(item.title) || episodeLabel(item.season, item.episode), card: item.card};
+      }), onBack: back, onSelect: function (choice) {
+        back();
+        if (!destroyed && owner === context() && choice && hiddenSeries().some(function (item) { return item.card === choice.card; }))
+          setPreference(choice.card, null);
+      }});
+    }
     function menu(item) {
       if (!L.Select || typeof L.Select.show !== 'function') return;
       var owner = context(), revision = cursorFor(item.card).revision;
@@ -203,6 +218,14 @@
       function back() { L.Controller.toggle(previous); }
       var options = titleActions(tv, shown);
       if (watchedRecord(item)) options.push({title: 'Отметить просмотренным', subtitle: tv ? (shown ? shown + ' · ' : '') + 'в ряду останется следующая' : 'Фильм уйдёт из ряда', action: 'watched'});
+      if (hasEpisode(item)) {
+        if (item.replay) options.push({title: 'Отменить возврат к серии', action: 'undo-replay'});
+        else {
+          options.push({title: 'Я уснул', subtitle: 'Выбрать серию из истории', action: 'sleep'});
+          options.push({title: 'Отложить сериал', action: 'snooze'});
+        }
+      }
+      if (hiddenSeries().length) options.push({title: 'Отложенные сериалы', action: 'restore'});
       options.push({title: 'Убрать из ряда', subtitle: 'Вернётся при следующем просмотре', action: 'remove', remove: true});
       L.Select.show({title: plain(item.title || 'Продолжить просмотр'), items: options, onFullDraw: drawActionTitle,
         onBack: back,
@@ -219,6 +242,10 @@
           if (cursorFor(item.card).revision !== revision) return;
           var index = orderList.indexOf(item.card), neighbour = orderList[index + 1] || orderList[index - 1] || '';
           focus.moved = true;
+          if (choice.action === 'restore') return restoreMenu();
+          if (choice.action === 'sleep' || choice.action === 'snooze') return seriesMenu(item, choice.action === 'sleep',
+            function () { return !destroyed; }, function (value) { focus.card = value.replay ? item.card : neighbour; });
+          if (choice.action === 'undo-replay') return setPreference(item.card, null);
           if (choice.action === 'remove') { focus.card = neighbour; dismiss(item.card); return; }
           if (choice.action !== 'watched' || !markWatched(item)) return;
           focus.card = list().some(function (entry) { return entry.card === item.card && !!entry.fresh === fresh; }) ? item.card : neighbour;
@@ -368,7 +395,7 @@
     }
     return result;
   }
-  window.homelabContinue = {list: list, find: findEntry, episodeProgress: episodeProgress, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
+  window.homelabContinue = {recoverSeries: recoverSeries, list: list, find: findEntry, episodeProgress: episodeProgress, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) {
       listeners.push(fn);
       return function () { listeners = listeners.filter(function (listener) { return listener !== fn; }); };

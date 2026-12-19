@@ -19,6 +19,11 @@ const TARGETS = {
   'plugins/common-sources.js': 'src/common-sources',
   'mods/HomelabSync/online.js': 'src/homelab-sync/online.js',
   'mods/HomelabSync/quality.js': 'src/homelab-sync/quality.js',
+  'mods/HomelabSync/priority.js': 'src/homelab-sync/priority.js',
+  'mods/HomelabSync/player-care.js': 'src/homelab-sync/player-care.js',
+  'mods/HomelabSync/subscriptions.js': 'src/homelab-sync/subscriptions.js',
+  'mods/HomelabSync/discover.js': 'src/homelab-sync/discover.js',
+  'mods/HomelabSync/recap.js': 'src/homelab-sync/recap.js',
 };
 const INCLUDE = /^([ \t]*)\/\/ @include (shared\/[a-z0-9-]+\.js)\s*$/;
 

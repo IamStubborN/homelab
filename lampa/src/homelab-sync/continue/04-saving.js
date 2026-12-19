@@ -268,6 +268,7 @@
         L.Noty.show('Длительность версии отличается. Проверьте позицию воспроизведения');
       }
       var at = Math.max(0, Math.min(requested, video.duration - .1));
+      if (window.HomelabPlayerCare) at = window.HomelabPlayerCare.resume(state.data, at);
       try {
         video.currentTime = at; state.applied = true;
         Object.assign(state.data.timeline, {continued: true, waiting_for_user: false, time: at, duration: video.duration, percent: at / video.duration * 100});

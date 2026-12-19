@@ -213,5 +213,5 @@
     prefetch(event.data.movie, event.object, event.object.activity.render());
   });
   var active = L.Activity.active(); if (active && active.component === 'full' && active.activity) addButton(active.card, active.activity.render());
-  window.HomelabSources = {Search: Search, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, browse: browse, resume: resumeSource, recover: recover};
+  window.HomelabSources = {Search: Search, sourceVoice: sourceVoice, directIdentity: directIdentity, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, browse: browse, resume: resumeSource, recover: recover};
 })(typeof setTimeout === 'function' && setTimeout, typeof clearTimeout === 'function' && clearTimeout);

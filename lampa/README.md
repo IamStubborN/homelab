@@ -17,6 +17,27 @@ the pointer. Lists scroll by pixels. **Авто** leaves conventional wheel step
 to Lampa. Browsers can report a fast swipe as a wheel step, so use **Тачпад**
 to handle all unmodified pixel gestures or **Выключено** for native behavior.
 
+## Viewing features and rollout
+
+The built-in online player offers manual source replacement. Automatic replacement
+requires opt-in and a matching episode and voice. The source menu can reset local
+provider penalties. Player settings can disable smart rewind. TV diagnostics are
+opt-in and local. The search timeout keeps results already collected.
+
+TMDB cards expose subscriptions and viewing order. Notifications appear inside
+Lampa while it is open. Checks pause during playback. Subscription state belongs
+to the current profile on this device. Recaps use descriptions and stills for up
+to 24 watched episodes through a confirmed cutoff. The same-origin AI adapter
+provides local Russian speech via eSpeak NG. Model assistance is optional.
+Catalog availability in recommendations does not guarantee playback.
+
+Run `node tools/build.cjs --check` before rollout. These changes include a
+HomelabSync controller update requiring a Lampac restart. Update the runtime
+updater, AI adapter, JacRed and scheduler together with the Compose definitions.
+The shared playback volume carries only an empty marker refreshed through an
+authenticated request. After 90 seconds without refresh, normal scheduling
+resumes. Quick slows during playback and selected background jobs defer.
+
 ## Sources and build
 
 Large plugins live as ordered parts in `src/` and helpers shared by several plugins in

@@ -507,10 +507,6 @@
       if (!last || !inList(last) || !visibleNode(last)) last = listNodes()[0] || last;
       if (active()) L.Controller.toggle('content');
     }
-    function directIdentity(row) {
-      if (tv && row.match && ((row.match.voice_name || '').length > 200 || (row.match.translate || '').length > 200)) return false;
-      return /^[a-z0-9_.-]{1,80}$/i.test(row.provider) && typeof row.identityVoice === 'string' && row.identityVoice.length <= 200 && Number.isInteger(row.seasonIndex) && row.seasonIndex >= 0 && row.seasonIndex <= 999;
-    }
     function openNative(row, item) {
       var point = resumePoint(item), title = movie.name || movie.title;
       if (!recovery && !browsing) {
@@ -574,7 +570,7 @@
           if (active()) self.start();
         });
         launchTorrent(operation, release, movie);
-      } else if (row.native || !directIdentity(row)) {
+      } else if (row.native || !directIdentity(row, tv)) {
         // The bridge only accepts bounded identities; open the provider natively rather than claim it is loading.
         openNative(row, item);
       } else if (!window.HomelabOnlineResume || !window.HomelabOnlineResume.select(row, movie, selection, q || recovery && recovery.quality, resumePoint(item))) {
@@ -691,7 +687,7 @@
     // confirmed online source or the saved provider can skip that step.
     function primaryChoice(item, point) {
       var row = item.best, choice = choiceLabel(item);
-      if (item.heroChoice || !choice || row.release || item.rows.length !== 1 || !directIdentity(row) || unnamedOnline(row) || row.unavailable) return choice;
+      if (item.heroChoice || !choice || row.release || item.rows.length !== 1 || !directIdentity(row, tv) || unnamedOnline(row) || row.unavailable) return choice;
       var saved = point && point.position > 0 && item.mine && mine && row.provider === mine.provider;
       return saved || isChecked(item) ? '' : choice;
     }
@@ -861,6 +857,7 @@
     }
     function sourceDetails(entry) {
       var stats = entry.rating, parts = [], available = entry.available || entry.qualities;
+      if (localPenalty(entry)) parts.push('Недавняя ошибка на этом устройстве');
       var tech = technicalDetails(entry); if (tech) parts.push(tech);
       if (available.length) parts.push('Доступно ' + available.map(qualityLabel).join(' / '));
       if (stats) {

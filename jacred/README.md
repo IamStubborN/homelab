@@ -84,6 +84,12 @@ and never create a new cycle. The 60-second timeout covers submission only.
 manual Parse. The previous synchronous endpoint remains available. A stale
 `rutracker-parse` backoff file does not govern the new job.
 
+The scheduler also probes QuickStatus every five minutes outside the 04:00,
+22:00 and 23:00 hours and Sunday 08:00–11:59 local time. An expired
+`RetryAfterUtc` with pending work permits a resume. A playback marker defers
+regular and catch-up submissions. A daily start deferred today can be
+submitted again when playback ends. The status probe itself only reads JacRed.
+
 Keep `Data/temp/rutracker-quick.json` on the persistent mount. Each finished
 forum has an atomic checkpoint. Unvisited forums take priority after a restart.
 A daily start can replace yesterday's cycle once every forum had a turn
@@ -114,7 +120,23 @@ A longer Retry-After can extend this to 24 hours. The level survives restarts
 and resets when a forum completes successfully. The 20-hour worker limit is
 cooperative and can overrun while an outstanding browser request settles.
 
-Incremental work keeps the regular Solverr pool and existing request spacing.
+The checkpoint retains each forum's last complete success across cycles.
+Within the same attempt count, process incomplete forums first, ordered by
+oldest success with unknown dates first. Interleave a previous-cycle success
+after two incomplete forums when available. `unknownFreshness` counts forums
+with no recorded success timestamp and `oldestSuccessUtc` is the oldest known
+one. Existing checkpoints begin with unknown dates.
+
+Incremental work keeps the regular Solverr pool. Quick adds 250, 750 or
+1500 ms before each fetch when responses fail or take at least 15 seconds.
+At 45 seconds the penalty increases two levels. Three successful responses
+under five seconds lower it one level. A playback marker at
+`/run/lampa-priority/playback-active` modified within 90 seconds adds 1500 ms
+independently. The configured topic delay always applies. `paceLevel` and
+`extraDelayMs` reflect the response penalty. `addedDelayMs` includes both
+penalties, while `playbackWaits` counts requests slowed for playback.
+The delays apply to Quick only, including a pass already in progress.
+
 Weekly map updates keep the separate crawl pool. Check `/cron/rutracker/QuickStatus`
 on the private network for completed, pending and exhausted forums. ListingMs
 and TopicMs include HTTP wait time. Requests counts topic fetches, and
@@ -136,6 +158,13 @@ Check `pauseReason`, `pauseLevel` and `RetryAfterUtc` for deferrals.
 `listingFailures` groups failed forum listings separately. `unvisitedTopics`
 counts rows skipped when a forum was interrupted, including repeat skips.
 `responseSignals` counts failed response size ranges and host or path changes.
+For unrecognized pages and listings with no parsed rows, `listing_shapeX`
+and `topic_shapeX` group common markup using one hexadecimal digit. Add 1
+for forms, 2 for scripts, 4 for tables and 8 for links. Other bounded signals
+identify row or post markers and text suggesting maintenance, removed or
+locked topics or a CAPTCHA. These hints can match unrelated page text and
+do not decide whether to pause or remove a topic. No response text, URLs,
+HTML attributes or content hashes are included in these counters.
 CrawlMetrics prefixes listing and pause reasons with `listing_` and `pause_`.
 An HTTP 200 from Solverr may contain a rate limit page, a login form or an
 empty document. Reasons such as `rateLimit` can come from page content.

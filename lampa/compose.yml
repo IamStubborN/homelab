@@ -149,6 +149,14 @@ services:
       - "traefik.http.middlewares.lampa-forwarded.headers.customRequestHeaders.xscheme=https"
       - "traefik.http.middlewares.lampa-forwarded.headers.customRequestHeaders.xhost=lampa.${DOCKER_DOMAIN}"
       - "traefik.http.services.lampa.loadbalancer.server.port=9118"
+      # Authenticated viewing signals use the same credentials as resume sync.
+      - "traefik.http.routers.lampa-playing.rule=Host(`lampa.${DOCKER_DOMAIN}`) && Path(`/homelab-sync/playing`)"
+      - "traefik.http.routers.lampa-playing.entrypoints=http,https"
+      - "traefik.http.routers.lampa-playing.tls=true"
+      - "traefik.http.routers.lampa-playing.priority=100"
+      - "traefik.http.routers.lampa-playing.middlewares=lampa-forwarded"
+      - "traefik.http.routers.lampa-playing.service=lampa"
+      - "traefik.http.routers.lampa-playing.observability.accessLogs=false"
       # Homelab plugins are plain static files: make WebViews revalidate them (cheap 304 by ETag),
       # so a deploy reaches every TV on its next start.
       - "traefik.http.routers.lampa-plugins.rule=Host(`lampa.${DOCKER_DOMAIN}`) && PathPrefix(`/plugins/homelab/`)"
@@ -177,6 +185,7 @@ services:
       - ./mods/HomelabSync:/lampac/mods/HomelabSync:ro
       - ./cache:/lampac/cache
       - ./database:/lampac/database
+      - lampa-priority:/run/lampa-priority
       - ./logs:/lampac/logs
     logging:
       driver: local
@@ -209,3 +218,6 @@ secrets:
     file: ../hermes/secrets/cliproxy_api_key
   tmdb_api_key:
     file: ../hermes/secrets/tmdb_api_key
+
+volumes:
+  lampa-priority: {}

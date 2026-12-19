@@ -2241,3 +2241,21 @@ test('Continue can look up the same HTTP hash without claiming the pending nativ
   assert.equal(render()[0].homelab_resume_at, 660);
   assert.equal(h.L.Torserver.files, nativeFiles);
 });
+
+test('sleep recovery keeps the explicit restart through real picker refresh and provider handoff', async t => {
+  const h = setup(t, {deferred: true, browse: true});
+  h.syncRows([3,4].map(episode => ({position: 72, duration: 80, watched_at: episode * 1000,
+    extra: JSON.stringify({card: 'tv_42', season: 2, episode})})));
+  h.run('mods/HomelabSync/continue.js');
+  const api = h.window.homelabContinue;
+  api.recoverSeries('tv_42');
+  h.choose(h.select().items[1]); h.choose(h.select().items[1]);
+  api.resume(api.find('tv_42'));
+  Object.assign(h.L.Activity.active().movie,h.movie);
+  h.openScreen();
+  await h.finish('/lite/events', [{balanser: 'one', name: 'One', show: true, url: '/lite/one'}]);
+  await h.finish('/lite/one', {rch: true});
+  h.fire(h.rows()[0], 'hover:enter');
+  const point = h.L.Activity.active().homelab_provider;
+  assert.deepEqual([point.season,point.episode,point.position],[2,3,.1]);
+});

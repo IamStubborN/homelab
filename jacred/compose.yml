@@ -2,7 +2,7 @@ services:
   jacred:
     build:
       context: ./build
-    image: homelab/jacred:20261218-ru-resume
+    image: homelab/jacred:20261218-ru-priority
     container_name: jacred
     restart: unless-stopped
     stop_grace_period: 60s
@@ -23,6 +23,7 @@ services:
     volumes:
       - ./config:/app/config
       - ./data:/app/Data
+      - lampa-priority:/run/lampa-priority:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "-s", "--max-time", "10", "http://127.0.0.1:9117/health"]
       interval: 30s
@@ -65,6 +66,7 @@ services:
       - telegram_bot_token
     volumes:
       - ./data/log:/var/log/jacred
+      - lampa-priority:/run/lampa-priority
     networks:
       - jacred
 
@@ -75,3 +77,6 @@ networks:
   jacred:
     name: jacred
     external: true
+
+volumes:
+  lampa-priority: {}

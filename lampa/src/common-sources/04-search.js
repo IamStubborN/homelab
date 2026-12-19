@@ -27,7 +27,7 @@
       if (!closed || !run) return;
       closed = false; run.listeners.push(update); run.resumeVoices();
     };
-    this.activate = function () { if (self.alive()) run.activate(); };
+    this.activate = function () { if (self.alive()) { run.activate(); run.watch(); } };
     this.start = function () {
       if (run || closed) return;
       if (!scope || scope !== sync.scope() || !sync.url('/lite/events')) {
@@ -39,15 +39,21 @@
       run = runningSearches[key];
       if (run) {
         run.listeners.push(update);
-        if (!options.warm) run.activate();
+        if (!options.warm) self.activate();
         update(); return;
       }
       run = runningSearches[key] = new SearchRun(movie, selection, function (session) {
-        if (session.complete() && runningSearches[key] === session) delete runningSearches[key];
+        if (session.complete()) {
+          session.unwatch();
+          if (runningSearches[key] === session) delete runningSearches[key];
+        }
         session.listeners.slice().forEach(function (fn) { fn(); });
       }, options);
       run.listeners = [update];
       run.start();
+      // Individual fetches have timeouts, but a stalled callback can strand the whole run.
+      // Bound the shared search (not each subscriber), leaving completed results on screen.
+      run.watch();
     };
     this.cancel = function () {
       if (closed) return;
@@ -100,6 +106,22 @@
       finishedAt = Date.now();
       searchCache.values[cacheKey] = {at: finishedAt, rows: self.rows.slice(), urls: probeUrls, retrySoon: retrySoon};
     }
+    var watchdog;
+    this.unwatch = function () { clearTimeout(watchdog); watchdog = null; };
+    this.watch = function () {
+      // Warm searches may wait indefinitely for the viewer to open the picker.
+      if (preparing || watchdog != null || !live() || self.complete()) return;
+      watchdog = setTimeout(function () {
+        if (!alive || self.complete()) return;
+        var current = live();
+        self.cancel();
+        if (runningSearches[cacheKey] === self) delete runningSearches[cacheKey];
+        if (!current) return;
+        if (window.HomelabPlayerCare) window.HomelabPlayerCare.timeout();
+        changed(self);
+      }, 90000);
+      timers.push(watchdog);
+    };
     function notify() { if (live()) { remember(); changed(self); } }
     function later(fn, delay) { var timer = setTimeout(function () { if (live()) fn(); }, delay); timers.push(timer); }
     // Household quality log (HomelabSync): heights a probe or a playback really showed, per provider voice.

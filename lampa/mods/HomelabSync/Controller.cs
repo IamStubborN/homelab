@@ -27,7 +27,12 @@ public class HomelabSyncController : BaseController
             + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "history.js")) + "\n"
             + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "online.js")) + "\n"
             + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "quality.js")) + "\n"
-            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "continue.js"));
+            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "continue.js")) + "\n"
+            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "priority.js")) + "\n"
+            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "player-care.js")) + "\n"
+            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "subscriptions.js")) + "\n"
+            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "discover.js")) + "\n"
+            + System.IO.File.ReadAllText(Path.Combine(ModInit.modpath, "recap.js"));
         return ContentTo(script, "application/javascript; charset=utf-8");
     }
 
@@ -41,6 +46,31 @@ public class HomelabSyncController : BaseController
             return System.IO.File.Exists(file) ? System.IO.File.GetLastWriteTimeUtc(file).Ticks.ToString("x") : "";
         }
         catch { return ""; }
+    }
+
+    // Shared, expiring signal only. Never persist viewer, device or title.
+    static readonly object signalLock = new();
+    static DateTime lastSignal;
+    [HttpPost, Route("homelab-sync/playing")]
+    public ActionResult Playing()
+    {
+        if (requestInfo.user_uid == null) return Unauthorized();
+        lock (signalLock)
+        {
+            var now = DateTime.UtcNow;
+            if (now >= lastSignal && (now - lastSignal).TotalSeconds < 10) return NoContent();
+            try
+            {
+                const string path = "/run/lampa-priority/playback-active";
+                System.IO.File.WriteAllText(path, string.Empty);
+                lastSignal = now;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return StatusCode(503);
+            }
+        }
+        return NoContent();
     }
 
     [HttpGet, Route("homelab-sync/resume")]

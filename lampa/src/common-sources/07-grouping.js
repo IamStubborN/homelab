@@ -28,6 +28,7 @@
   function bestFirst(a, b) {
     var match = (a.unavailable ? 1 : 0) - (b.unavailable ? 1 : 0); if (match) return match;
     match = seeded(b) - seeded(a); if (match) return match;
+    match = localPenalty(a) - localPenalty(b); if (match) return match;
     match = rankQuality(b) - rankQuality(a); if (match) return match;
     match = soundPenalty(a) - soundPenalty(b); if (match) return match;
     match = reliability(b) - reliability(a); if (match) return match;

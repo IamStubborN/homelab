@@ -12,6 +12,7 @@ namespace JacRed.Infrastructure.Trackers.Rutracker;
 
 internal sealed partial class QuickPage
 {
+    internal QuickPacing Pace = new();
     internal int Rows, Cached, Requests, Missing;
     internal long ListingMs, TopicMs;
     internal readonly Dictionary<string, int> Reasons = new();
@@ -26,6 +27,9 @@ internal sealed partial class QuickPage
 internal sealed class QuickState
 {
     public DateTime Day;
+    public Dictionary<string, DateTime> LastSuccessUtc = new();
+    public QuickPacing Pace = new();
+    public HashSet<string> RecentlyCompleted = new();
     public Dictionary<string, List<string>> Remaining = new();
     public Dictionary<string, int> Resumes = new();
     public int DisappearedTopics, ResumeLimitHits;
@@ -67,6 +71,8 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
         if (state?.Attempts == null || state.Done == null || state.Day == default)
             throw new InvalidDataException();
         // Older checkpoints only stored a total. Preserve the count without inventing a cause.
+        state.LastSuccessUtc ??= new();
+        state.Pace ??= new();
         state.MissingReasons ??= new();
         if (state.Missing > 0 && state.MissingReasons.Count == 0)
             state.MissingReasons["legacy"] = state.Missing;
@@ -76,12 +82,30 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
     bool Pending(QuickState state, string id) =>
         !state.Done.Contains(id) && (state.Attempts.GetValueOrDefault(id) < Budget || state.Remaining.ContainsKey(id));
 
+    internal static IEnumerable<string> OrderGroup(IEnumerable<string> group, QuickState s)
+    {
+        // Use the previous cycle's actual outcomes, even if it ended more than
+        // a day ago. Avoid clustering persistent failures at the head every day.
+        var sorted = group.OrderBy(id => s.LastSuccessUtc.GetValueOrDefault(id)).ToArray();
+        var stale = sorted.Where(id => !s.RecentlyCompleted.Contains(id)).ToArray();
+        using var recent = sorted.Where(s.RecentlyCompleted.Contains).GetEnumerator();
+        for (int i = 0; i < stale.Length; i++)
+        {
+            yield return stale[i];
+            if (i % 2 == 1 && recent.MoveNext()) yield return recent.Current;
+        }
+        while (recent.MoveNext()) yield return recent.Current;
+    }
+
     internal object Status()
     {
         var s = Load() ?? new QuickState();
         return new { running = !Worker.IsCompleted, day = s.Day == default ? null : s.Day.ToString("yyyy-MM-dd"), total = ids.Length,
             completed = ids.Count(s.Done.Contains), pending = ids.Count(id => Pending(s, id)),
             exhausted = ids.Count(id => !s.Done.Contains(id) && !Pending(s, id)),
+            paceLevel = s.Pace.Level, extraDelayMs = s.Pace.ExtraMs, addedDelayMs = s.Pace.AddedMs,
+            playbackWaits = s.Pace.PlaybackWaits, unknownFreshness = ids.Count(id => !s.LastSuccessUtc.ContainsKey(id)),
+            oldestSuccessUtc = ids.Where(s.LastSuccessUtc.ContainsKey).Select(id => (DateTime?)s.LastSuccessUtc[id]).Min(),
             s.RetryAfterUtc, pauseReason = s.PauseReason, pauseLevel = s.PauseLevel,
             interruptedForums = s.Remaining.Count, remainingTopics = s.Remaining.Values.Sum(v => v.Count),
             resumedPasses = s.Resumes.Values.Sum(), resumeLimitHits = s.ResumeLimitHits, disappearedTopics = s.DisappearedTopics,
@@ -103,10 +127,18 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             if (s == null || (!resumeOnly && s.Day < today && ids.All(s.Attempts.ContainsKey) && !ids.Any(s.Remaining.ContainsKey)))
             {
                 if (resumeOnly) return "idle";
-                s = new QuickState { Day = today, PauseLevel = s?.PauseLevel ?? 0 };
+                s = new QuickState
+                {
+                    Day = today, PauseLevel = s?.PauseLevel ?? 0,
+                    LastSuccessUtc = s?.LastSuccessUtc ?? new(),
+                    RecentlyCompleted = s?.Done ?? new(),
+                    Pace = new QuickPacing { Level = s?.Pace.Level ?? 0 }
+                };
             }
-            // Unvisited forums come first. Retry failed forums on a later submission.
-            var pending = ids.Where(id => Pending(s,id)).OrderBy(id => s.Attempts.GetValueOrDefault(id)).ToArray();
+            // Unvisited forums still take precedence over retries.
+            var pending = ids.Where(id => Pending(s,id))
+                .GroupBy(id => s.Attempts.GetValueOrDefault(id)).OrderBy(g => g.Key)
+                .SelectMany(group => OrderGroup(group, s)).ToArray();
             if (pending.Length == 0) return "idle";
             ParseAllCycleStore.WriteJsonAtomic(path, s);
             // Preserve the existing incremental solver pool. Full scans and map refreshes
@@ -148,7 +180,16 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
         foreach (var id in pending)
         {
             token.ThrowIfCancellationRequested();
-            var page = new QuickPage();
+            var page = new QuickPage { Pace = s.Pace };
+            long delayBefore = s.Pace.AddedMs;
+            int playbackBefore = s.Pace.PlaybackWaits;
+            void RecordPacing()
+            {
+                if (s.Pace.AddedMs > delayBefore)
+                    CrawlMetrics.Current.Record(Scope, "addedDelayMs", s.Pace.AddedMs - delayBefore);
+                if (s.Pace.PlaybackWaits > playbackBefore)
+                    CrawlMetrics.Current.Record(Scope, "playbackWaits", s.Pace.PlaybackWaits - playbackBefore);
+            }
             bool resuming = s.Remaining.TryGetValue(id, out var saved);
             page.Outstanding = saved?.ToList();
             bool valid;
@@ -161,6 +202,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
                 {
                     s.Pause("dependency", utcNow());
                     ParseAllCycleStore.WriteJsonAtomic(path, s);
+                    RecordPacing();
                     LogPause(s);
                     return;
                 }
@@ -205,6 +247,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             if (ok)
             {
                 s.Done.Add(id);
+                s.LastSuccessUtc[id] = utcNow();
                 s.PauseLevel = 0;
             }
             if (page.ListingFailure is string failure)
@@ -225,6 +268,7 @@ internal sealed class RutrackerQuick(string path, string[] ids, TrackerParseLock
             if (page.PauseReason != null)
                 s.Pause(page.PauseReason, utcNow(), page.RetryUtc);
             ParseAllCycleStore.WriteJsonAtomic(path, s);
+            RecordPacing();
             if (unvisited > 0) CrawlMetrics.Current.Record(Scope, "unvisitedTopics", unvisited);
             if (page.ListingFailure != null)
             {

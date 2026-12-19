@@ -5,7 +5,7 @@
   if (!L || !$ || window.homelabPlaybackStatus || !L.Player || !L.Player.listener || !L.PlayerVideo || !L.PlayerVideo.listener || !L.PlayerPanel || !L.Noty) return;
   if (![L.Player.playdata, L.Player.listener.follow, L.PlayerVideo.video,
     L.PlayerVideo.listener.follow, L.PlayerPanel.render, L.Noty.show, L.Player.opened].every(function (fn) { return typeof fn === 'function'; })) return;
-  window.homelabPlaybackStatus = {version: 16};
+  window.homelabPlaybackStatus = {version: 17, penalty: penalty};
   // The native loader covers fast starts. Explain a longer wait before attempting recovery.
   var BUFFER_DELAY = 5000, FROZEN = 3000, HUNG = 30000, ESCALATE = 15000, STATS_EVERY = 2000, CTRL = 'homelab_playback_card';
   var state = null, boundAudio = null, retryButton = null, sourceButton = null, voiceButton = null, card = null;
@@ -48,11 +48,122 @@
   function sourceShown(s) { return (s.actionable || s.escalated) && canChoose(s); }
   function torrentHash(work) { var hash = work.homelab_torrent_hash || work.torrent_hash || ''; return /^[a-f0-9]{40}$/i.test(hash) ? hash : ''; }
   function controller() { var c = L.Controller && typeof L.Controller.enabled === 'function' && L.Controller.enabled(); return c && c.name || ''; }
+  // Keep only device-local provider counters. No titles, URLs or account identifiers.
+  var healthKey = 'homelab_playback_health_v1', health = {}, autoUntil = 0;
+  try { health = JSON.parse(window.localStorage.getItem(healthKey)) || {}; } catch (_) {}
+  if (typeof health !== 'object' || Array.isArray(health)) health = {};
+  function saveHealth() {
+    try { window.localStorage.setItem(healthKey, JSON.stringify(health)); } catch (_) {}
+  }
+  function penalty(provider) {
+    var entry = health['p:' + provider];
+    return entry && entry.until > Date.now() ? Number(entry.count) || 0 : 0;
+  }
+  function record(s, failed) {
+    var online = s.work.homelab_online, provider = online && online.provider;
+    if (!provider || !/^[a-z0-9_.-]{1,80}$/i.test(provider) || s.outcome === failed) return;
+    if (failed && (offline() || s.video && s.video.error && s.video.error.code === 1)) return;
+    s.outcome = failed;
+    var key = 'p:' + provider;
+    if (!failed && !health[key]) return;
+    if (failed) health[key] = {count: Math.min(3, penalty(provider) + 1), until: Date.now() + 3600000};
+    else delete health[key];
+    Object.keys(health).forEach(function (k) {
+      if (k !== 'automatic' && !(health[k] && health[k].until > Date.now())) delete health[k];
+    });
+    saveHealth();
+  }
+  function offline() { return window.navigator && window.navigator.onLine === false; }
+  function pickerAvailable(s) {
+    var api = window.HomelabSources;
+    return canChoose(s) && api.Search && api.directIdentity && api.sourceVoice && api.voiceMatch && api.compareRows &&
+      L.Select && L.Select.show && window.HomelabOnlineResume && window.HomelabOnlineResume.select;
+  }
+  function stopLookup(s) {
+    clearTimeout(s.autoTimer);
+    clearTimeout(s.lookupTimer);
+    if (s.lookup) { var old = s.lookup; s.lookup = null; old.cancel(); }
+  }
+  function switchRow(s, row) {
+    if (!valid(s) || switching(s)) return;
+    capture(s);
+    var snapshot = {position: s.observed ? s.position : resumeAt(s), duration: s.duration, selectedRow: row};
+    if (!window.HomelabSources.recover(s.work, snapshot, false)) L.Noty.show('Не удалось сменить источник');
+  }
+  function playbackKey(work) {
+    return [work.card && work.card.id, work.season, work.episode, work.homelab_online && work.homelab_online.provider].join('|');
+  }
+  function showAlternatives(s, rows, key) {
+    function back() { s.sourceMenu = false; if (valid(s)) L.Controller.toggle('player'); }
+    function label(value) { return String(value || '').replace(/[<>&]/g, '').slice(0, 100); }
+    var items = rows.map(function (row, index) {
+      return {title: label(row.providerName || row.provider) + (penalty(row.provider) ? ' · Недавняя ошибка' : ''),
+        subtitle: label(row.identityVoice) + (row.qualities && row.qualities[0] ? ' · ' + Number(row.qualities[0]) + 'p' : ''), index: index};
+    });
+    items.push({title: 'Все источники и озвучки', action: 'all'},
+      {title: 'Автосмена при ошибке · ' + (health.automatic ? 'Вкл' : 'Выкл'), subtitle: 'Только та же озвучка. На этом устройстве', action: 'auto'},
+      {title: 'Сбросить историю ошибок на устройстве', action: 'reset'});
+    s.sourceMenu = true;
+    L.Select.show({title: rows.length ? 'Другой источник' : 'Других онлайн-вариантов не найдено', items: items, onBack: back, onSelect: function (item) {
+      back();
+      if (!valid(s) || key !== playbackKey(s.work)) return;
+      if (item.action === 'auto') { health.automatic = !health.automatic; saveHealth(); L.Noty.show(health.automatic ? 'Автосмена включена' : 'Автосмена выключена'); }
+      else if (item.action === 'reset') { health = {automatic: !!health.automatic}; saveHealth(); L.Noty.show('История ошибок сброшена'); }
+      else if (item.action === 'all') switchRow(s, null);
+      else if (rows[item.index]) switchRow(s, rows[item.index]);
+    }});
+  }
+  function canAuto(s) {
+    return health.automatic === true && valid(s) && s.phase === 'failed' && s.work.homelab_online &&
+      Date.now() >= autoUntil && !offline() && !menuOpen() && !s.sourceMenu && !s.dismissed &&
+      !switching(s) && (controller() === CTRL || controller() === 'player') && !(window.document && window.document.hidden);
+  }
+  function alternatives(automatic) {
+    var s = state;
+    if (!s || !valid(s) || switching(s)) return;
+    if (!pickerAvailable(s)) { if (!automatic) recover(false); return; }
+    if (automatic && (!canAuto(s) || s.lookup)) return;
+    stopLookup(s);
+    var api = window.HomelabSources, work = s.work, movie = work.card, source = work.homelab_online;
+    var voice = api.sourceVoice(source, movie), origin = controller(), key = playbackKey(work);
+    if (automatic) {
+      // Free-form labels can be identical even for unrelated translations.
+      var studio = voice && api.canonVoice && api.canonVoice(voice).studio;
+      if (!studio || studio.indexOf('text:') === 0) return;
+    }
+    function matching(row) { return voice && api.voiceMatch(voice, row.identityVoice) === 2; }
+    function finish() {
+      if (s.lookup !== search) return;
+      var rows = search.rows.filter(function (row) {
+        return row.kind === 'online' && !row.native && !row.unavailable && row.provider &&
+          api.directIdentity(row, movie.name) && (!source || row.provider !== source.provider) && (!movie.name || row.match && row.match.episode);
+      });
+      stopLookup(s);
+      if (!valid(s) || key !== playbackKey(s.work) || menuOpen() || switching(s)) return;
+      rows.sort(function (a,b) { return Number(!!matching(b)) - Number(!!matching(a)) || api.compareRows(a,b); });
+      if (!automatic) {
+        if (controller() === origin || controller() === 'player') showAlternatives(s, rows, key);
+        return;
+      }
+      var target = rows.find(function (row) { return matching(row) && !penalty(row.provider); });
+      if (!target || !canAuto(s)) return;
+      // Survive a replacement player and prevent a chain of failed alternatives.
+      autoUntil = Date.now() + 120000;
+      L.Noty.show('Пробуем другой источник с той же озвучкой');
+      switchRow(s, target);
+    }
+    var search = s.lookup = new api.Search(Object.assign({}, movie),
+      {season: movie.name ? work.season : 0, episode: movie.name ? work.episode : 1},
+      function () { if (!search.onlinePending) finish(); }, {torrents: false});
+    if (!automatic) L.Noty.show('Ищем другие источники…');
+    s.lookupTimer = setTimeout(finish, 10000);
+    search.start();
+  }
   function panel() {
     if (retryButton) return;
     var p = L.PlayerPanel.render(); if (!p || !p.length) return;
     retryButton = $('<div class="button selector hide homelab-playback-retry"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 4a8 8 0 1 1-8 8H2a10 10 0 1 0 3-7L2 2v7h7L6.5 6.5A8 8 0 0 1 12 4z"/></svg><div class="tooltip">Повторить</div></div>').on('hover:enter', function () { recover(true); });
-    sourceButton = $('<div class="button selector hide homelab-playback-source"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 6h12V3l6 4-6 4V8H3zm18 12H9v3l-6-4 6-4v3h12z"/></svg><div class="tooltip">Другой источник</div></div>').on('hover:enter', function () { recover(false); });
+    sourceButton = $('<div class="button selector hide homelab-playback-source"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 6h12V3l6 4-6 4V8H3zm18 12H9v3l-6-4 6-4v3h12z"/></svg><div class="tooltip">Другой источник</div></div>').on('hover:enter', function () { alternatives(false); });
     voiceButton = $('<div class="button selector hide homelab-playback-voice"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 9h4l5-5v16l-5-5H3zm12-2a6 6 0 0 1 0 10l-1-2a4 4 0 0 0 0-6zm3-3a10 10 0 0 1 0 16l-1-2a8 8 0 0 0 0-12z"/></svg><div class="tooltip">Другая озвучка</div></div>').on('hover:enter', chooseVoice);
     p.find('.player-panel__subs').after(voiceButton).after(sourceButton).after(retryButton);
   }
@@ -69,7 +180,7 @@
   function actions(s, show) {
     toggle(retryButton, show && retryShown(s));
     toggle(voiceButton, show && voiceShown(s));
-    toggle(sourceButton, (show || s.escalated) && canChoose(s));
+    toggle(sourceButton, (show || s.escalated || (s.phase === 'playing' || s.phase === 'ready') && pickerAvailable(s)) && canChoose(s));
   }
 
   // The compact wait message and the recovery menu share the same live region.
@@ -406,6 +517,7 @@
   function recover(same, automatic, otherVoice) {
     // Before a stall, only a slow start may offer another source.
     var s = state; if (!s || !valid(s) || !s.actionable && !(s.escalated && !same)) return;
+    stopLookup(s);
     if (same && !retryShown(s)) return;
     if (Date.now() - s.retryAt < 5000) { L.Noty.show('Перезапуск уже выполняется, подождите'); return; }
     s.retryAt = Date.now(); capture(s);
@@ -428,6 +540,11 @@
   function set(phase, stalled) {
     var s = state; if (!s || !valid(s)) return;
     if (phase === 'failed') { cancelStall(s); clearTimeout(s.frozen); clearTimeout(s.rebind); }
+    if (phase !== 'playing') s.playSince = undefined;
+    if (phase === 'failed' && s.phase !== 'failed' && !switching(s) && !s.work.url_reserve) {
+      record(s, true);
+      if (health.automatic && s.outcome === true) s.autoTimer = setTimeout(function () { if (valid(s)) alternatives(true); }, 2500);
+    }
     s.phase = phase; s.actionable = !switching(s) && (phase === 'failed' || !!stalled);
     if (s.actionable) s.mark = s.video ? s.video.currentTime : 0;
     if (phase === 'playing' || phase === 'ready') { s.stuck = false; s.seekStuck = false; }
@@ -509,7 +626,7 @@
       set(phase);
     }
     s.events = {waiting: waiting, stalled: waiting, playing: function () { ready('playing'); }, canplay: function () { if (s.phase !== 'failed') ready('ready'); },
-      pause: function () { if (!video.ended) s.userPaused = true; cancelStall(s); if (currentVideo(s)) render(); },
+      pause: function () { s.playSince = undefined; if (!video.ended) s.userPaused = true; cancelStall(s); if (currentVideo(s)) render(); },
       play: function () {
         s.userPaused = false;
         if (!currentVideo(s)) return;
@@ -532,6 +649,10 @@
         if (!currentVideo(s)) return;
         capture(s);
         if (video.seeking) return;
+        if (!video.paused && !video.ended && s.phase === 'playing' && s.outcome !== false && s.work.homelab_online) {
+          if (s.playSince === undefined) { s.playSince = Date.now(); s.playFrom = video.currentTime; }
+          if (Date.now() - s.playSince >= 10000 && video.currentTime > s.playFrom + 1) record(s, false);
+        }
         if (s.actionable && s.phase !== 'failed' && Math.abs(video.currentTime - s.mark) > .5) return set(video.paused ? 'ready' : 'playing');
         // Some players resume without a playing event; progress alone ends the wait.
         if (s.stuck && !s.actionable && !video.paused && Math.abs(video.currentTime - s.stuckAt) > .5) {
@@ -546,7 +667,11 @@
     else { s.stuck = true; s.stuckAt = video.currentTime; arm(s); render(); }
   }
   function clear() {
-    if (state) { unbind(state); state.escalated = false; actions(state, false); }
+    if (state) {
+      stopLookup(state);
+      if (state.sourceMenu && L.Select.closeAll) { L.Select.closeAll(); if (L.Player.opened()) L.Controller.toggle('player'); }
+      unbind(state); state.phase = 'closed'; state.escalated = false; actions(state, false);
+    }
     state = null;
     if (card) card.player.removeClass('homelab-played homelab-card-wait');
     hideCard();

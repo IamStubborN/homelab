@@ -700,6 +700,10 @@ Logging failures never affect playback.
 resolves. Aladin is disabled because its CDN returns HTTP 403 for some freshly
 resolved streams.
 
+Collaps is disabled because its CDN replaces video segments with an advertising
+still once about two minutes of video are loaded faster than real time. The
+player exceeds that limit whenever it fills its buffer.
+
 The sample enables guest access for Rezka. FlixCDN stays at its disabled
 default because its browser resolver can time out even when the catalog works.
 MovPI, Vidsrc and Videasy are disabled after repeated timeouts resolving streams. Spectre

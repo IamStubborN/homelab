@@ -184,7 +184,8 @@ native archive with the normal guest or application procedure.
 `homelab-backup-monitor record JOB` (the `homelab-backup@` drop-in passes the
 instance name, the apps unit `daily-apps`), which stores the result and starts
 a check; a lock skip (exit 75) is not recorded as a failure. A Telegram message
-is sent only when the issue list changes, including a recovery message.
+is sent when the issue list changes, including a recovery message, and is
+repeated every seven days while an issue stays unresolved.
 `homelab-backup-monitor test` sends a test message.
 
 Jobs live in `/etc/homelab-backup/monitor.json` (see `monitor.example.json`).
@@ -195,7 +196,7 @@ Every job also alerts when its last recorded run failed:
 | `remote`, `pattern`, `max_age_hours` | The newest file in `remote` matching `pattern` (rclone filter, e.g. `apps-*.tar.zst{,.age}`) has a name timestamp newer than `max_age_hours`. Notes, logs and partials do not match. |
 | `success_file`, `max_age_hours` | The JSON receipt's `completed_utc` is newer than `max_age_hours`. Used for the router configuration backups from `scripts/router-config-backup` in the private home repository, one receipt per router under its state directory. |
 | `failure_only: true` | Only the recorded failure, for jobs without an archive (`host-update`, `host-boot` from `proxmox-update/`). |
-| `dnsbl_hotfix_vm` | Through the QEMU guest agent, both the installed and the running Unbound DNSBL module of that VM carry the hotfix. The value must equal `ROUTER_VM_ID`. OPNsense updates replace the module; reinstall it from `scripts/dnsbl-hotfix` in the home repository. |
+| `dnsbl_hotfix_vm` | Alerts after two hours without the hotfix. Through the QEMU guest agent, both the installed and the running Unbound DNSBL module of that VM carry the hotfix. The value must equal `ROUTER_VM_ID`. OPNsense updates replace the module; a daily job on the router reinstalls it, so this alert means the hotfix no longer fits or failed (`scripts/dnsbl-hotfix` in the home repository). |
 
 ## Checks
 

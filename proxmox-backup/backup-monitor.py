@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Report backup failures/staleness and recovery to the owner's private chat."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -15,6 +15,9 @@ STATE = Path("/var/lib/homelab-backup-monitor")
 CONFIG = Path("/etc/homelab-backup")
 # Present only in the patched module (see the DNSBL atomic-context hotfix).
 DNSBL_HOTFIX_MARKER = "pending_dnsbl"
+# The router puts the hotfix back itself soon after an update.
+HOTFIX_GRACE = timedelta(hours=2)
+REMIND_AFTER = timedelta(days=7)
 
 
 def load(path, default):
@@ -85,8 +88,16 @@ def check():
             continue
         if "dnsbl_hotfix_vm" in job:
             try:
-                if not dnsbl_hotfix_applied(job["dnsbl_hotfix_vm"]):
-                    issues.append(f"{name}: hotfix DNSBL на OPNsense отсутствует; после обновления установите его заново")
+                missing = STATE / "hotfix-missing.json"
+                if dnsbl_hotfix_applied(job["dnsbl_hotfix_vm"]):
+                    missing.unlink(missing_ok=True)
+                else:
+                    since = load(missing, {}).get("since_utc")
+                    if since is None:
+                        since = now.isoformat()
+                        save(missing, {"since_utc": since})
+                    if now - datetime.fromisoformat(since) >= HOTFIX_GRACE:
+                        issues.append(f"{name}: hotfix DNSBL на OPNsense отсутствует: он не установился сам после обновления")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 issues.append(f"{name}: не удалось проверить hotfix DNSBL на OPNsense")
             continue
@@ -120,9 +131,13 @@ def check():
                 timestamps.append(datetime.strptime(match[1], "%Y_%m_%d-%H_%M_%S").replace(tzinfo=timezone.utc))
         if not timestamps or (now - max(timestamps)).total_seconds() > job["max_age_hours"] * 3600:
             issues.append(f"{name}: свежая резервная копия отсутствует")
-    if issues != previous["issues"]:
+    changed = issues != previous["issues"]
+    # checked_utc is the time of the last message, so an unresolved problem is repeated weekly.
+    due = issues and now - datetime.fromisoformat(previous.get("checked_utc", now.isoformat())) >= REMIND_AFTER
+    if changed or due:
         if issues:
-            send("Бэкапы Homelab: требуется внимание.\n" + "\n".join(issues))
+            heading = "требуется внимание" if changed else "проблема всё ещё не устранена"
+            send(f"Бэкапы Homelab: {heading}.\n" + "\n".join(issues))
         elif previous["issues"]:
             send("Бэкапы Homelab: работа восстановлена. Свежие копии доступны, зарегистрированные ошибки устранены.")
         save(STATE / "alerts.json", {"issues": issues, "checked_utc": now.isoformat()})

@@ -7,6 +7,62 @@ namespace JacRed.Tests.Rutracker;
 
 public class QuickPriorityTests
 {
+    [Theory]
+    [InlineData("403")]
+    [InlineData("429")]
+    [InlineData("500")]
+    [InlineData("502")]
+    [InlineData("503")]
+    [InlineData("504")]
+    [InlineData("520")]
+    [InlineData("521")]
+    [InlineData("522")]
+    [InlineData("523")]
+    [InlineData("524")]
+    [InlineData("525")]
+    [InlineData("526")]
+    public void HtmlErrorRequiresAgreement(string code)
+    {
+        string title = $"<title>private.invalid | {code}: Error</title><body>";
+        string edge = $"<div id='cf-error-details'><span>Error code {code}</span></div>";
+        Assert.Equal("html" + code, QuickPage.HtmlErrorHint(title + edge));
+        Assert.Equal("html" + code, QuickPage.HtmlErrorHint($"<TITLE>{code} Error</TITLE><BODY><H1>{code} Error</H1>"));
+        Assert.Null(QuickPage.HtmlErrorHint(title + "<h1>404 Other</h1>"));
+        Assert.Null(QuickPage.HtmlErrorHint("<title>Discussion</title><body>" + edge));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("<title>522: timeout</title><body>Error code 522")]
+    [InlineData("<title>522: timeout</title><body><div id='cf-error-details'>Error code 524</div>")]
+    [InlineData("<title>522: timeout</title><body><div id='cf-error-details'>Error code 5221</div>")]
+    [InlineData("<title>999</title><body><h1>999 Error</h1>")]
+    [InlineData("<body><title>522</title><h1>522</h1>")]
+    [InlineData("<title>522 Error</title><body><div class='post_body'>How to fix 522?</div>")]
+    [InlineData("<title>522 Error</title><body><h1>522 Error</h1><div class='post_body'>How to fix 522?</div>")]
+    [InlineData("<title>522 Error</title><body><h1>522 Error</h1><tr class='torTopic'>")]
+    public void IgnoreUnconfirmedHtmlErrors(string html) => Assert.Null(QuickPage.HtmlErrorHint(html));
+
+    [Fact]
+    public void HtmlHintDoesNotExposeContentOrOverrideBackoff()
+    {
+        var p = new QuickPage();
+        const string html = "<title>private.invalid | 522: timeout</title><body><div id='cf-error-details'>Error code 522</div>";
+        p.Failure(true, html, "invalidListing", null);
+        Assert.Equal("invalidListing", p.ListingFailure);
+        Assert.Equal(1, p.Signals["listing_html522"]);
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Null(p.PauseReason);
+            p.Failure(false, html, "unexpectedPage", null);
+        }
+        Assert.Equal(3, p.Signals["topic_html522"]);
+        Assert.Equal("topicFailures", p.PauseReason);
+        Assert.DoesNotContain("private", JsonConvert.SerializeObject(p.Signals));
+        Assert.Null(QuickPage.HtmlErrorHint(new string(' ', 32768) + html));
+    }
+
     [Fact]
     public void InterleavePreviousSuccessesWithPersistentFailures()
     {

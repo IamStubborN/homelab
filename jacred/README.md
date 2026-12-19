@@ -178,6 +178,11 @@ For failed pages, the same listing or topic prefix with `browserError` marks
 a browser network error document. The optional `browserTls`, `browserDns`,
 `browserTimeout` and `browserConnection` hints narrow the likely cause.
 They do not change the pause decision.
+For failed documents, counters such as `listing_html522` and `topic_html502`
+require a numeric error title and a matching heading or Cloudflare error
+panel within the first 32,768 characters. Supported codes are 403, 429,
+500, 502–504 and 520–526. These are HTML hints only. They neither establish
+the original HTTP status nor change retry limits or pauses.
 CrawlMetrics prefixes listing and pause reasons with `listing_` and `pause_`.
 An HTTP 200 from Solverr may contain a rate limit page, a login form or an
 empty document. Reasons such as `rateLimit` can come from page content.

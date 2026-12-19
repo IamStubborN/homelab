@@ -17,6 +17,32 @@ internal sealed partial class QuickPage
         @"^\s*<html[^>]*>\s*(?:<head>\s*</head>)?\s*<body[^>]*>\s*</body>\s*</html>\s*$",
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);
 
+    // Require two agreeing markers. Only inspect the start of failed documents.
+    const RegexOptions HtmlOptions = RegexOptions.IgnoreCase | RegexOptions.NonBacktracking | RegexOptions.CultureInvariant;
+    static readonly Regex ErrorTitle = new(
+        @"<title\b[^>]*>\s*(?:[^<|]*\|\s*)?(403|429|500|502|503|504|52[0-6])\b[^<]*</title\s*>", HtmlOptions);
+    static readonly Regex ErrorHeading = new(
+        @"<h1\b[^>]*>\s*(\d{3})\b[^<]*</h1\s*>", HtmlOptions);
+    static readonly Regex EdgeError = new(
+        @"<[^>]+\sid\s*=\s*['""]cf-error-details['""][^>]*>[\s\S]*?\bError\s+code\s+(\d{3})\b", HtmlOptions);
+
+    internal static string HtmlErrorHint(string html)
+    {
+        if (string.IsNullOrEmpty(html)) return null;
+        string start = html.Length <= 32768 ? html : html[..32768];
+        int body = start.IndexOf("<body", StringComparison.OrdinalIgnoreCase);
+        if (body < 0 || start.Contains("post_body", StringComparison.OrdinalIgnoreCase)
+            || start.Contains("post-body", StringComparison.OrdinalIgnoreCase)
+            || start.Contains("torTopic", StringComparison.OrdinalIgnoreCase)) return null;
+        var title = ErrorTitle.Match(start);
+        if (!title.Success || title.Index + title.Length > body) return null;
+        string code = title.Groups[1].Value;
+        if (EdgeError.Match(start, body).Groups[1].Value == code ||
+            ErrorHeading.Match(start, body).Groups[1].Value == code)
+            return "html" + code;
+        return null;
+    }
+
     internal static string Classify(string html, string fallback, FetchEvidence evidence)
     {
         if (evidence?.Cause != null) return evidence.Cause;
@@ -48,6 +74,7 @@ internal sealed partial class QuickPage
         // A solver may return the browser's own network error page with HTTP 200.
         // Signals are hints only. Preserve the reason, retry budget and existing backoff.
         string prefix = listing ? "listing_" : "topic_";
+        if (HtmlErrorHint(html) is string hint) Count(prefix + hint);
         if (evidence?.BrowserErrorPage == true ||
             (html != null && html.Contains("main-frame-error", StringComparison.OrdinalIgnoreCase)
                 && html.Contains("error-code", StringComparison.OrdinalIgnoreCase)))

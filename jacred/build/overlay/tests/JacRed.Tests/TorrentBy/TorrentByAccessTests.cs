@@ -75,6 +75,21 @@ public sealed class TorrentByAccessTests : IDisposable
         Assert.True(Open().Paused);
     }
 
+    [Theory]
+    [InlineData(HttpRequestError.SecureConnectionError, "tlsError")]
+    [InlineData(HttpRequestError.NameResolutionError, "transportError")]
+    [InlineData(HttpRequestError.ConnectionError, "transportError")]
+    public async Task HandshakeFailureIsDistinctAndKeepsShortCooldown(HttpRequestError error, string expected)
+    {
+        var gate = Open();
+        now = now.AddHours(73);
+        var stop = await Assert.ThrowsAsync<TorrentByStop>(() =>
+            gate.ReadAsync(() => throw new HttpRequestException(error, "private"), 8, default));
+        Assert.Equal(expected, stop.Reason);
+        Assert.Equal(now.AddHours(1), Open().ResumeUtc);
+        Assert.DoesNotContain("private", stop.Message);
+    }
+
     [Fact]
     public void BrokenStateCannotEnableRequests()
     {

@@ -17,6 +17,15 @@ public sealed class MegapeerAccessTests : IDisposable
     [Theory]
     [InlineData(403, "error code: 1006\n", "cloudflare1006", 72)]
     [InlineData(403, "Forbidden", "http403", 72)]
+    [InlineData(403, "<title>Cloudflare</title><h1>Error <span>1006</span></h1>", "cloudflare1006", 72)]
+    [InlineData(403, "<html>Cloudflare <strong class='cf-error-code'>1006</strong></html>", "cloudflare1006", 72)]
+    [InlineData(403, "<title>Error 1006 | Cloudflare</title>", "cloudflare1006", 72)]
+    [InlineData(403, "<title>Error 10060 | Cloudflare</title>", "http403", 72)]
+    [InlineData(403, "Cloudflare<script>let msg='Error 1006';</script>", "http403", 72)]
+    [InlineData(403, "Cloudflare <script>error 1006", "http403", 72)]
+    [InlineData(403, "Cloudflare Error 1020 | Ray ID 1006", "http403", 72)]
+    [InlineData(403, "<title>Application error 1006</title>", "http403", 72)]
+    [InlineData(503, "<title>Error 1006 | Cloudflare</title>", "http503", 1)]
     [InlineData(429, "", "http429", 72)]
     [InlineData(500, "", "http500", 1)]
     [InlineData(503, "", "http503", 1)]
@@ -49,6 +58,30 @@ public sealed class MegapeerAccessTests : IDisposable
         Assert.Equal("http403", (await Assert.ThrowsAsync<MegapeerStop>(() => a)).Reason);
         Assert.Equal("paused", (await Assert.ThrowsAsync<MegapeerStop>(() => b)).Reason);
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task LongDenialOnMetadataPausesAllJobs()
+    {
+        var gate = Open();
+        byte[] body = Encoding.ASCII.GetBytes("<html><title>Cloudflare</title>" + new string(' ', 6800)
+            + "<h1><span>Error</span> <span class='code-label'>1006</span></h1></html>");
+        var error = await Assert.ThrowsAsync<MegapeerStop>(() => gate.ReadAsync(
+            () => Task.FromResult(MegapeerAccess.Decode(403, body, _ => 1)), false, default));
+        Assert.Equal("cloudflare1006", error.Reason);
+        Assert.Equal(now.AddHours(72), Open().ResumeUtc);
+        Assert.Equal("paused", (await Assert.ThrowsAsync<MegapeerStop>(() =>
+            gate.ReadAsync(() => Task.FromResult(1), true, default))).Reason);
+    }
+
+    [Fact]
+    public async Task TlsFailureHasShortCooldown()
+    {
+        var gate = Open();
+        var error = await Assert.ThrowsAsync<MegapeerStop>(() => gate.ReadAsync<int>(
+            () => throw new HttpRequestException(HttpRequestError.SecureConnectionError, "private"), true, default));
+        Assert.Equal("tlsError", error.Reason);
+        Assert.Equal(now.AddHours(1), Open().ResumeUtc);
     }
 
     [Fact]

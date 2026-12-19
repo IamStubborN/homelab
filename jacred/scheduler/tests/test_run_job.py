@@ -82,6 +82,27 @@ exit "${TEST_CURL_RC:-0}"
         self.assertEqual(self.run_job("megapeer-parse", "ok categories=7 parsed=350").returncode, 0)
         self.assertFalse(state.exists())
 
+    def test_kinozal_requires_explicit_complete_report(self):
+        state = self.state.with_name("kinozal-parse")
+        state.write_text("1 0\n")
+        for reply in ("ok", "scheduled", "45 - 0\n46 - 0", "ok categories=24", "ok categories=26",
+                      "ok categories=25 extra", "partial categories=25"):
+            result = self.run_job("kinozal-parse", reply)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("UNKNOWN", result.stdout)
+        for count in (1, 24):
+            result = self.run_job("kinozal-parse", f"partial categories={count}")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("PARTIAL", result.stdout)
+        self.assertEqual(state.read_text(), "1 0\n")
+        self.assertEqual(self.run_job("kinozal-parse", "error categories=0").returncode, 1)
+        self.assertEqual(state.read_text().split()[0], "2")
+        state.write_text("2 0\n")
+        result = self.run_job("kinozal-parse", "ok categories=25")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("SUCCESS", result.stdout)
+        self.assertFalse(state.exists())
+
     def test_torrentby_map_refresh_has_time_to_finish(self):
         def start(job):
             rows = RUNNER.with_name("crontab").read_text().splitlines()

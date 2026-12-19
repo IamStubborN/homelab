@@ -103,7 +103,7 @@ index b1f4d74..a46a201 100644
          {
              return await _syncService.ParseAsync(page, cat, maxTopics);
 diff --git a/Infrastructure/Networking/CloudflareClearance.cs b/Infrastructure/Networking/CloudflareClearance.cs
-index 03ede90..9e99f45 100644
+index 03ede90..ccc9d86 100644
 --- a/Infrastructure/Networking/CloudflareClearance.cs
 +++ b/Infrastructure/Networking/CloudflareClearance.cs
 @@ -52,6 +52,7 @@ namespace JacRed.Infrastructure.Networking
@@ -144,7 +144,19 @@ index 03ede90..9e99f45 100644
          }
 
          public static bool IsGuarded(string host)
-@@ -350,6 +358,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -327,7 +335,10 @@ namespace JacRed.Infrastructure.Networking
+                         $"{host}: FlareSolverr session recycle — {failMessage}");
+                 }
+
+-                await DestroySessionAsync(conf, session);
++                if (IsMissingSessionMessage(failMessage))
++                    session.Alive = false;
++                else
++                    await DestroySessionAsync(conf, session);
+                 session.ConsecutiveBrowserTimeouts = 0;
+
+                 if (!await CreateSessionAsync(conf, session))
+@@ -350,6 +361,7 @@ namespace JacRed.Infrastructure.Networking
                  TouchSession(conf, session);
                  return null;
              }
@@ -152,7 +164,7 @@ index 03ede90..9e99f45 100644
              catch (Exception ex)
              {
                  JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr: {host}: {ex.GetType().Name}: {ex.Message}");
-@@ -440,6 +449,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -440,6 +452,7 @@ namespace JacRed.Infrastructure.Networking
                  return (FastOutcome.NotAvailable, null);
              }
 
@@ -160,7 +172,7 @@ index 03ede90..9e99f45 100644
              if (status == 200 && !string.IsNullOrWhiteSpace(body))
                  return (FastOutcome.Ok, body);
 
-@@ -606,6 +616,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -606,6 +619,7 @@ namespace JacRed.Infrastructure.Networking
                  session.ConsecutiveBrowserTimeouts = 0;
                  await CreateSessionAsync(conf, session);
              }
@@ -168,7 +180,7 @@ index 03ede90..9e99f45 100644
              catch (Exception ex)
              {
                  JacRedLog.Error(JacRedLogCategories.Host, $"FlareSolverr recycle {host}: {ex.GetType().Name}: {ex.Message}");
-@@ -698,6 +709,7 @@ namespace JacRed.Infrastructure.Networking
+@@ -698,6 +712,7 @@ namespace JacRed.Infrastructure.Networking
              var solution = root.Value<JObject>("solution");
              int status = solution?.Value<int?>("status") ?? 0;
              string html = solution?.Value<string>("response");
@@ -176,7 +188,7 @@ index 03ede90..9e99f45 100644
 
              if (status != 200 || string.IsNullOrWhiteSpace(html))
                  return (FetchOutcome.PageFailed, null, $"http {status}");
-@@ -774,6 +786,8 @@ namespace JacRed.Infrastructure.Networking
+@@ -774,6 +789,8 @@ namespace JacRed.Infrastructure.Networking
                         || (root.Value<string>("message") ?? "").IndexOf("already exists", StringComparison.OrdinalIgnoreCase) >= 0);
 
              session.Alive = ok;
@@ -185,7 +197,54 @@ index 03ede90..9e99f45 100644
 
              if (ok)
                  JacRedLog.Warning(JacRedLogCategories.Host, $"FlareSolverr: сессия {session.Name} создана");
-@@ -854,21 +868,107 @@ namespace JacRed.Infrastructure.Networking
+@@ -805,6 +822,23 @@ namespace JacRed.Infrastructure.Networking
+             _idleTimer.Change(period, period);
+         }
+
++        internal static async Task<bool> CloseIdleSessionAsync(string name, Func<Dictionary<string, object>, Task<JObject>> call)
++        {
++            var list = await call(new() { ["cmd"] = "sessions.list" });
++            if (list?["status"]?.ToString() != "ok" || list["sessions"] is not JArray ids)
++                return false;
++            bool exists = false;
++            foreach (var id in ids)
++            {
++                if (id.Type != JTokenType.String) return false;
++                if (id.Value<string>() == name) exists = true;
++            }
++            if (!exists) return true;
++
++            var result = await call(new() { ["cmd"] = "sessions.destroy", ["session"] = name });
++            return result?["status"]?.ToString() == "ok" || IsMissingSessionMessage(result?["message"]?.ToString());
++        }
++
+         static void CloseIfIdle()
+         {
+             var settings = AppInit.conf?.flaresolverr;
+@@ -831,15 +865,13 @@ namespace JacRed.Infrastructure.Networking
+                     if (sessionConf.Url == null)
+                         continue;
+
+-                    CallAsync(sessionConf, new Dictionary<string, object>
+-                    {
+-                        ["cmd"] = "sessions.destroy",
+-                        ["session"] = session.Name
+-                    }, 60000).GetAwaiter().GetResult();
+-
+-                    session.Alive = false;
+-                    JacRedLog.Warning(JacRedLogCategories.Host,
+-                        $"FlareSolverr: сессия {session.Name} закрыта по простою, память освобождена");
++                    // Solverr can expire or evict a session before our idle timer fires.
++                    // Recheck local state under the gate, then consult this session's own pool.
++                    if (!session.Alive || DateTime.UtcNow < session.LastUse.AddMinutes(settings.sessionIdleMinutes))
++                        continue;
++                    if (CloseIdleSessionAsync(session.Name, payload => CallAsync(sessionConf, payload, 60000))
++                        .GetAwaiter().GetResult())
++                        session.Alive = false;
+                 }
+                 catch (Exception ex)
+                 {
+@@ -854,21 +886,110 @@ namespace JacRed.Infrastructure.Networking
 
          #endregion
 
@@ -279,14 +338,17 @@ index 03ede90..9e99f45 100644
 +            return crawl ? (admission ?? _crawlAdmission).RunAsync(SendAsync) : SendAsync();
 +        }
 +
-+        static bool IsRecoverableSessionMessage(string message)
++        static bool IsRecoverableSessionMessage(string message) =>
++            IsMissingSessionMessage(message)
++            || message?.Contains("session already exists", StringComparison.OrdinalIgnoreCase) == true;
++
++        internal static bool IsMissingSessionMessage(string message)
 +        {
 +            if (string.IsNullOrWhiteSpace(message))
 +                return false;
 +            return message.Contains("session doesn't exist", StringComparison.OrdinalIgnoreCase)
 +                || message.Contains("session does not exist", StringComparison.OrdinalIgnoreCase)
-+                || message.Contains("session not found", StringComparison.OrdinalIgnoreCase)
-+                || message.Contains("session already exists", StringComparison.OrdinalIgnoreCase);
++                || message.Contains("session not found", StringComparison.OrdinalIgnoreCase);
 +        }
 +
 +        internal static bool IsDependencyFailureMessage(string message)
@@ -589,10 +651,55 @@ index f5e5de1..975e746 100644
 
          async Task<(int fetched, int added, int updated, int skipped, int failed)> SaveTorrentsAsync(
 diff --git a/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs b/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs
-index 7da0a66..26d277e 100644
+index 7da0a66..b8f578e 100644
 --- a/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs
 +++ b/Infrastructure/Trackers/Kinozal/KinozalSyncService.cs
-@@ -349,7 +349,9 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+@@ -293,11 +293,18 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+             return await GetBrowseHtml(browseUrl, cancellationToken);
+         }
+
++        internal static string ParseReport(int completed)
++        {
++            int total = KinozalCategories.Map.Count;
++            string status = completed == 0 ? "error" : completed == total ? "ok" : "partial";
++            return $"{status} categories={completed}";
++        }
++
+         public async Task<string> ParseAsync(int page)
+         {
+             return await TrackerSyncHelpers.RunParseAsync(TrackerName, _parseLock, checkDisabled: false, async () =>
+             {
+-                string log = "";
++                int completed = 0;
+
+                 try
+                 {
+@@ -308,18 +315,18 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+                     {
+                         string pageUrl = $"{baseUrl}?c={cat}&page={page}";
+                         ParserLog.Write(TrackerName, $"Category {cat}: {pageUrl}");
+-                        await parsePage(cat, page);
++                        if (await parsePage(cat, page)) completed++;
+                         TrackerSyncHelpers.NoteRequest(TrackerName);
+-                        log += $"{cat} - {page}\n";
+                     }
+-                    ParserLog.Write(TrackerName, $"Parse completed successfully (took {sw.Elapsed.TotalSeconds:F1}s)");
++                    string report = ParseReport(completed);
++                    ParserLog.Write(TrackerName, $"Parse {report} (took {sw.Elapsed.TotalSeconds:F1}s)");
++                    return report;
+                 }
+                 catch (Exception ex)
+                 {
+-                    ParserLog.Write(TrackerName, $"Error: {ex.Message}");
++                    ParserLog.Write(TrackerName, $"Parse exception {ex.GetType().Name}, categories={completed}");
++                    return "error parse";
+                 }
+-
+-                return string.IsNullOrWhiteSpace(log) ? "ok" : log;
+             });
+         }
+
+@@ -349,7 +356,9 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
                          {
                              ct.ThrowIfCancellationRequested();
 
@@ -603,7 +710,7 @@ index 7da0a66..26d277e 100644
                              if (delayMs > 0)
                                  await Task.Delay(delayMs, ct);
 
-@@ -361,7 +363,11 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+@@ -361,7 +370,11 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
                                  NoteValidBrowse();
 
                              if (mismatch || !KinozalParser.IsValidBrowsePage(html))
@@ -615,7 +722,7 @@ index 7da0a66..26d277e 100644
 
                              // Digit before rel=next is 1-based last listing page (URL 0-based).
                              // page <= digit enqueued an empty year tail (~15 KB, «Нет активных раздач»).
-@@ -385,15 +391,15 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+@@ -385,15 +398,15 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
 
                                  pruned += KinozalParser.PrunePagesBeyondYearCount(val, pageCount);
                              }
@@ -634,7 +741,7 @@ index 7da0a66..26d277e 100644
          }
 
          public Task<string> ParseAllTaskAsync()
-@@ -420,13 +426,15 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
+@@ -420,13 +433,15 @@ namespace JacRed.Infrastructure.Trackers.Kinozal
                          await TrackerSyncHelpers.YieldToHourlyParseAndThrottleAsync(
                              _parseLock, TrackerName, AppInit.conf.Kinozal.parseDelay, ct);
 
@@ -1340,10 +1447,10 @@ index 88f9055..35d5923 100644
                  app.UseDeveloperExceptionPage();
 diff --git a/tests/JacRed.Tests/Networking/CrawlSolverAdmissionTests.cs b/tests/JacRed.Tests/Networking/CrawlSolverAdmissionTests.cs
 new file mode 100644
-index 0000000..23cb78d
+index 0000000..05f7b7f
 --- /dev/null
 +++ b/tests/JacRed.Tests/Networking/CrawlSolverAdmissionTests.cs
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,225 @@
 +using JacRed.Infrastructure.Networking;
 +using Newtonsoft.Json.Linq;
 +using Xunit;
@@ -1352,6 +1459,44 @@ index 0000000..23cb78d
 +
 +public class CrawlSolverAdmissionTests
 +{
++    [Theory]
++    [InlineData("[]", true, false)]
++    [InlineData("['other']", true, false)]
++    [InlineData("['ours','other']", true, true)]
++    [InlineData("null", false, false)]
++    [InlineData("[{}]", false, false)]
++    public async Task IdleCleanupOnlyDestroysAnExistingSession(string entries, bool closed, bool destroyed)
++    {
++        int calls = 0;
++        var done = await CloudflareClearance.CloseIdleSessionAsync("ours", payload =>
++        {
++            if (++calls == 1)
++            {
++                Assert.Equal("sessions.list", payload["cmd"]);
++                return Task.FromResult(JObject.Parse("{'status':'ok','sessions':" + entries + "}"));
++            }
++            Assert.Equal("sessions.destroy", payload["cmd"]);
++            Assert.Equal("ours", payload["session"]);
++            return Task.FromResult(JObject.Parse("{'status':'ok'}"));
++        });
++        Assert.Equal(closed, done);
++        Assert.Equal(destroyed ? 2 : 1, calls);
++    }
++
++    [Theory]
++    [InlineData("The session doesn't exist.", true)]
++    [InlineData("Session not found", true)]
++    [InlineData("Session already exists", false)]
++    [InlineData("Browser pool busy", false)]
++    public async Task IdleCleanupAcceptsOnlyMissingSessionRace(string message, bool closed)
++    {
++        var done = await CloudflareClearance.CloseIdleSessionAsync("ours", payload => Task.FromResult(
++            (string)payload["cmd"] == "sessions.list"
++                ? JObject.Parse("{'status':'ok','sessions':['ours']}")
++                : new JObject { ["status"] = "error", ["message"] = message }));
++        Assert.Equal(closed, done);
++    }
++
 +    [Fact]
 +    public async Task DifferentHosts_CannotOverlapBrowserOperations()
 +    {
@@ -1706,4 +1851,26 @@ index f0140c4..4139fc3 100644
 +
      [Fact]
      public async Task RunInBackground_ReturnsOkImmediately_AndSecondCallIsWork()
+     {
+diff --git a/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs b/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
+index ca557c0..7614026 100644
+--- a/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
++++ b/tests/JacRed.Tests/Kinozal/KinozalCategoriesTests.cs
+@@ -7,6 +7,17 @@ namespace JacRed.Tests.Kinozal;
+
+ public class KinozalCategoriesTests
+ {
++    [Theory]
++    [InlineData(0, "error categories=0")]
++    [InlineData(1, "partial categories=1")]
++    [InlineData(24, "partial categories=24")]
++    [InlineData(25, "ok categories=25")]
++    public void ParseReportRequiresEveryCategory(int completed, string expected)
++    {
++        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
++        Assert.Equal(expected, KinozalSyncService.ParseReport(completed));
++    }
++
+     [Fact]
+     public void Map_HasExpectedCount_AndNoDuplicateIds()
      {

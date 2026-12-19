@@ -188,6 +188,16 @@ case "$JOB_NAME" in
     fi
     positive=false
     ;;
+  kinozal-parse)
+    # The legacy list of attempted sections also appeared on failed pages.
+    positive=false
+    if [[ "$reply" == "ok categories=25" ]]; then
+      positive=true
+    elif [[ "$reply" =~ ^partial[[:space:]]categories=([1-9]|1[0-9]|2[0-4])$ ]]; then
+      log "PARTIAL ${JOB_NAME}: completed ${BASH_REMATCH[1]}/25 categories; backoff unchanged (http=${http_code} ${elapsed}s)"
+      exit 2
+    fi
+    ;;
   megapeer-parse)
     positive=false
     if [[ "$reply" =~ ^ok[[:space:]]categories=7[[:space:]]parsed=[1-9][0-9]{0,5}$ ]]; then

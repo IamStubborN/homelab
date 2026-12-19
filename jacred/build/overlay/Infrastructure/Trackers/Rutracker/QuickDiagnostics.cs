@@ -45,10 +45,24 @@ internal sealed partial class QuickPage
         Count("size_" + size);
         if (evidence?.ChangedPath == true) Count("changedPath");
 
+        // A solver may return the browser's own network error page with HTTP 200.
+        // Signals are hints only. Preserve the reason, retry budget and existing backoff.
+        string prefix = listing ? "listing_" : "topic_";
+        if (evidence?.BrowserErrorPage == true ||
+            (html != null && html.Contains("main-frame-error", StringComparison.OrdinalIgnoreCase)
+                && html.Contains("error-code", StringComparison.OrdinalIgnoreCase)))
+        {
+            bool Error(string code) => html?.Contains(code, StringComparison.OrdinalIgnoreCase) == true;
+            Count(prefix + "browserError");
+            if (Error("ERR_CERT_") || Error("ERR_SSL_")) Count(prefix + "browserTls");
+            else if (Error("ERR_NAME_NOT_RESOLVED") || Error("DNS_PROBE_")) Count(prefix + "browserDns");
+            else if (Error("ERR_TIMED_OUT") || Error("ERR_CONNECTION_TIMED_OUT")) Count(prefix + "browserTimeout");
+            else if (Error("ERR_CONNECTION_") || Error("ERR_TUNNEL_CONNECTION_FAILED")) Count(prefix + "browserConnection");
+        }
+
         if (reason is "unexpectedPage" or "invalidListing" or "noRows")
         {
             // Fixed, low-cardinality structural groups. Never hash or persist provider content.
-            string prefix = listing ? "listing_" : "topic_";
             bool Has(string marker) => html.Contains(marker, StringComparison.OrdinalIgnoreCase);
             int shape = (Has("<form") ? 1 : 0) | (Has("<script") ? 2 : 0)
                       | (Has("<table") ? 4 : 0) | (Has("<a ") ? 8 : 0);

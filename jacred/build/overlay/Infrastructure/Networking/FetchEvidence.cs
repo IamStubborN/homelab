@@ -17,6 +17,7 @@ internal sealed class FetchEvidence : IDisposable
     internal string Cause;
     internal string Size;
     internal bool ChangedPath;
+    internal bool BrowserErrorPage;
     internal DateTime? RetryUtc;
 
     internal void Observe(int status, string html, string requested, string final, string retryAfter = null)
@@ -32,6 +33,7 @@ internal sealed class FetchEvidence : IDisposable
         ChangedPath = Uri.TryCreate(requested, UriKind.Absolute, out var from)
             && Uri.TryCreate(final, UriKind.Absolute, out var to)
             && (from.Host != to.Host || from.AbsolutePath != to.AbsolutePath);
+        BrowserErrorPage = final?.StartsWith("chrome-error://chromewebdata/", StringComparison.OrdinalIgnoreCase) == true;
         RetryUtc = null;
         if (RetryConditionHeaderValue.TryParse(retryAfter, out var retry))
             RetryUtc = retry.Date?.UtcDateTime ?? DateTime.UtcNow.Add(retry.Delta.Value);

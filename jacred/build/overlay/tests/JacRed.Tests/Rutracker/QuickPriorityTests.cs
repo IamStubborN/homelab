@@ -36,6 +36,36 @@ public class QuickPriorityTests
         Assert.Null(p.PauseReason);
     }
 
+    [Theory]
+    [InlineData("ERR_CERT_AUTHORITY_INVALID", "browserTls")]
+    [InlineData("ERR_NAME_NOT_RESOLVED", "browserDns")]
+    [InlineData("ERR_CONNECTION_TIMED_OUT", "browserTimeout")]
+    [InlineData("ERR_CONNECTION_RESET", "browserConnection")]
+    public void BrowserHintsAreBoundedAndDoNotChangePause(string code, string signal)
+    {
+        var page = new QuickPage();
+        page.Failure(true, $"<div id='main-frame-error'><p class='error-code'>{code} private</p></div>", "invalidListing", null);
+        Assert.Equal(1, page.Signals["listing_browserError"]);
+        Assert.Equal(1, page.Signals["listing_" + signal]);
+        Assert.Equal("invalidListing", page.ListingFailure);
+        Assert.Null(page.PauseReason);
+        page.Failure(false, $"<p>{code}</p>", "unexpectedPage", null);
+        Assert.DoesNotContain("topic_browserError", page.Signals.Keys);
+        Assert.DoesNotContain(code, JsonConvert.SerializeObject(page.Signals));
+    }
+
+    [Fact]
+    public void BrowserUrlSurvivesEmptyResponseWithoutBeingStored()
+    {
+        using var e = new JacRed.Infrastructure.Networking.FetchEvidence();
+        e.Observe(200, null, "https://example.org/", "chrome-error://chromewebdata/");
+        var page = new QuickPage();
+        page.Failure(false, null, "unexpectedPage", e);
+        Assert.Equal(1, page.Signals["topic_browserError"]);
+        e.Observe(200, null, "https://example.org/", "https://example.org/");
+        Assert.False(e.BrowserErrorPage);
+    }
+
     [Fact]
     public async Task ExtraDelayIsBoundedAndRecoversGradually()
     {

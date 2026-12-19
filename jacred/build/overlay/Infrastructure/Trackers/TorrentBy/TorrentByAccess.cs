@@ -119,6 +119,11 @@ internal sealed class TorrentByAccess
             string html;
             try { html = await fetch(); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.SecureConnectionError)
+            {
+                // A TLS handshake failure is not an HTTP response or proof of a challenge.
+                throw new TorrentByStop("tlsError");
+            }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
             {
                 throw new TorrentByStop("transportError");

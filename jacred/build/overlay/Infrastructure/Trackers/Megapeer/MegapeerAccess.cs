@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using JacRed.Infrastructure.Logging;
@@ -91,10 +92,26 @@ internal sealed class MegapeerAccess
             return Decode((int)response.StatusCode, data, parse);
         }, listing, token);
 
+    // Match the error label, not a number inside a Ray ID, timestamp or script.
+    static readonly Regex DenialCode = new(
+        @"(?:\berror(?:\s+code)?\b\s*:?\s*(?:</?(?:span|strong|b)\b[^>]*>\s*)*|\bcf-error-code\b[^>]*>\s*)1006\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    static readonly Regex Scripts = new(
+        @"<script\b.*?(?:</script\s*>|\z)",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+
+    static bool IsCloudflareDenial(byte[] body)
+    {
+        string head = Encoding.ASCII.GetString(body, 0, Math.Min(body.Length, 16384));
+        if (head.Trim().Equals("error code: 1006", StringComparison.OrdinalIgnoreCase)) return true;
+        head = Scripts.Replace(head, " ");
+        return head.Contains("cloudflare", StringComparison.OrdinalIgnoreCase) && DenialCode.IsMatch(head);
+    }
+
     internal static T Decode<T>(int status, byte[] body, Func<byte[], T> parse)
     {
-        if (status == 403 && body.Length < 256 &&
-            Encoding.ASCII.GetString(body).Trim().Equals("error code: 1006", StringComparison.OrdinalIgnoreCase))
+        if (status == 403 && IsCloudflareDenial(body))
             throw new MegapeerStop("cloudflare1006");
         if (status != 200) throw new MegapeerStop($"http{status}");
         // An HTML challenge can replace a listing or an individual .torrent.
@@ -129,6 +146,10 @@ internal sealed class MegapeerAccess
             token.ThrowIfCancellationRequested();
             try { return await fetch(); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.SecureConnectionError)
+            {
+                throw new MegapeerStop("tlsError");
+            }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
             {
                 throw new MegapeerStop("transportError");

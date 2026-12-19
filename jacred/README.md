@@ -30,11 +30,20 @@ five-minute idle TTL and a 15-second reaper interval; the interactive `solverr`
 keeps 4, 15 minutes and 30 seconds. `solverr-crawl`'s healthcheck calls
 `/health` with exec-form curl. Low idle retention is containment, not a fix for
 active browser fanout or incomplete cleanup; it can also increase browser
-creation when hosts alternate.
+creation when hosts alternate. During idle cleanup JacRed checks the session
+list in the owning pool before sending a destroy request. An already missing
+session is closed locally. An unavailable or malformed list leaves cleanup
+pending for a later tick.
 
 The private configuration sets `Kinozal.reqMinute: 1` in both configuration
 copies. This spaces listing attempts by 60 seconds; it
 does not impose a global browser semaphore or limit every detail request.
+
+Kinozal incremental parsing reports the number of completed category pages.
+Only `ok categories=25` clears scheduler backoff. Partial completion preserves
+backoff, and zero completions or an exception count as a failure. Category
+completion does not count new releases.
+
 ## Crawl recovery and counters
 
 The local build pins JacRed 3.21.1 and applies `build/crawl-recovery.patch`
@@ -165,6 +174,10 @@ identify row or post markers and text suggesting maintenance, removed or
 locked topics or a CAPTCHA. These hints can match unrelated page text and
 do not decide whether to pause or remove a topic. No response text, URLs,
 HTML attributes or content hashes are included in these counters.
+For failed pages, the same listing or topic prefix with `browserError` marks
+a browser network error document. The optional `browserTls`, `browserDns`,
+`browserTimeout` and `browserConnection` hints narrow the likely cause.
+They do not change the pause decision.
 CrawlMetrics prefixes listing and pause reasons with `listing_` and `pause_`.
 An HTTP 200 from Solverr may contain a rate limit page, a login form or an
 empty document. Reasons such as `rateLimit` can come from page content.
@@ -199,7 +212,11 @@ retry policy. Only the site operator controls an IP denial.
 
 Check `megapeer.paused`, `megapeer.resumeUtc` and `counters.megapeer` in
 CrawlMetrics. The log distinguishes `cloudflare1006`, HTTP status codes,
-network errors and unreadable pages. A missing individual file (404/410)
+network errors and unreadable pages. On HTTP 403 both a plain rejection and
+a Cloudflare error label in the first 16 KiB of HTML can identify code 1006.
+Other 403 responses keep the same cooldown. Check `tlsError` for TLS handshake
+failures and `transportError` for other network failures.
+A missing individual file (404/410)
 or invalid metadata leaves the page incomplete and allows other items to
 proceed. The normal per-page failure budget applies to those item errors.
 Only `ok categories=7 parsed=N` with N positive confirms an incremental scan.
@@ -227,7 +244,11 @@ A slower positive `reqMinute` setting takes precedence.
 
 Under `counters.torrentby`, `captcha` counts detected challenges, `denied`
 counts 403/429 responses and `pausedJobs` counts suppressed jobs. Check
-`transportError` and `invalidPage` separately. The scheduler accepts
+`tlsError` for .NET secure connection failures, `transportError` for other
+transport failures and `invalidPage` for unrecognized documents. TLS failures
+keep the one-hour delay. A separate curl probe may fail on an incomplete
+chain that .NET can complete using issuer downloads. Check the application
+counters before attributing a probe failure to an import. The scheduler accepts
 `ok categories=9 parsed=N` only for positive N. `completeRefreshes` counts
 completed incremental scans. Check the newest release date in the tracker
 log and a new ID in search to establish freshness.

@@ -218,6 +218,7 @@
 
     function preparePlayback(event) {
       installHlsResilience();
+      installDashQuality();
       var work = event.data;
       var runas = runasChoice;
       runasChoice = null;

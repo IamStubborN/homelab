@@ -406,7 +406,7 @@
         } catch (error) {}
       }
 
-      function HomelabHls(config) {
+      function openHls(config) {
         var work = Lampa.Player.playdata();
         var source = masterUrl(work);
         if (!source && onlineSource(work)) return new OnlineHls(config, work);
@@ -651,6 +651,20 @@
         };
         return hls;
       }
+      var current = null;
+      function HomelabHls(config) {
+        var hls = openHls(config);
+        current = {hls: hls, work: Lampa.Player.playdata()};
+        return hls;
+      }
+      // Lampa hands the playing rendition to the next episode as if the viewer had picked it: an episode
+      // left while the stream was still climbing pinned the next one to 240p. Keep only a fixed choice.
+      var saveParams = Lampa.PlayerVideo.saveParams;
+      if (saveParams) Lampa.PlayerVideo.saveParams = function () {
+        var params = saveParams.apply(this, arguments);
+        try { if (current && current.work === Lampa.Player.playdata() && current.hls.autoLevelEnabled) delete params.level; } catch (error) {}
+        return params;
+      };
       Object.setPrototypeOf(HomelabHls, BaseHls);
       HomelabHls.prototype = BaseHls.prototype;
       HomelabHls.homelabResilience = true;

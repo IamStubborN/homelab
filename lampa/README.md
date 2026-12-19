@@ -223,6 +223,12 @@ uses the existing `torrserver` service from `download/compose.yml`.
   TorrServer image provides ffprobe and direct streams. Only Lampac runs
   GStreamer. The embedded player plugin accepts a direct stream URL when
   TorrServer's GST discovery endpoint returns 404.
+- DASH streams (`.mpd`, such as Lift) change quality with the connection: Lampa
+  itself turns that off and stays on the lowest rendition. A quality picked in
+  the player menu is kept, also for the next episode; a rendition an automatic
+  stream (HLS too) happened to play is not carried over. For HLS and DASH the
+  quality button and menu show the rendition on screen, unless the source names
+  its own links.
 
 The Traefik file-provider `lampa-gst-sessions` route sends Lampac's session
 creation, numeric session, probe, heartbeat, removal, and plugin paths to

@@ -87,6 +87,42 @@
       } catch (error) {}
     }
 
+    // ── DASH: automatic quality ──
+    // Lampa turns dash.js bitrate adaptation off before it opens a stream, so playback never leaves the
+    // lowest rendition (360p of a 1080p film). Keep it on until the viewer picks a quality: Lampa's menu
+    // then replaces autoSwitchBitrate with false, and that choice wins.
+    // InsufficientBufferRule compares the buffer with the segment length: Lift's 10 s segments look like
+    // an empty buffer to it, and it holds the lowest rendition on a 14 Mbit/s link. The other rules stay.
+    function automaticDash(player) {
+      var initialize = player.initialize, quality = player.getQualityFor, select = player.setQualityFor;
+      player.initialize = function () {
+        var abr = player.getSettings().streaming.abr;
+        abr.autoSwitchBitrate = {audio: true, video: true};
+        abr.additionalAbrRules.insufficientBufferRule = false;
+        return initialize.apply(player, arguments);
+      };
+      // Lampa hands this index to the next episode as if the viewer had picked it.
+      player.getQualityFor = function (type) {
+        var auto = player.getSettings().streaming.abr.autoSwitchBitrate;
+        return type === 'video' && auto && auto.video ? undefined : quality.apply(player, arguments);
+      };
+      // Replace what is buffered: a lower choice would otherwise wait for up to a minute of the old picture.
+      player.setQualityFor = function (type, index) { return select.call(player, type, index, true); };
+      return player;
+    }
+
+    function installDashQuality() {
+      var dash = window.dashjs;
+      if (!dash || typeof dash.MediaPlayer !== 'function' || dash.homelabQuality) return;
+      function MediaPlayer() {
+        var factory = dash.MediaPlayer.apply(this, arguments);
+        return Object.assign({}, factory, {create: function () { return automaticDash(factory.create.apply(factory, arguments)); }});
+      }
+      Object.assign(MediaPlayer, dash.MediaPlayer);
+      window.dashjs = Object.assign({}, dash, {MediaPlayer: MediaPlayer, homelabQuality: true});
+    }
+
+    installDashQuality();
     // ── HLS: MP4 fragment surgery, retrying and audio/subtitle loaders for hls.js ──
     var MP4_CONTAINERS = {moov: 1, trak: 1, mdia: 1, minf: 1, stbl: 1, mvex: 1, moof: 1, traf: 1};
 
@@ -495,7 +531,7 @@
         } catch (error) {}
       }
 
-      function HomelabHls(config) {
+      function openHls(config) {
         var work = Lampa.Player.playdata();
         var source = masterUrl(work);
         if (!source && onlineSource(work)) return new OnlineHls(config, work);
@@ -740,6 +776,20 @@
         };
         return hls;
       }
+      var current = null;
+      function HomelabHls(config) {
+        var hls = openHls(config);
+        current = {hls: hls, work: Lampa.Player.playdata()};
+        return hls;
+      }
+      // Lampa hands the playing rendition to the next episode as if the viewer had picked it: an episode
+      // left while the stream was still climbing pinned the next one to 240p. Keep only a fixed choice.
+      var saveParams = Lampa.PlayerVideo.saveParams;
+      if (saveParams) Lampa.PlayerVideo.saveParams = function () {
+        var params = saveParams.apply(this, arguments);
+        try { if (current && current.work === Lampa.Player.playdata() && current.hls.autoLevelEnabled) delete params.level; } catch (error) {}
+        return params;
+      };
       Object.setPrototypeOf(HomelabHls, BaseHls);
       HomelabHls.prototype = BaseHls.prototype;
       HomelabHls.homelabResilience = true;
@@ -747,6 +797,36 @@
     }
 
     installHlsResilience();
+    // ── Player: the quality button follows the picture ──
+    // Lampa names the stream's rendition once, when the video loads, so an adaptive stream that started
+    // in 240p keeps "240p" on the button after it climbed to Full HD. A rendition picked in the menu
+    // does not rename the button either. Match the decoded picture instead, in the button and the menu.
+    function installQualityButton() {
+      var levels = null;
+      function button() { return Lampa.PlayerPanel.render().find('.player-panel__quality'); }
+      function name(title) { return Lampa.Utils.qualityToText(title); }
+      Lampa.PlayerVideo.listener.follow('levels', function (event) {
+        // The panel keeps its first list until the player closes, and prefers the links a source names itself
+        // (Lampa drops a map of one link).
+        var work = Lampa.Player.playdata(), own = work && work.quality;
+        if (levels || own && Object.keys(own).length) return;
+        levels = Array.from(event.levels || []).filter(function (level) { return level.width && level.height; });
+      });
+      Lampa.Player.listener.follow('destroy', function () { levels = null; });
+      // Lampa sends the size with every timeupdate. A manifest may round it, so take the nearest rendition.
+      Lampa.PlayerVideo.listener.follow('videosize', function (size) {
+        if (!levels || levels.length < 2 || !size.width || !size.height) return;
+        function distance(level) { return Math.abs(level.width - size.width) + Math.abs(level.height - size.height); }
+        var best = levels.reduce(function (found, level) {
+          var gap = distance(level) - distance(found);
+          return gap < 0 || gap === 0 && level.selected ? level : found;
+        });
+        if (button().text() !== name(best.title)) button().text(name(best.title));
+        if (!best.selected) levels.forEach(function (level) { level.selected = level === best; });
+      });
+    }
+
+    installQualityButton();
     // ── Track identity, remembered choices, own GST streams and switching them ──
     function newSessionId() {
       // Each replacement gets its own task: a slow obsolete request must not
@@ -967,6 +1047,7 @@
 
     function preparePlayback(event) {
       installHlsResilience();
+      installDashQuality();
       var work = event.data;
       var runas = runasChoice;
       runasChoice = null;

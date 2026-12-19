@@ -165,6 +165,8 @@ function harness(t, storage = new Map(), { operations = false, android = false, 
       pause: () => video.pause(), play: () => { video.play(); playerVideo.send('play'); },
       playpause() { if (!waiting) video.paused ? video.play() : video.pause(); },
       subsview() {},
+      // Lampa 3.5.3 saves hls.currentLevel, the playing rendition, for the next episode.
+      saveParams: () => ({track: 1, level: hlsInstances.at(-1).currentLevel}),
     },
     Noty: { show: message => notices.push(message) },
     PlayerPlaylist: { url: value => { playlistUrls.push(value); }, get: () => playlist || [] },
@@ -3108,6 +3110,23 @@ test('a torrent stream resumes fragment loads for about two minutes before faili
   assert.equal(hls.sources.length, 0, 'fragment errors resume loading without a new GST task');
   hls.trigger('error', {...error});
   assert.equal(errors.length, 1);
+});
+
+test('dash.js that loads after the plugin is prepared when a title starts', t => {
+  const h = harness(t), MediaPlayer = () => ({create: () => ({})});
+  h.context.window.dashjs = {MediaPlayer};
+  h.start(1, 'same-torrent', true);
+  assert.notEqual(h.context.window.dashjs.MediaPlayer, MediaPlayer);
+});
+
+test('the next episode keeps a fixed HLS quality, not the rendition an automatic stream happened to play', t => {
+  const h = harness(t), save = () => ({...h.context.Lampa.PlayerVideo.saveParams()});
+  h.setPlaydata({url: 'https://cdn.example/1.m3u8'});
+  const hls = h.createHls(); hls.currentLevel = 0;
+  hls.autoLevelEnabled = true; assert.deepEqual(save(), {track: 1});
+  hls.autoLevelEnabled = false; assert.deepEqual(save(), {track: 1, level: 0});
+  hls.autoLevelEnabled = true; h.setPlaydata({url: 'https://cdn.example/2.mpd'});
+  assert.deepEqual(save(), {track: 1, level: 0}, 'an earlier title does not decide for this one');
 });
 
 test('an online stream tells the quality log which variant it plays', t => {

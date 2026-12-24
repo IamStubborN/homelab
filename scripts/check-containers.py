@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Check the root Compose project without pulling images or starting services."""
+"""Check the root Compose project without pulling images or starting services.
+
+Only --refresh-vpn-clients changes anything: it recreates the VPN clients whose
+Compose hash went stale when Watchtower replaced their VPN container."""
 from datetime import datetime
 import json
 import subprocess
@@ -8,6 +11,7 @@ from pathlib import Path
 
 PREFIX = "com.docker.compose."
 WATCH = "com.centurylinklabs.watchtower.enable"
+STATE = Path.home() / ".local/state/homelab-compose-check/verified.json"
 JOBS = {"media-migrate", "media-session-init", "vaultwarden-init-primary"}
 
 
@@ -108,6 +112,10 @@ def config_hashes(services, containers):
                 raise CheckError(f"{name}: stale network namespace")
             overrides[name] = {"network_mode": expected}
 
+    return compose_hashes(services, overrides)
+
+
+def compose_hashes(services, overrides):
     args = ["compose"]
     for path in project_files():
         args.extend(["-f", path])
@@ -202,6 +210,57 @@ def check(model):
         print("Warning: Watchtower updated images with stale Compose labels: " + ", ".join(sorted(warnings)))
 
 
+def client_hashes(services):
+    """Hashes of the VPN clients that do not depend on the parent container's ID."""
+    clients = [n for n, s in services.items() if s.get("network_mode", "").startswith("service:")]
+    if not clients:
+        return {}
+    hashes = compose_hashes(services, {n: {"network_mode": "none"} for n in clients})
+    return {n: hashes[n] for n in clients}
+
+
+def save_verified(services):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STATE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(client_hashes(services)))
+    temporary.replace(STATE)
+
+
+def stale_vpn_clients(model, containers):
+    """Clients whose hash went stale because Watchtower replaced their VPN container.
+
+    Watchtower copies the client's labels, but Compose hashes the parent's ID. The
+    configuration must still equal the one of the last successful check: a real
+    change is left for the check to report, not deployed at night.
+    """
+    services = model["services"]
+    verified = json.loads(STATE.read_text()) if STATE.is_file() else {}
+    current = client_hashes(services)
+    selected = update_policy(model, containers)
+    hashes = config_hashes(services, containers)
+    names = []
+    for name, spec in services.items():
+        parent = spec.get("network_mode", "").removeprefix("service:")
+        if (parent in selected and name not in JOBS and name != "download-runner"
+                and containers[name]["Config"]["Labels"].get(PREFIX + "config-hash") != hashes[name]):
+            if verified.get(name) != current[name]:
+                continue
+            # Never start a stopped client or touch one that is already in trouble.
+            if not all(check_state(n, containers[n], model) for n in (parent, name)):
+                raise CheckError(f"{name}: unsafe to recreate")
+            names.append(name)
+    return sorted(names)
+
+
+def refresh_vpn_clients(model):
+    names = stale_vpn_clients(model, inventory(model))
+    if not names:
+        return
+    docker("compose", "up", "-d", "--no-deps", "--no-build", "--pull", "never",
+           "--wait", "--wait-timeout", "180", *names)
+    print("Recreated after a VPN update: " + ", ".join(names))
+
+
 def main():
     model = json.loads(docker("compose", "config", "--format", "json"))
     if sys.argv[1:] == ["--list-managed"]:
@@ -211,9 +270,12 @@ def main():
         for name in managed_services(model, containers):
             print(name)
         return
+    if sys.argv[1:] == ["--refresh-vpn-clients"]:
+        return refresh_vpn_clients(model)
     if sys.argv[1:]:
         raise CheckError("Unexpected arguments")
     check(model)
+    save_verified(model["services"])
     print(f"Checked {len(model['services'])} Compose services")
 
 

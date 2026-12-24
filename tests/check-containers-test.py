@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +24,12 @@ class TestAudit(unittest.TestCase):
         self.tags = {}
         self.actions = {}
         self.fail_cmd = None
+        self.ups, self.client_hashes = [], {}
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        path = patch.object(audit, "STATE", Path(state.name) / "new/verified.json")
+        path.start()
+        self.addCleanup(path.stop)
         self.add("web")
         mock = patch.object(audit.subprocess, "run", side_effect=self.run_command)
         mock.start()
@@ -59,8 +66,14 @@ class TestAudit(unittest.TestCase):
         elif "--dry-run" in args:
             out = "\n".join(f" Container {n} {a}" for n, a in self.actions.items())
         elif "--hash" in args:
-            self.overlay = json.loads(kwargs["input"])
-            out = "\n".join(f"{n} {h}" for n, h in self.hashes.items())
+            overlay = json.loads(kwargs["input"])
+            neutral = any(s["network_mode"] == "none" for s in overlay["services"].values())
+            if not neutral:
+                self.overlay = overlay
+            out = "\n".join(f"{n} {self.client_hashes.get(n, 'own') if neutral else h}" for n, h in self.hashes.items())
+        elif args[:2] == ["compose", "up"]:
+            self.ups.append(args[args.index("180") + 1:])
+            out = ""
         elif args[:2] == ["image", "inspect"]:
             out = "\n".join(self.tags[r] for r in args[4:])
         else:
@@ -145,6 +158,47 @@ class TestAudit(unittest.TestCase):
         parent["State"]["Status"] = "exited"
         with self.assertRaisesRegex(audit.CheckError, "parent is not running"):
             audit.check(self.model)
+
+    def run_main(self, *args):
+        with patch.object(audit.sys, "argv", ["audit", *args]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            audit.main()
+
+    def test_refresh_recreates_only_stale_clients_of_an_updated_vpn(self):
+        self.add("vpn", "vpn:stable")
+        self.add("fixed-vpn", "vpn:pinned", watch=False)
+        for name, parent in [("torrents", "vpn"), ("stream", "vpn"), ("manual", "fixed-vpn"), ("download-runner", "vpn")]:
+            c = self.add(name, name + ":v1", watch=False)
+            self.model["services"][name]["network_mode"] = "service:" + parent
+            c["HostConfig"]["NetworkMode"] = f"container:{parent}-id"
+        def refresh():
+            self.run_main("--refresh-vpn-clients")
+        self.hashes["torrents"] = "changed"
+        refresh()
+        self.assertEqual(self.ups, [], "nothing was verified yet")
+        self.hashes["torrents"] = "config"
+        self.run_main()
+        refresh()
+        self.assertEqual(self.ups, [])
+        for name in ["torrents", "manual", "download-runner", "web"]:
+            self.hashes[name] = "changed"
+        refresh()
+        self.assertEqual(self.ups, [["torrents"]])
+        self.client_hashes["torrents"] = "edited"
+        refresh()
+        self.assertEqual(len(self.ups), 1, "a real change is not deployed")
+        with self.assertRaisesRegex(audit.CheckError, "torrents: configuration changed"):
+            self.run_main()
+        self.client_hashes.clear()
+        for name in ["torrents", "vpn"]:
+            self.containers[name]["State"]["Health"]["Status"] = "unhealthy"
+            with self.assertRaisesRegex(audit.CheckError, "unsafe to recreate"):
+                refresh()
+            self.containers[name]["State"]["Health"]["Status"] = "healthy"
+        self.containers["torrents"]["State"]["Status"] = "exited"
+        with self.assertRaises(audit.CheckError):
+            refresh()
+        self.assertEqual(len(self.ups), 1)
 
     def test_only_named_successful_jobs_may_exit(self):
         for name in audit.JOBS:

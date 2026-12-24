@@ -4,7 +4,9 @@ Description=Check the Compose project after unattended image updates
 [Service]
 Type=oneshot
 WorkingDirectory=%h/homelab
+# A failed refresh stays visible: the check below then reports the same service.
+ExecStartPre=-/usr/bin/python3 scripts/check-containers.py --refresh-vpn-clients
 ExecStart=/usr/bin/python3 scripts/check-containers.py
-TimeoutStartSec=3min
+TimeoutStartSec=8min
 UMask=0077
 NoNewPrivileges=yes

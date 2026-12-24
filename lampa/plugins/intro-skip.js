@@ -2,7 +2,7 @@
   'use strict';
   // Use one overlay for provider and community timestamps, including late arrivals.
   if (window.homelabIntroSkip) return;
-  var TIMEOUT = 6000, SHOWN = 6000, RETRY = 30000, GROWTH = 15000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400;
+  var TIMEOUT = 6000, SHOWN = 6000, RETRY = 30000, GROWTH = 15000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400, TAIL = 30;
   var INTRODB = 'https://api.theintrodb.org/v2/media', SKIPDB = 'https://api.skipdb.tv/api/segments', ANIZIP = 'https://api.ani.zip/mappings', ANISKIP = 'https://api.aniskip.com/v2/skip-times/';
 
   function install() {
@@ -14,7 +14,7 @@
     var monitor = boot && boot.monitor && boot.monitor('intro-skip');
     if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
     var prefetch = null, active = null;
-    window.homelabIntroSkip = {version: 5, lookup: lookup, cache: cache};
+    window.homelabIntroSkip = {version: 6, lookup: lookup, cache: cache};
 
     function tmdbId(card) {
       if (!card || typeof card !== 'object') return 0;
@@ -48,7 +48,7 @@
     function get(job, url, done) {
       var controller = typeof AbortController === 'function' ? new AbortController() : null, finished = false;
       var complete = monitor && monitor.begin();
-      var timer = setTimeout(function () { if (controller) controller.abort(); finish(null); }, TIMEOUT);
+      var timer = setTimeout(function () { if (controller) controller.abort(); job.broken = true; finish(null); }, TIMEOUT);
       function finish(value) { if (finished) return; finished = true; clearTimeout(timer); if (complete) complete(); if (value == null) job.failed = true; done(value); }
       job.cancel.push(function () {
         if (finished) return;
@@ -56,8 +56,10 @@
         if (controller) controller.abort();
       });
       window.fetch(url, controller ? {signal: controller.signal, credentials: 'omit'} : {credentials: 'omit'}).then(function (response) {
+        // 404 is how a database says that it does not know the episode.
+        if (!response.ok && response.status !== 404) job.broken = true;
         return response.ok ? response.json() : null;
-      }).then(finish, function () { finish(null); });
+      }).then(finish, function () { job.broken = true; finish(null); });
     }
     // Only the provider-specific parser may supply an open boundary.
     function span(start, end, scale) {
@@ -129,23 +131,23 @@
       if (known !== undefined) return done(known);
       if (pending[item.key]) return pending[item.key].waiting.push(done);
       var job = pending[item.key] = {waiting: [done], cancel: []};
-      function finish(skip) {
+      function finish(skip, from) {
         if (pending[item.key] !== job) return;
-        var value = skip && skip.length ? {skip: skip} : null;
+        var value = skip && skip.length ? {skip: skip, from: from} : null;
         cancelLookup(item.key);
         if (!job.failed) remember(item.key, value, job.empty ? RETRY : 0);
-        job.waiting.forEach(function (fn) { fn(value, job.empty); });
+        job.waiting.forEach(function (fn) { fn(value, job.empty, job.broken); });
       }
       // TheIntroDB and SkipDB are asked together; the first in that order with timestamps wins.
       var answers = [undefined, undefined];
       function settle(index, skip) {
         answers[index] = skip || [];
-        if (answers[0] && answers[0].length) return finish(answers[0]);
+        if (answers[0] && answers[0].length) return finish(answers[0], 'TheIntroDB');
         if (!answers[0] || !answers[1]) return;
-        if (answers[1].length || !item.anime) return finish(answers[1]);
+        if (answers[1].length || !item.anime) return finish(answers[1], 'SkipDB');
         malEpisode(job, item, function (episode) {
           if (!episode) return finish(null);
-          get(job, ANISKIP + episode.id + '/' + episode.episode + '?types[]=op&types[]=ed&types[]=recap&types[]=mixed-op&types[]=mixed-ed&episodeLength=0', function (answer) { finish(aniskip(answer)); });
+          get(job, ANISKIP + episode.id + '/' + episode.episode + '?types[]=op&types[]=ed&types[]=recap&types[]=mixed-op&types[]=mixed-ed&episodeLength=0', function (answer) { finish(aniskip(answer), 'AniSkip'); });
         });
       }
       var base = aggregateBase();
@@ -168,6 +170,7 @@
           var part = span(segment.start === undefined ? 0 : segment.start, segment.end, 1);
           if (!part) return;
           part.type = segment.type;
+          if (typeof segment.source === 'string') part.source = segment.source;
           part.duration = answer.duration;
           part.trusted = segment.trusted === true && typeof answer.duration === 'number' && answer.duration > 0;
           parts.push(part);
@@ -178,10 +181,10 @@
         if (scene && scene.end < answer.duration && parts.some(function (p) {
           return p.type === 'credits' && p.end === scene.start;
         })) parts.push({type: 'credits', start: scene.end, end: answer.duration});
-        finish(parts);
+        finish(parts, 'server');
       }
       function fallback() {
-        get(job, introUrl(), function (result) { finish(matches(result, item) && timed(result)); });
+        get(job, introUrl(), function (result) { finish(matches(result, item) && timed(result), 'TheIntroDB'); });
       }
       function introUrl() { return INTRODB + '?tmdb_id=' + item.id + '&season=' + item.season + '&episode=' + item.episode; }
       get(job, introUrl(), function (answer) { settle(0, matches(answer, item) && timed(answer)); });
@@ -298,14 +301,41 @@
       '@-webkit-keyframes homelab-intro-time{from{-webkit-transform:scaleX(1)}to{-webkit-transform:scaleX(0)}}' +
       '@keyframes homelab-intro-time{from{transform:scaleX(1)}to{transform:scaleX(0)}}' +
       '</style>').appendTo('head');
+    // One line per fact and playback in the player journal, so a missing button can be explained later.
+    function log(state, name, fields, key) {
+      var audio = L.HomelabGstAudio;
+      key = name + ':' + key;
+      if (!state || state.logged[key] || !audio || typeof audio.report !== 'function') return;
+      state.logged[key] = true;
+      try {
+        audio.report(name, Object.assign({id: state.item.id, season: state.item.season, episode: state.item.episode}, fields), state.work);
+      } catch (error) {}
+    }
+    function logTimings(state, from) {
+      var text = state.parts.filter(function (part) { return !part.guess; }).map(function (part) {
+        return part.type + ' ' + part.start + '-' + (part.end === END ? 'end' : part.end) + (part.source ? ' ' + part.source : '');
+      }).join(', ') || 'none';
+      log(state, 'skip-timings', {from: from, parts: text, length: state.duration}, from + text);
+    }
+    function logPrompt(state, part, how) {
+      log(state, 'skip-prompt', {type: part.type, start: part.start, how: how, guess: part.guess}, part.type + part.start + how);
+    }
+    // Only for a segment whose button has not been on screen.
+    function logMissed(state, part, why) {
+      if (!part.dismissed && !state.logged['skip-prompt:' + part.type + part.start + 'shown'])
+        log(state, 'skip-missed', {type: part.type, start: part.start, why: why}, part.type + part.start + why);
+    }
     function controller() { return C && C.enabled && (C.enabled() || {}).name; }
     function dismiss() {
       if (prompt) prompt.part.dismissed = true;
       hide();
     }
     // Out of the way, not refused: the open player panel brings it back.
-    function tuck() {
-      if (prompt) prompt.part.tucked = true;
+    function tuck(how) {
+      if (prompt) {
+        prompt.part.tucked = true;
+        logPrompt(prompt.state, prompt.part, how === 'expired' ? how : 'hidden');
+      }
       hide();
     }
     function forward(command) {
@@ -344,7 +374,7 @@
       },
       pause: playback('pause'), playpause: playback('playpause'), play: playback('play'), stop: forward('stop'),
       rewindBack: forward('rewindBack'), rewindForward: forward('rewindForward'),
-      back: dismiss, left: tuck, right: tuck,
+      back: function () { if (prompt) logPrompt(prompt.state, prompt.part, 'refused'); dismiss(); }, left: tuck, right: tuck,
       up: function () {
         var docked = prompt && prompt.docked;
         tuck();
@@ -398,10 +428,11 @@
       state.duration = item.duration = duration;
       if (duration) item.key += ':' + duration;
       state.request = item.key;
-      lookup(item, function (value, empty) {
+      lookup(item, function (value, empty, failed) {
         if (!live(state) || state.request !== item.key) return;
         if (!value) {
           setParts(state, []);
+          logTimings(state, failed ? 'failed' : 'nobody');
           if (state.started) draw(state);
           if (empty && !retrying) state.retry = setTimeout(function () {
             if (live(state) && state.duration === duration) load(state, duration, true);
@@ -409,6 +440,7 @@
           return;
         }
         setParts(state, value.skip.map(function (part) { return Object.assign({}, part); }));
+        logTimings(state, value.from);
         if (state.started) draw(state);
       });
     }
@@ -424,16 +456,49 @@
           if (old.left != null) part.left = old.left;
         });
       });
+      // A reload without credits keeps the guessed button and the remote on it.
+      if (!parts.some(function (part) { return part.type === 'credits' || part.type === 'postcredits'; }))
+        parts = parts.concat(state.parts.filter(function (part) { return part.guess; }));
       state.parts = parts;
     }
     function roundedDuration(seconds) { return Math.round(seconds * 10) / 10; }
-    function inside(part, video) {
+    function fits(part, video) {
       if (!video || !isFinite(video.currentTime) || !isFinite(video.duration) || !(video.duration > 0)) return false;
       var tail = part.type === 'credits';
       // Credits may end at the rounded duration sent to the server. Keep seek targets strict.
       if (part.end > video.duration && !(tail && (part.end === END || part.end === roundedDuration(video.duration)))) return false;
-      if (tail ? part.start < video.duration / 2 : part.end - part.start > video.duration / 2) return false;
-      return video.currentTime >= part.start && video.currentTime < part.end;
+      return tail ? part.start >= video.duration / 2 && part.start < video.duration : part.end - part.start <= video.duration / 2;
+    }
+    function within(part, video) { return video.currentTime >= part.start && video.currentTime < part.end; }
+    function inside(part, video) { return fits(part, video) && within(part, video); }
+    // Nobody marked the credits: offer the next episode for the last TAIL seconds. A GST playlist
+    // grows while it encodes, so its end counts only after the length has stood still for a while.
+    function guessTail(state, video) {
+      if (!video) return;
+      var length = video.duration, now = Date.now();
+      // The end of a stream can trim its length a little: that is not growth.
+      if (length < state.length && length >= state.length - 2) state.length = length;
+      if (!(Math.abs(state.length - length) <= 0.5)) {
+        state.length = length;
+        state.steady = now;
+        state.parts = state.parts.filter(function (part) {
+          if (part.guess && (part.dismissed || part.tucked)) state.refused.push(part);
+          return !part.guess;
+        });
+        if (prompt && prompt.part.guess) hide();
+      }
+      if (!(length >= 300) || !(video.currentTime >= length - TAIL) || now - state.steady < 30000 || pending[state.request] || !canNext()) return;
+      if (state.parts.some(function (part) {
+        return part.type === 'credits' ? fits(part, video) : part.type === 'postcredits' && video.currentTime < part.end;
+      })) return;
+      var start = roundedDuration(length - TAIL);
+      var guess = {type: 'credits', start: start, end: END, guess: true};
+      state.refused.forEach(function (old) {
+        if (old.type !== 'credits' || old.end <= start) return;
+        if (old.dismissed) guess.dismissed = true;
+        if (old.tucked) guess.tucked = true;
+      });
+      state.parts.push(guess);
     }
     function trusted(part, video) { return part.trusted && Math.abs(part.duration - video.duration) <= 2; }
     function autoEnabled(state) {
@@ -475,7 +540,7 @@
       p.at = now;
       if (p.paused !== paused) { p.paused = paused; p.button.toggleClass('homelab-intro--paused', paused); }
       // Taking the remote back closes the panel, so wait for one opened by mouse or touch.
-      if (p.part.left <= 0 && !panelOpen()) return tuck();
+      if (p.part.left <= 0 && !panelOpen()) return tuck('expired');
       p.clock = setTimeout(function () { expire(p); }, p.part.left > 0 ? Math.min(p.part.left, 200) : 200);
     }
     // New timings or a seek back must not start a refused countdown again.
@@ -484,6 +549,7 @@
       if (prompt !== p) return;
       if (!valid(p) || (p.scene && (V.video().currentTime >= p.to || !trusted(p.scene, V.video())))) return hide();
       if (p.timer) return refuseAuto(p);
+      logPrompt(p.state, p.part, p.due ? 'auto' : 'pressed');
       dismiss();
       if (p.next) { if (canNext()) L.PlayerPlaylist.next(); }
       else V.to(p.to);
@@ -494,15 +560,19 @@
       var video = V.video();
       if (controller() !== control || !trusted(p.part, video) || video.paused || video.seeking || !autoEnabled(p.state)) return refuseAuto(p);
       var left = p.deadline - Date.now();
-      if (left <= 0) { p.timer = null; return activate(p); }
+      if (left <= 0) { p.timer = null; p.due = true; return activate(p); }
       p.text.text('Автопропуск через ' + Math.ceil(left / 1000) + ' с · Отменить');
       p.timer = setTimeout(function () { countdown(p); }, Math.min(left, 1000));
     }
     function draw(state, dockOnly) {
       if (!$ || !L.Player.render || !V.video || !V.to) return hide();
       var video = V.video(), part = state.parts.find(function (p) {
-        return !p.dismissed && p.type !== 'postcredits' && inside(p, video);
+        if (p.dismissed || p.type === 'postcredits' || !video || !within(p, video)) return false;
+        if (fits(p, video)) return true;
+        logMissed(state, p, 'length');
+        return false;
       });
+      if (part && !live(state)) logMissed(state, part, 'off');
       if (!part || !live(state)) return hide();
       var where = controller(), docked = panelOpen() && beside(where) && (part.tucked || where !== 'player');
       // The same segment from reloaded timings keeps its button and the remote on it.
@@ -511,7 +581,10 @@
       if (prompt && prompt.part === part && (!prompt.scene || video.currentTime < prompt.to) &&
           (where === control || prompt.docked === docked)) return;
       hide();
-      if (!docked && (dockOnly || part.tucked || controller() !== 'player')) return;
+      if (!docked && (dockOnly || part.tucked || controller() !== 'player')) {
+        if (!dockOnly && !part.tucked) logMissed(state, part, 'menu ' + controller());
+        return;
+      }
       var label = part.type === 'intro' ? 'Пропустить заставку' : 'Пропустить повтор', to = part.end, next = false;
       if (part.type === 'credits') {
         var scene = state.parts.find(function (p) {
@@ -520,12 +593,13 @@
         if (scene && scene.start <= video.currentTime) return;
         if (scene) { label = 'Сцена после титров'; to = scene.start; }
         else if (canNext()) { label = 'Следующая серия'; next = true; }
-        else return;
+        else return logMissed(state, part, 'no next episode');
       }
       var button = $('<button type="button" class="homelab-intro' + (docked ? ' homelab-intro--docked' : '') + ' selector"></button>').appendTo(L.Player.render());
       var text = $('<span class="homelab-intro__text"></span>').appendTo(button);
       var p = prompt = {state: state, button: button, text: text, docked: docked, paused: false, part: part, label: label, next: next, to: to, scene: scene};
       button.on('hover:enter', function () { activate(p); });
+      logPrompt(state, part, 'shown');
       if (docked) return manual(p);
       var auto = !part.manual && part.type !== 'credits' && trusted(part, video) && autoEnabled(state);
       if (!auto) manual(p);
@@ -580,6 +654,7 @@
         if (state.provider) {
           state.duration = event.duration;
           setParts(state, providerParts(state.provider, event.duration));
+          logTimings(state, 'source');
         } else if (first || !grown) load(state, roundedDuration(event.duration));
         else {
           state.duration = roundedDuration(event.duration);
@@ -589,6 +664,7 @@
           }, GROWTH);
         }
       }
+      guessTail(state, V.video && V.video());
       if (state.parts.length) draw(state);
     });
     if (V && V.listener && typeof V.listener.follow === 'function') V.listener.follow('error', function (event) {
@@ -618,7 +694,7 @@
       var item = target(data), owner = scope(), imported = restore();
       cancelSession(item);
       if (!item) return;
-      active = {work: data, item: item, owner: owner, reserve: !!data.url_reserve, parts: [], refused: [], provider: imported && imported.work === data && imported.original === data.segments ? data.segments : null};
+      active = {work: data, item: item, owner: owner, reserve: !!data.url_reserve, parts: [], refused: [], logged: {}, provider: imported && imported.work === data && imported.original === data.segments ? data.segments : null};
       if (!active.provider && usable(data.segments)) active.duration = 0; // Native-only provider in unsupported players.
       else if (!active.provider && !aggregateBase()) load(active, 0);
       bindAudio();

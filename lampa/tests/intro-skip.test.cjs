@@ -14,7 +14,7 @@ function bus() {
 
 function lampa(t, answers = {}, sync, operations = false) {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
-  const events = bus(), requests = [], plays = [], loading = [];
+  const events = bus(), journal = [], requests = [], plays = [], loading = [];
   let playlist = [], current, audioPhase;
   const video = {currentTime: 0, duration: 1500}, seeks = [], buttons = [], settings = [], stored = {};
   let controller = 'player', focused, panel = false;
@@ -36,7 +36,7 @@ function lampa(t, answers = {}, sync, operations = false) {
     SettingsApi: {addParam: param => settings.push(param)},
     Storage: {get: key => stored[key], set(key, value) { stored[key] = value; }},
     PlayerVideo: {listener: bus(), video: () => video, to: n => seeks.push(n)},
-    HomelabGstAudio: {subscribe(fn) { audioPhase = fn; }},
+    HomelabGstAudio: {subscribe(fn) { audioPhase = fn; }, report: (e, fields) => journal.push({e, ...fields})},
     Player: {render: () => ({}), listener: events, playdata: () => current, play(data) {
       let run = true;
       events.send('create', {data, abort: () => { run = false; }});
@@ -53,18 +53,18 @@ function lampa(t, answers = {}, sync, operations = false) {
   };
   Object.assign(L.Controller, {player: {toggle: () => L.PlayerPanel.hide()},
     player_panel: {up: () => L.Controller.toggle('player_rewind')}, player_rewind: {up: () => L.Controller.toggle('player'), down: () => L.Controller.toggle('player_panel')}});
-  const signals = [], stall = {on: false};
+  const signals = [], stall = {on: false}, h404 = {on: false};
   const window = {jQuery, Lampa: L, HomelabSync: sync, AbortController, fetch(url, options) {
     signals.push(options.signal);
     requests.push(url);
     const host = Object.keys(answers).find(prefix => url.startsWith(prefix));
     const body = host ? answers[host] : null;
-    return Promise.resolve({ok: !!body, json: () => Promise.resolve(typeof body === 'function' ? body(url) : body)});
+    return Promise.resolve({ok: !!body, status: body ? 200 : h404.on ? 404 : 500, json: () => Promise.resolve(typeof body === 'function' ? body(url) : body)});
   }};
   if (operations) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../config/lampainit-invc.js'), 'utf8'),
     {window, Lampa: L, setTimeout, clearTimeout});
   vm.runInNewContext(source, {window, Lampa: L, AbortController, setTimeout, clearTimeout, Date, Promise, Object, Array, Math, isFinite, JSON});
-  return {L, window, video, seeks, settings, stored, jQuery, button: () => buttons.find(b => !b.removed),
+  return {L, window, journal, h404, video, seeks, settings, stored, jQuery, button: () => buttons.find(b => !b.removed),
     time(current, duration = 1500) {
       Object.assign(video, {currentTime: current, duration});
       L.PlayerVideo.listener.send('timeupdate', {current, duration});
@@ -825,4 +825,130 @@ test('the prompt does not close a panel opened by mouse', async t => {
   h.run(3000); h.L.PlayerPanel.show(true); h.run(5000);
   assert.ok(h.button()); assert.ok(h.L.PlayerPanel.visibleStatus());
   h.L.PlayerPanel.hide(); h.run(300); assert.equal(h.button(), undefined);
+});
+
+async function unmarked(t, answers = {}, episode = 1) {
+  const h = lampa(t, answers);
+  h.L.Player.play({url: 'tail-' + episode, card: show, season: 1, episode});
+  h.setPlaylist([{}, {}]);
+  h.time(10);
+  for (let i = 0; i < 6; i++) await flush();
+  h.run(31000);
+  return h;
+}
+
+test('without marked credits the next episode is offered for the last 30 seconds', async t => {
+  const h = await unmarked(t, {[INTRODB]: {intro: [{start_ms: 100000, end_ms: 160000}]}});
+  h.time(1469); assert.equal(h.button(), undefined);
+  h.time(1471); assert.match(h.button().label, /Следующая серия/);
+  assert.equal(h.button().strip, undefined, 'it has no timer');
+  h.run(9000); assert.deepEqual(h.seeks, [], 'it never acts by itself');
+  h.button()['hover:enter'](); assert.deepEqual(h.seeks, ['next']);
+});
+
+test('a guessed end waits for a growing playlist to stop and respects a refusal', async t => {
+  const h = await unmarked(t);
+  h.time(1590, 1600); assert.equal(h.button(), undefined, 'the length has just changed');
+  h.run(1000); h.time(1591, 1600); assert.equal(h.button(), undefined);
+  h.video.paused = true; h.run(30000); h.video.paused = false;
+  for (let i = 0; i < 6; i++) await flush();
+  h.time(1592, 1600); assert.match(h.button().label, /Следующая серия/);
+  h.time(1592, 1900); assert.equal(h.button(), undefined, 'a longer video takes the button away');
+  h.video.paused = true; h.run(31000); h.video.paused = false;
+  for (let i = 0; i < 6; i++) await flush();
+  h.time(1880, 1900); h.L.Controller.homelab_intro.back();
+  h.time(1885, 1900); assert.equal(h.button(), undefined);
+  h.time(1885, 1901); h.video.paused = true; h.run(31000); h.video.paused = false;
+  h.time(1886, 1901); assert.equal(h.button(), undefined, 'a refusal outlives a change of length');
+});
+
+test('marked credits get no guessed button after them', async t => {
+  const h = await unmarked(t, {[INTRODB]: {credits: [{start_ms: 1400000, end_ms: 1460000}]}});
+  h.time(1480); assert.equal(h.button(), undefined, 'the credits are over, a scene may follow');
+});
+
+test('a short clip gets no guessed button', async t => {
+  const h = await unmarked(t);
+  h.time(195, 200); h.video.paused = true; h.run(31000); h.time(196, 200);
+  assert.equal(h.button(), undefined);
+});
+
+test('the last episode gets no guessed button', async t => {
+  const h = await unmarked(t);
+  h.setPlaylist([{}]); h.time(1480);
+  assert.equal(h.button(), undefined);
+});
+
+test('credits that do not fit this cut leave room for the guessed button', async t => {
+  const h = await unmarked(t, {[INTRODB]: {credits: [{start_ms: 1480000, end_ms: 1620000}]}});
+  h.time(1485); assert.match(h.button().label, /Следующая серия/);
+  assert.deepEqual(h.journal.filter(x => x.e === 'skip-prompt').map(x => [x.start, x.guess, x.how]), [[1470, true, 'shown']]);
+});
+
+test('the journal names the timings, every prompt and why a button is missing', async t => {
+  const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 100000, end_ms: 160000}, {start_ms: 200000, end_ms: 260000}], credits: [{start_ms: 1400000, end_ms: null}]}});
+  h.L.Player.play({url: 'journal', card: show, season: 1, episode: 4});
+  h.time(10); for (let i = 0; i < 6; i++) await flush();
+  h.time(101); h.time(102); h.button()['hover:enter']();
+  h.L.Controller.toggle('select'); h.time(201); h.time(202);
+  h.L.Controller.toggle('player'); h.time(203); h.run(7000);
+  h.time(1450);
+  assert.deepEqual(h.journal.map(({e, id, season, episode, ...rest}) => [e, id, season, episode, Object.values(rest).filter(x => x !== undefined).join(' ')]), [
+    ['skip-timings', 1429, 1, 4, 'TheIntroDB intro 100-160, intro 200-260, credits 1400-end 0'],
+    ['skip-prompt', 1429, 1, 4, 'intro 100 shown'], ['skip-prompt', 1429, 1, 4, 'intro 100 pressed'],
+    ['skip-missed', 1429, 1, 4, 'intro 200 menu select'],
+    ['skip-prompt', 1429, 1, 4, 'intro 200 shown'], ['skip-prompt', 1429, 1, 4, 'intro 200 expired'],
+    ['skip-missed', 1429, 1, 4, 'credits 1400 no next episode'],
+  ]);
+});
+
+test('the journal tells an unknown episode from a database that did not answer', async t => {
+  const h = lampa(t);
+  for (const [episode, unknown, from] of [[1, true, 'nobody'], [2, false, 'failed']]) {
+    h.h404.on = unknown;
+    h.L.Player.play({url: 'v' + episode, card: show, season: 1, episode});
+    h.time(10); for (let i = 0; i < 8; i++) await flush();
+    assert.deepEqual([h.journal.at(-1).from, h.journal.at(-1).parts], [from, 'none']);
+  }
+});
+
+test('the journal names the database behind every server segment', async t => {
+  const h = aggregate(t, {segments: [{type: 'intro', start: 0, end: 86, source: 'SkipDB'}, {type: 'credits', start: 1400, end: 1500, source: 'AniSkip'}]});
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(h.journal[0].parts, 'intro 0-86 SkipDB, credits 1400-1500 AniSkip');
+});
+
+test('a reporter that throws does not break the button', async t => {
+  const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 100000, end_ms: 160000}]}});
+  h.L.HomelabGstAudio.report = () => { throw new Error('broken'); };
+  h.L.Player.play({url: 'v', card: show, season: 1, episode: 1});
+  h.time(10); for (let i = 0; i < 6; i++) await flush();
+  h.time(101); assert.ok(h.button().strip);
+  assert.equal(h.L.Controller.enabled().name, 'homelab_intro');
+});
+
+test('an empty reload near the end keeps the guessed button or its absence', async t => {
+  for (const hidden of [false, true]) {
+    await t.test(hidden ? 'hidden' : 'shown', async t => {
+      const h = aggregate(t, {segments: []});
+      h.h404.on = true;
+      h.setPlaylist([{}, {}]); h.time(1400);
+      h.video.paused = true; h.run(5000);
+      for (let i = 0; i < 8; i++) await flush();
+      h.run(26000); h.time(1475);
+      const button = h.button(); assert.ok(button);
+      if (hidden) h.L.Controller.homelab_intro.left();
+      h.run(10000); for (let i = 0; i < 8; i++) await flush();
+      h.time(1480);
+      assert.equal(h.button(), hidden ? undefined : button);
+      assert.ok(h.requests.filter(url => url.startsWith(endpoint)).length > 1, 'it was asked again');
+    });
+  }
+});
+
+test('a slightly trimmed length keeps the guessed button', async t => {
+  const h = await unmarked(t);
+  h.time(1471); const button = h.button(); assert.ok(button);
+  h.time(1472, 1499.2); assert.equal(h.button(), button);
+  h.time(1473, 1498.6); assert.equal(h.button(), button);
 });

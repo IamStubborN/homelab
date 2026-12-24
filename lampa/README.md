@@ -358,6 +358,19 @@ lasts, opening the player panel brings it back without a timer, one step above
 the timeline. Back refuses it for the rest of the segment. The next-episode and
 post-credits prompts have no timer and never act without a press.
 
+When nobody marked the credits, or the marks do not fit this cut, the next-episode
+prompt appears for the last 30 seconds. The video length must have stood still for
+30 seconds first, because a GST playlist grows while it encodes. Videos under five
+minutes and the last playlist item get no such prompt.
+
+The player journal (`docker logs lampa-media`) explains each button: `skip-timings`
+lists the segments and who supplied them (`nobody`: no database knows the episode,
+`failed`: one of them did not answer), `skip-prompt` tells what happened to a
+button (`shown`, `pressed`, `auto`, `hidden`, `refused`, `expired`; `guess` marks the
+30-second one) and `skip-missed` why a segment had none (`length`: it does not fit
+this cut or the length known so far, `menu …`: something else held the remote, `no next episode`, `off`). These
+lines carry the TMDB id, season and episode, and need the audio plugin's reporter.
+
 The authenticated `/homelab-sync/timings` endpoint caches up to 512
 lookups across devices using SkipDB, IntroDB.app and AniSkip with ani.zip
 mapping. TheIntroDB stays client-side. External lookups can disclose title

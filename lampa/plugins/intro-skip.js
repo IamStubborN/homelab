@@ -2,7 +2,7 @@
   'use strict';
   // Use one overlay for provider and community timestamps, including late arrivals.
   if (window.homelabIntroSkip) return;
-  var TIMEOUT = 6000, RETRY = 30000, GROWTH = 15000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400;
+  var TIMEOUT = 6000, SHOWN = 6000, RETRY = 30000, GROWTH = 15000, HIT = 12 * 3600 * 1000, MISS = 6 * 3600 * 1000, LIMIT = 300, END = 86400;
   var INTRODB = 'https://api.theintrodb.org/v2/media', SKIPDB = 'https://api.skipdb.tv/api/segments', ANIZIP = 'https://api.ani.zip/mappings', ANISKIP = 'https://api.aniskip.com/v2/skip-times/';
 
   function install() {
@@ -14,7 +14,7 @@
     var monitor = boot && boot.monitor && boot.monitor('intro-skip');
     if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
     var prefetch = null, active = null;
-    window.homelabIntroSkip = {version: 4, lookup: lookup, cache: cache};
+    window.homelabIntroSkip = {version: 5, lookup: lookup, cache: cache};
 
     function tmdbId(card) {
       if (!card || typeof card !== 'object') return 0;
@@ -286,20 +286,47 @@
       '.player-panel__timeline-segment--homelab{background:#a5d15f}' +
       '.homelab-intro{position:absolute;z-index:10;right:4%;bottom:18%;max-width:92%;min-height:44px;padding:.82em 1.24em;' +
       'border:1px solid rgba(255,255,255,.32);border-radius:.52em;font:inherit;font-weight:700;background:#20232b;color:#fff;' +
-      'box-shadow:0 .3em 1.3em rgba(9,14,22,.55);cursor:pointer}' +
-      '.homelab-intro.focus,.homelab-intro:hover{background:#fbfaf7;color:#121419}' +
+      'box-shadow:0 .3em 1.3em rgba(9,14,22,.55);cursor:pointer;overflow:hidden;opacity:.92;' +
+      '-webkit-transform-origin:right bottom;transform-origin:right bottom;-webkit-transition:-webkit-transform .15s,bottom .3s;transition:transform .15s,bottom .3s}' +
+      '.homelab-intro.focus,.homelab-intro:hover{background:#fbfaf7;color:#121419;opacity:1;-webkit-transform:scale(1.08);transform:scale(1.08)}' +
+      // Above the open player panel, where Lampa puts its own skip button.
+      '.player--panel-visible .homelab-intro{bottom:12em}' +
+      '.homelab-intro__text{position:relative}' +
+      '.homelab-intro__time{position:absolute;left:0;top:0;width:100%;height:100%;background:currentColor;opacity:.24;pointer-events:none;' +
+      '-webkit-transform-origin:left center;transform-origin:left center;-webkit-animation:homelab-intro-time 6s linear both;animation:homelab-intro-time 6s linear both}' +
+      '.homelab-intro--paused .homelab-intro__time{-webkit-animation-play-state:paused;animation-play-state:paused}' +
+      '@-webkit-keyframes homelab-intro-time{from{-webkit-transform:scaleX(1)}to{-webkit-transform:scaleX(0)}}' +
+      '@keyframes homelab-intro-time{from{transform:scaleX(1)}to{transform:scaleX(0)}}' +
       '</style>').appendTo('head');
     function controller() { return C && C.enabled && (C.enabled() || {}).name; }
     function dismiss() {
       if (prompt) prompt.part.dismissed = true;
       hide();
     }
+    // Out of the way, not refused: the open player panel brings it back.
+    function tuck() {
+      if (prompt) prompt.part.tucked = true;
+      hide();
+    }
     function forward(command) {
       return function (event) {
-        dismiss();
+        tuck();
         if (controller() === 'player') C.trigger(command, event);
       };
     }
+    // Pausing keeps the prompt and stops its time.
+    function playback(command) {
+      var leave = forward(command);
+      return function (event) {
+        if (typeof V[command] !== 'function') return leave(event);
+        V[command]();
+      };
+    }
+    function panelOpen() {
+      var panel = L.PlayerPanel;
+      return !!(panel && panel.visibleStatus && panel.visibleStatus());
+    }
+    function beside(name) { return name === 'player' || name === 'player_panel' || name === 'player_rewind' || name === 'player_footer'; }
     if (C && C.add) C.add(control, {
       toggle: function () {
         if (!prompt) return;
@@ -307,27 +334,54 @@
         C.collectionSet(root);
         C.collectionFocus(prompt.button[0], root);
       },
-      gone: function () {
+      gone: function (to) {
         if (!prompt) return;
         prompt.part.manual = true;
+        if (prompt.docked && beside(to)) return prompt.button.removeClass('focus');
+        prompt.part.left = null;
         prompt.state.returnFocus = true;
         hide(true);
       },
-      pause: forward('pause'), playpause: forward('playpause'), play: forward('play'), stop: forward('stop'),
+      pause: playback('pause'), playpause: playback('playpause'), play: playback('play'), stop: forward('stop'),
       rewindBack: forward('rewindBack'), rewindForward: forward('rewindForward'),
-      back: dismiss, left: dismiss, right: dismiss,
-      up: function () { dismiss(); L.PlayerPanel.toggle(); },
-      down: function () { dismiss(); L.PlayerPanel.toggle(); }
+      back: dismiss, left: tuck, right: tuck,
+      up: function () {
+        var docked = prompt && prompt.docked;
+        tuck();
+        if (!docked) L.PlayerPanel.toggle();
+      },
+      down: function () { tuck(); L.PlayerPanel.toggle(); }
     });
-    // A paused video may never emit another timeupdate after a menu closes.
+    // Lampa leaves the panel upwards to its own skip button only, so lead it to this one.
+    function reach(name) {
+      var api = (C.enabled() || {}).controller;
+      if (!api || api.homelabIntro || typeof api.up !== 'function') return;
+      var up = api.up;
+      api.homelabIntro = true;
+      api.up = function () {
+        if (prompt && prompt.docked && (name === 'player_rewind' || L.PlayerPanel.render().hasClass('panel--norewind'))) return C.toggle(control);
+        return up.apply(this, arguments);
+      };
+    }
     if (C && C.listener && C.listener.follow) C.listener.follow('toggle', function (event) {
-      if (event.name !== 'player' || !active || !active.returnFocus) return;
-      active.returnFocus = false;
-      draw(active);
+      if (event.name === 'player_rewind' || event.name === 'player_panel') reach(event.name);
+      if (!active) return;
+      if (prompt && prompt.docked && event.name !== control && !beside(event.name)) hide(true);
+      // A paused video may never emit another timeupdate after a menu closes.
+      if (event.name === 'player' && active.returnFocus) {
+        active.returnFocus = false;
+        draw(active);
+      } else if (event.name !== 'player' && beside(event.name)) draw(active, true);
+    });
+    if (L.PlayerPanel && L.PlayerPanel.listener && L.PlayerPanel.listener.follow) L.PlayerPanel.listener.follow('visible', function (event) {
+      if (!active) return;
+      if (event.status) draw(active, true);
+      else if (prompt && prompt.docked) hide();
     });
     function hide(leaving) {
       if (!prompt) return;
       clearTimeout(prompt.timer);
+      clearTimeout(prompt.clock);
       prompt.button.remove();
       prompt = null;
       if (!leaving && controller() === control) C.toggle('player');
@@ -360,12 +414,14 @@
     }
     // New timings for the same playback must not bring back what the viewer refused.
     function setParts(state, parts) {
-      state.refused = state.refused.concat(state.parts.filter(function (part) { return part.dismissed || part.manual; }));
+      state.refused = state.refused.concat(state.parts.filter(function (part) { return part.dismissed || part.manual || part.tucked || part.left != null; }));
       parts.forEach(function (part) {
         state.refused.forEach(function (old) {
           if (old.type !== part.type || old.start >= part.end || part.start >= old.end) return;
           if (old.dismissed) part.dismissed = true;
           if (old.manual) part.manual = true;
+          if (old.tucked) part.tucked = true;
+          if (old.left != null) part.left = old.left;
         });
       });
       state.parts = parts;
@@ -394,12 +450,40 @@
     function manual(p) {
       clearTimeout(p.timer);
       p.timer = null;
-      p.button.text(p.label);
+      p.text.text(p.label);
+      if (p.docked || p.part.type === 'credits') return;
+      if (p.part.left == null) p.part.left = SHOWN;
+      p.at = p.moved = Date.now();
+      strip(p, SHOWN, p.part.left);
+      expire(p);
     }
+    // The strip shrinks from right to left over the button.
+    function strip(p, total, left) {
+      if (p.strip) p.strip.remove();
+      var delay = (left - total) / 1000 + 's', length = total / 1000 + 's';
+      p.strip = $('<span class="homelab-intro__time" style="-webkit-animation-duration:' + length + ';animation-duration:' + length +
+        ';-webkit-animation-delay:' + delay + ';animation-delay:' + delay + '"></span>').appendTo(p.button);
+    }
+    function expire(p) {
+      if (prompt !== p) return;
+      if (!valid(p)) return hide();
+      // Only playback counts: a stalled stream is not paused, its time just stands still.
+      var now = Date.now(), video = V.video();
+      if (p.seen !== video.currentTime) { p.seen = video.currentTime; p.moved = now; }
+      var paused = !!(video.paused || video.seeking || now - p.moved > 500);
+      if (!p.paused && !paused) p.part.left -= now - p.at;
+      p.at = now;
+      if (p.paused !== paused) { p.paused = paused; p.button.toggleClass('homelab-intro--paused', paused); }
+      // Taking the remote back closes the panel, so wait for one opened by mouse or touch.
+      if (p.part.left <= 0 && !panelOpen()) return tuck();
+      p.clock = setTimeout(function () { expire(p); }, p.part.left > 0 ? Math.min(p.part.left, 200) : 200);
+    }
+    // New timings or a seek back must not start a refused countdown again.
+    function refuseAuto(p) { p.part.manual = true; manual(p); }
     function activate(p) {
       if (prompt !== p) return;
       if (!valid(p) || (p.scene && (V.video().currentTime >= p.to || !trusted(p.scene, V.video())))) return hide();
-      if (p.timer) return manual(p);
+      if (p.timer) return refuseAuto(p);
       dismiss();
       if (p.next) { if (canNext()) L.PlayerPlaylist.next(); }
       else V.to(p.to);
@@ -408,21 +492,26 @@
       if (prompt !== p) return;
       if (!valid(p)) return hide();
       var video = V.video();
-      if (controller() !== control || !trusted(p.part, video) || video.paused || video.seeking || !autoEnabled(p.state)) return manual(p);
+      if (controller() !== control || !trusted(p.part, video) || video.paused || video.seeking || !autoEnabled(p.state)) return refuseAuto(p);
       var left = p.deadline - Date.now();
       if (left <= 0) { p.timer = null; return activate(p); }
-      p.button.text('Отменить пропуск · ' + Math.ceil(left / 1000) + ' с');
+      p.text.text('Автопропуск через ' + Math.ceil(left / 1000) + ' с · Отменить');
       p.timer = setTimeout(function () { countdown(p); }, Math.min(left, 1000));
     }
-    function draw(state) {
+    function draw(state, dockOnly) {
       if (!$ || !L.Player.render || !V.video || !V.to) return hide();
       var video = V.video(), part = state.parts.find(function (p) {
         return !p.dismissed && p.type !== 'postcredits' && inside(p, video);
       });
       if (!part || !live(state)) return hide();
-      if (prompt && prompt.part === part && (!prompt.scene || video.currentTime < prompt.to)) return;
+      var where = controller(), docked = panelOpen() && beside(where) && (part.tucked || where !== 'player');
+      // The same segment from reloaded timings keeps its button and the remote on it.
+      if (prompt && part.type !== 'credits' && prompt.part.type === part.type &&
+          prompt.part.start === part.start && prompt.part.end === part.end) prompt.part = part;
+      if (prompt && prompt.part === part && (!prompt.scene || video.currentTime < prompt.to) &&
+          (where === control || prompt.docked === docked)) return;
       hide();
-      if (controller() !== 'player') return;
+      if (!docked && (dockOnly || part.tucked || controller() !== 'player')) return;
       var label = part.type === 'intro' ? 'Пропустить заставку' : 'Пропустить повтор', to = part.end, next = false;
       if (part.type === 'credits') {
         var scene = state.parts.find(function (p) {
@@ -433,13 +522,17 @@
         else if (canNext()) { label = 'Следующая серия'; next = true; }
         else return;
       }
-      var button = $('<button type="button" class="homelab-intro selector"></button>').appendTo(L.Player.render());
-      var p = prompt = {state: state, button: button, part: part, label: label, next: next, to: to, scene: scene};
+      var button = $('<button type="button" class="homelab-intro' + (docked ? ' homelab-intro--docked' : '') + ' selector"></button>').appendTo(L.Player.render());
+      var text = $('<span class="homelab-intro__text"></span>').appendTo(button);
+      var p = prompt = {state: state, button: button, text: text, docked: docked, paused: false, part: part, label: label, next: next, to: to, scene: scene};
       button.on('hover:enter', function () { activate(p); });
-      manual(p);
+      if (docked) return manual(p);
+      var auto = !part.manual && part.type !== 'credits' && trusted(part, video) && autoEnabled(state);
+      if (!auto) manual(p);
       C.toggle(control);
-      if (!part.manual && part.type !== 'credits' && trusted(part, video) && autoEnabled(state)) {
+      if (auto && prompt === p) {
         p.deadline = Date.now() + 3000;
+        strip(p, 3000, 3000);
         countdown(p);
       }
     }

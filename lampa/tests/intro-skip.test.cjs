@@ -17,10 +17,14 @@ function lampa(t, answers = {}, sync, operations = false) {
   const events = bus(), requests = [], plays = [], loading = [];
   let playlist = [], current, audioPhase;
   const video = {currentTime: 0, duration: 1500}, seeks = [], buttons = [], settings = [], stored = {};
-  let controller = 'player';
+  let controller = 'player', focused, panel = false;
   function jQuery(markup) {
-    const node = {0: {}, length: 1, appendTo() { if (markup.includes('<button')) buttons.push(this); return this; },
-      remove() { this.removed = true; }, text(label) { this.label = label; return this; },
+    const node = {0: {}, length: 1, classes: new Set((/class="([^"]*)"/.exec(markup) || ['', ''])[1].split(' ')),
+      appendTo(parent) { if (markup.includes('<button')) buttons.push(this); this.parent = parent; if (markup.includes('__time')) parent.strip = this; return this; },
+      remove() { this.removed = true; if (this.parent?.strip === this) this.parent.strip = undefined; },
+      text(label) { this.label = label; if (this.parent) this.parent.label = label; return this; },
+      hasClass(name) { return this.classes.has(name); }, removeClass(name) { this.classes.delete(name); return this; },
+      toggleClass(name, on) { this.classes[on ? 'add' : 'delete'](name); return this; }, markup,
       on(name, fn) { this[name] = fn; return this; }};
     return node;
   }
@@ -28,7 +32,7 @@ function lampa(t, answers = {}, sync, operations = false) {
     Utils: {hash: value => value === 'alpha' ? '1' : '2'},
     Controller: {listener: bus(), enabled: () => ({name: controller, controller: L.Controller[controller]}),
       trigger(command) { this[controller]?.[command]?.(); }, add(name, api) { this[name] = api; },
-      toggle(name) { this[controller]?.gone?.(name); controller = name; this[name]?.toggle?.(); this.listener.send('toggle', {name}); }, collectionSet() {}, collectionFocus() {}},
+      toggle(name) { this[controller]?.gone?.(name); controller = name; this[name]?.toggle?.(); this.listener.send('toggle', {name}); }, collectionSet() {}, collectionFocus(node) { focused = node; }},
     SettingsApi: {addParam: param => settings.push(param)},
     Storage: {get: key => stored[key], set(key, value) { stored[key] = value; }},
     PlayerVideo: {listener: bus(), video: () => video, to: n => seeks.push(n)},
@@ -42,9 +46,14 @@ function lampa(t, answers = {}, sync, operations = false) {
       plays.push(JSON.parse(JSON.stringify(data.segments || null)));
     }},
     PlayerPlaylist: {get: () => playlist, canNext: () => playlist.length > 1, next: () => seeks.push('next')},
+    PlayerPanel: {listener: bus(), render: () => ({hasClass: () => false}), visibleStatus: () => panel,
+      show(status) { panel = status; this.listener.send('visible', {status}); }, hide() { this.show(false); },
+      toggle() { this.show(true); L.Controller.toggle('player_panel'); }},
     Loading: {start(cancel) { loading.push('start'); L.cancel = cancel; }, stop() { loading.push('stop'); }},
   };
-  const signals = [];
+  Object.assign(L.Controller, {player: {toggle: () => L.PlayerPanel.hide()},
+    player_panel: {up: () => L.Controller.toggle('player_rewind')}, player_rewind: {up: () => L.Controller.toggle('player'), down: () => L.Controller.toggle('player_panel')}});
+  const signals = [], stall = {on: false};
   const window = {jQuery, Lampa: L, HomelabSync: sync, AbortController, fetch(url, options) {
     signals.push(options.signal);
     requests.push(url);
@@ -59,7 +68,9 @@ function lampa(t, answers = {}, sync, operations = false) {
     time(current, duration = 1500) {
       Object.assign(video, {currentTime: current, duration});
       L.PlayerVideo.listener.send('timeupdate', {current, duration});
-    }, requests, signals, plays, loading, phase: type => audioPhase?.({type, work: current}), setPlaylist: list => { playlist = list; }};
+    }, run(ms) { // Date and the picture must move with every timer.
+      for (; ms > 0; ms -= 100) { if (!video.paused && !stall.on) video.currentTime += 0.1; t.mock.timers.tick(100); }
+    }, stalled: stall, requests, signals, plays, loading, phase: type => audioPhase?.({type, work: current}), setPlaylist: list => { playlist = list; }};
 }
 
 const show = {id: 1429, name: 'Fictional Show', original_name: 'Fictional Show', genre_ids: [16], original_language: 'ja'};
@@ -331,7 +342,7 @@ test('the aggregate request uses the actual cut and waits three seconds before s
   await flush();
   assert.equal(h.requests.length, 1);
   assert.match(h.requests[0], /timings\?uid=u1&id=1429&season=1&episode=1&anime=1&imdb=tt0000001&duration=1500/);
-  assert.match(h.button().label, /Отменить.*3/);
+  assert.match(h.button().label, /Автопропуск через 3 с.*Отменить/);
   t.mock.timers.tick(2999); assert.deepEqual(h.seeks, []);
   t.mock.timers.tick(1); assert.deepEqual(h.seeks, [80]);
   assert.equal(h.button(), undefined);
@@ -445,7 +456,7 @@ for (const command of ['pause', 'playpause', 'play', 'stop', 'rewindBack', 'rewi
   for (const auto of [true, false]) test('overlay delegates ' + command + ' to player with auto=' + auto, async t => {
     const h = aggregate(t, {}, auto);
     let count = 0;
-    h.L.Controller.player = {[command]() { count++; }};
+    h.L.Controller.player[command] = () => { count++; };
     await flush();
     assert.ok(h.button());
     h.L.Controller.trigger(command);
@@ -489,7 +500,7 @@ for (const mode of [undefined, 'user', 'none']) test('respects provider mode ' +
 
 for (const mode of ['auto', undefined]) test('provider auto is cancellable for three seconds with mode ' + mode, t => {
   const h = provider(t, mode, !mode);
-  assert.match(h.button().label, /Отменить.*3/);
+  assert.match(h.button().label, /Автопропуск через 3 с.*Отменить/);
   t.mock.timers.tick(2999);
   assert.deepEqual(h.seeks, []);
   if (mode) h.button()['hover:enter']();
@@ -526,6 +537,7 @@ test('a growing playlist keeps manual buttons, asks again at intervals and respe
   const h = aggregate(t, {duration: 1600});
   await flush();
   assert.equal(h.button().label, 'Пропустить заставку');
+  h.video.paused = true; // The prompt's own time stands still.
   for (let duration = 1510; duration <= 1600; duration += 10) { h.time(12, duration); t.mock.timers.tick(1000); await flush(); }
   assert.equal(h.requests.length, 1, 'no request per segment');
   assert.equal(h.button().label, 'Пропустить заставку');
@@ -681,4 +693,136 @@ test('native auto, no choice and none follow their profiles through the real syn
   assert.deepEqual(h.seeks,[]);
   select(2); play();
   assert.equal(h.button(),undefined);
+});
+
+test('the prompt leaves after six seconds of playback and gives the remote back', async t => {
+  const h = aggregate(t, {}, false);
+  await flush();
+  assert.ok(h.button().strip, 'the time left is drawn on the button');
+  assert.equal(h.L.Controller.enabled().name, 'homelab_intro');
+  h.run(5900); h.time(16); assert.ok(h.button());
+  h.run(100);
+  assert.equal(h.button(), undefined);
+  assert.equal(h.L.Controller.enabled().name, 'player');
+  h.time(17); assert.equal(h.button(), undefined);
+  assert.deepEqual(h.seeks, []);
+});
+
+test('a pause stops the time of the prompt and the pause key does not dismiss it', async t => {
+  const h = aggregate(t, {}, false);
+  await flush();
+  h.L.PlayerVideo.pause = () => { h.video.paused = true; };
+  h.L.PlayerVideo.play = () => { h.video.paused = false; };
+  h.run(3000);
+  h.L.Controller.trigger('pause');
+  h.run(60000);
+  assert.ok(h.button().hasClass('homelab-intro--paused'));
+  h.L.Controller.trigger('play');
+  h.run(2500); assert.ok(h.button()); assert.ok(!h.button().hasClass('homelab-intro--paused'));
+  h.run(1000); assert.equal(h.button(), undefined);
+});
+
+for (const way of ['time', 'left', 'right', 'up', 'down']) test('after ' + way + ' the open panel brings the prompt back without time or focus', async t => {
+  const h = aggregate(t, {}, false);
+  await flush();
+  if (way === 'time') h.run(6000);
+  else h.L.Controller.trigger(way);
+  if (way !== 'up' && way !== 'down') { assert.equal(h.button(), undefined); h.L.PlayerPanel.toggle(); }
+  assert.equal(h.L.Controller.enabled().name, 'player_panel');
+  const button = h.button();
+  assert.ok(button.hasClass('homelab-intro--docked')); assert.equal(button.strip, undefined);
+  h.run(20000); h.time(30); assert.equal(h.button(), button, 'it stays while the panel is open');
+  h.L.Controller.trigger('up'); h.L.Controller.trigger('up');
+  assert.equal(h.L.Controller.enabled().name, 'homelab_intro');
+  h.L.Controller.trigger('down');
+  assert.equal(h.L.Controller.enabled().name, 'player_panel'); assert.ok(h.button());
+  h.L.Controller.toggle('player'); h.time(31);
+  assert.equal(h.button(), undefined, 'closing the panel hides it');
+  h.L.PlayerPanel.toggle(); h.L.Controller.trigger('up'); h.L.Controller.trigger('up');
+  h.button()['hover:enter'](); assert.deepEqual(h.seeks, [80]);
+  assert.equal(h.L.Controller.enabled().name, 'player');
+});
+
+test('back refuses the prompt for good, on the picture and over the panel', async t => {
+  for (const docked of [false, true]) {
+    const h = aggregate(t, {}, false);
+    await flush();
+    if (docked) { h.L.Controller.trigger('up'); h.L.Controller.trigger('up'); h.L.Controller.trigger('up'); }
+    assert.equal(h.L.Controller.enabled().name, 'homelab_intro');
+    h.L.Controller.trigger('back'); h.time(20); h.L.PlayerPanel.toggle(); h.time(21);
+    assert.equal(h.button(), undefined);
+    t.mock.timers.reset();
+  }
+});
+
+test('an intro that starts under the open panel waits there and gets its time once it closes', async t => {
+  const h = aggregate(t, {segments: [{...intro, start: 20}]}, false);
+  await flush();
+  h.L.PlayerPanel.toggle(); h.time(21);
+  assert.ok(h.button().hasClass('homelab-intro--docked'));
+  h.L.Controller.toggle('player'); h.time(22);
+  assert.ok(h.button().strip); assert.ok(!h.button().hasClass('homelab-intro--docked'));
+});
+
+test('a menu over the panel hides the prompt and the panel brings it back', async t => {
+  const h = aggregate(t, {}, false);
+  await flush(); h.L.Controller.trigger('up');
+  h.L.Controller.toggle('select'); assert.equal(h.button(), undefined);
+  h.L.Controller.toggle('player_panel'); assert.ok(h.button().hasClass('homelab-intro--docked'));
+});
+
+test('fresh timings do not restart the time of the prompt', async t => {
+  const h = aggregate(t, {duration: 1600}, false);
+  await flush();
+  h.time(11, 1600); h.run(4000); h.time(12, 1400); await flush(); h.time(12, 1400);
+  assert.ok(h.button()); h.run(2000);
+  assert.equal(h.button(), undefined);
+});
+
+test('the next episode waits for a press for as long as the credits run', async t => {
+  const h = aggregate(t, {segments: [{type: 'credits', start: 1400, end: 1500}]}, true);
+  h.setPlaylist([{}, {}]); await flush(); h.time(1410);
+  assert.equal(h.button().strip, undefined);
+  h.run(60000); h.time(1470);
+  assert.match(h.button().label, /Следующая серия/); assert.deepEqual(h.seeks, []);
+  h.L.Controller.trigger('left'); assert.equal(h.button(), undefined);
+  h.L.PlayerPanel.toggle(); h.button()['hover:enter'](); assert.deepEqual(h.seeks, ['next']);
+});
+
+test('buffering does not use up the time of the prompt', async t => {
+  const h = aggregate(t, {}, false);
+  await flush();
+  h.stalled.on = true; h.run(30000);
+  assert.ok(h.button().hasClass('homelab-intro--paused'));
+  h.stalled.on = false; h.run(4000); assert.ok(h.button());
+  h.run(3000); assert.equal(h.button(), undefined);
+});
+
+test('a refused countdown never starts again after a seek back or new timings', async t => {
+  const h = aggregate(t);
+  await flush();
+  h.button()['hover:enter']();
+  h.time(2); assert.equal(h.button(), undefined);
+  h.time(8); assert.match(h.button().label, /Пропустить/);
+  h.time(9, 1497); await flush(); h.time(9.5, 1497);
+  h.run(5000); assert.deepEqual(h.seeks, []);
+});
+
+test('reloaded timings keep the focused button over the panel', async t => {
+  const h = aggregate(t, {duration: 1600}, false);
+  await flush();
+  h.L.Controller.trigger('up'); h.L.Controller.trigger('up'); h.L.Controller.trigger('up');
+  const button = h.button();
+  h.time(12, 1600); h.run(16000); await flush();
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.button(), button);
+  assert.equal(h.L.Controller.enabled().name, 'homelab_intro');
+});
+
+test('the prompt does not close a panel opened by mouse', async t => {
+  const h = aggregate(t, {}, false);
+  await flush();
+  h.run(3000); h.L.PlayerPanel.show(true); h.run(5000);
+  assert.ok(h.button()); assert.ok(h.L.PlayerPanel.visibleStatus());
+  h.L.PlayerPanel.hide(); h.run(300); assert.equal(h.button(), undefined);
 });

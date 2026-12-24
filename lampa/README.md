@@ -351,6 +351,13 @@ An episode can have several intros, for example a title card and a title
 sequence. Each separate one gets its own prompt. An intro that lies almost
 entirely inside the recap is treated as a mislabelled recap and dropped.
 
+An intro or recap prompt takes the remote's focus and leaves after six seconds of
+playback; a strip shrinking from right to left over the button shows the time
+left, and a pause or buffering stops it. An arrow hides the prompt early. While the segment
+lasts, opening the player panel brings it back without a timer, one step above
+the timeline. Back refuses it for the rest of the segment. The next-episode and
+post-credits prompts have no timer and never act without a press.
+
 The authenticated `/homelab-sync/timings` endpoint caches up to 512
 lookups across devices using SkipDB, IntroDB.app and AniSkip with ani.zip
 mapping. TheIntroDB stays client-side. External lookups can disclose title

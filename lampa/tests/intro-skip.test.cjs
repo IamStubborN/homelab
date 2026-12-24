@@ -64,7 +64,7 @@ function lampa(t, answers = {}, sync, operations = false) {
   if (operations) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../config/lampainit-invc.js'), 'utf8'),
     {window, Lampa: L, setTimeout, clearTimeout});
   vm.runInNewContext(source, {window, Lampa: L, AbortController, setTimeout, clearTimeout, Date, Promise, Object, Array, Math, isFinite, JSON});
-  return {L, window, journal, h404, video, seeks, settings, stored, jQuery, button: () => buttons.find(b => !b.removed),
+  return {L, window, journal, h404, answers, video, seeks, settings, stored, jQuery, button: () => buttons.find(b => !b.removed),
     time(current, duration = 1500) {
       Object.assign(video, {currentTime: current, duration});
       L.PlayerVideo.listener.send('timeupdate', {current, duration});
@@ -316,6 +316,8 @@ for (const fails of [false, true]) test('HLS failure precedes native fallback to
 
 const endpoint = 'https://lampac.test/homelab-sync/timings';
 const intro = {type: 'intro', start: 5, end: 80, trusted: true};
+// Without the separate question to TheIntroDB for missing credits.
+const served = h => h.requests.filter(url => !url.startsWith(INTRODB));
 function aggregate(t, overrides = {}, auto = true, duration = 1500) {
   const values = {intro_auto: auto};
   const h = lampa(t, {[endpoint]: {version: 1, id: show.id, season: 1, episode: 1,
@@ -340,8 +342,8 @@ test('an intro from the first second is offered although the server omits zero a
 test('the aggregate request uses the actual cut and waits three seconds before seeking', async t => {
   const h = aggregate(t);
   await flush();
-  assert.equal(h.requests.length, 1);
-  assert.match(h.requests[0], /timings\?uid=u1&id=1429&season=1&episode=1&anime=1&imdb=tt0000001&duration=1500/);
+  assert.equal(served(h).length, 1);
+  assert.match(served(h)[0], /timings\?uid=u1&id=1429&season=1&episode=1&anime=1&imdb=tt0000001&duration=1500/);
   assert.match(h.button().label, /Автопропуск через 3 с.*Отменить/);
   t.mock.timers.tick(2999); assert.deepEqual(h.seeks, []);
   t.mock.timers.tick(1); assert.deepEqual(h.seeks, [80]);
@@ -374,7 +376,7 @@ for (const invalid of [{id: 20}, {season: 2}, {episode: 2}, {version: 2}, {segme
   test('ignores malformed or mismatched aggregate ' + Object.keys(invalid)[0], async t => {
     const h = aggregate(t, invalid);
     await flush(); assert.equal(h.button(), undefined);
-    assert.equal(h.requests.length, 1);
+    assert.equal(served(h).length, 1);
   });
 }
 
@@ -425,10 +427,10 @@ test('server requests wait for the real duration even on the next episode', asyn
   await flush(); assert.match(h.button().label, /Пропустить/);
   h.setPlaylist([{episode: 1, season: 1}, {episode: 2, season: 1}]);
   t.mock.timers.tick(20000); await flush();
-  assert.equal(h.requests.length, 1);
+  assert.equal(served(h).length, 1);
   h.L.Player.play({card: {...show, imdb_id: 'tt0000001'}, season: 1, episode: 2});
   h.time(10, 1612.5);
-  assert.match(h.requests[1], /episode=2&anime=1&imdb=tt0000001&duration=1612.5/);
+  assert.match(served(h)[1], /episode=2&anime=1&imdb=tt0000001&duration=1612.5/);
 });
 
 test('the aggregate resolves IMDb first and an empty response falls back to device-only TheIntroDB', async t => {
@@ -521,15 +523,15 @@ test('changing IMDb invalidates both the countdown and cached timestamps', async
   t.mock.timers.tick(3100);
   assert.deepEqual(h.seeks, []);
   h.L.Player.play(work); h.time(10);
-  assert.match(h.requests[1], /imdb=tt0000002/);
+  assert.match(served(h)[1], /imdb=tt0000002/);
 });
 
 test('a new cut with the same work gets fresh timings', async t => {
   const h = aggregate(t);
   await flush(); h.time(12, 1670);
-  t.mock.timers.tick(14999); assert.equal(h.requests.length, 1, 'the length may still be growing');
+  t.mock.timers.tick(14999); assert.equal(served(h).length, 1, 'the length may still be growing');
   t.mock.timers.tick(1); await flush();
-  assert.match(h.requests[1], /duration=1670/);
+  assert.match(served(h)[1], /duration=1670/);
   t.mock.timers.tick(3100);
   assert.deepEqual(h.seeks, []);
 });
@@ -539,12 +541,12 @@ test('a growing playlist keeps manual buttons, asks again at intervals and respe
   assert.equal(h.button().label, 'Пропустить заставку');
   h.video.paused = true; // The prompt's own time stands still.
   for (let duration = 1510; duration <= 1600; duration += 10) { h.time(12, duration); t.mock.timers.tick(1000); await flush(); }
-  assert.equal(h.requests.length, 1, 'no request per segment');
+  assert.equal(served(h).length, 1, 'no request per segment');
   assert.equal(h.button().label, 'Пропустить заставку');
   h.L.Controller.homelab_intro.back();
   t.mock.timers.tick(5000); await flush();
-  assert.equal(h.requests.length, 2);
-  assert.match(h.requests[1], /duration=1600/);
+  assert.equal(served(h).length, 2);
+  assert.match(served(h)[1], /duration=1600/);
   h.time(13, 1600); t.mock.timers.tick(3100);
   assert.equal(h.button(), undefined, 'the trusted answer does not bring the refused prompt back');
   assert.deepEqual(h.seeks, []);
@@ -553,10 +555,10 @@ test('a growing playlist keeps manual buttons, asks again at intervals and respe
 test('a shorter cut is looked up at once', async t => {
   const h = aggregate(t);
   await flush(); h.time(12, 1600); h.time(12, 1400); await flush();
-  assert.equal(h.requests.length, 2);
-  assert.match(h.requests[1], /duration=1400/);
+  assert.equal(served(h).length, 2);
+  assert.match(served(h)[1], /duration=1400/);
   t.mock.timers.tick(20000); await flush();
-  assert.equal(h.requests.length, 2);
+  assert.equal(served(h).length, 2);
 });
 
 test('an intro that does not fit the first seconds of a growing playlist still appears', async t => {
@@ -600,7 +602,7 @@ for (const failed of ['externalids', 'timings']) test(failed + ' errors allow a 
   answers[ids] = {imdb_id: 'tt0000001'};
   answers[endpoint] = {version: 1, id: show.id, season: 1, episode: 1, duration: 1500, segments: [intro]};
   h.L.Player.play(work); h.time(10); await flush();
-  assert.match(h.requests.at(-1), /timings.*imdb=tt0000001/);
+  assert.match(served(h).at(-1), /timings.*imdb=tt0000001/);
   h.button()['hover:enter'](); assert.deepEqual(h.seeks, [80]);
 });
 
@@ -814,7 +816,7 @@ test('reloaded timings keep the focused button over the panel', async t => {
   h.L.Controller.trigger('up'); h.L.Controller.trigger('up'); h.L.Controller.trigger('up');
   const button = h.button();
   h.time(12, 1600); h.run(16000); await flush();
-  assert.equal(h.requests.length, 2);
+  assert.equal(served(h).length, 2);
   assert.equal(h.button(), button);
   assert.equal(h.L.Controller.enabled().name, 'homelab_intro');
 });
@@ -951,4 +953,125 @@ test('a slightly trimmed length keeps the guessed button', async t => {
   h.time(1471); const button = h.button(); assert.ok(button);
   h.time(1472, 1499.2); assert.equal(h.button(), button);
   h.time(1473, 1498.6); assert.equal(h.button(), button);
+});
+
+test('credits the server does not know come from TheIntroDB without delaying the intro', async t => {
+  let release;
+  const h = aggregate(t, {}, false);
+  h.setPlaylist([{}, {}]);
+  h.answers[INTRODB] = () => new Promise(resolve => { release = resolve; });
+  for (let i = 0; i < 8; i++) await flush();
+  h.time(11); assert.match(h.button().label, /заставку/, 'the intro does not wait');
+  release({intro: [{start_ms: 200000, end_ms: 230000}], credits: [{start_ms: 1420000, end_ms: null}]});
+  for (let i = 0; i < 8; i++) await flush();
+  h.time(210); assert.equal(h.button(), undefined, 'only the credits are taken');
+  h.time(1425); assert.match(h.button().label, /Следующая серия/);
+  h.button()['hover:enter'](); assert.deepEqual(h.seeks, ['next']);
+  assert.equal(h.journal.filter(x => x.e === 'skip-timings').at(-1).parts, 'intro 5-80, credits 1420-end TheIntroDB');
+});
+
+test('TheIntroDB is not asked when the server knows the credits', async t => {
+  const h = aggregate(t, {segments: [intro, {type: 'credits', start: 1400, end: 1500}]});
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(h.requests.filter(url => url.startsWith(INTRODB)).length, 0);
+});
+
+test('a guess waits for late credits, which respect a refusal and are asked for once', async t => {
+  let release;
+  const h = aggregate(t, {}, false);
+  h.setPlaylist([{}, {}]);
+  h.answers[INTRODB] = () => new Promise(resolve => { release = resolve; });
+  for (let i = 0; i < 8; i++) await flush();
+  h.time(1400); h.video.paused = true; h.run(5000); h.time(1480);
+  assert.equal(h.button(), undefined, 'no guess while the answer is awaited');
+  release({credits: [{start_ms: 1450000, end_ms: null}]});
+  for (let i = 0; i < 8; i++) await flush();
+  assert.match(h.button().label, /Следующая серия/);
+  h.L.Controller.homelab_intro.back(); h.time(1485);
+  assert.equal(h.button(), undefined);
+  h.L.Player.play({card: {...show, imdb_id: 'tt0000001'}, season: 1, episode: 1});
+  h.time(10); for (let i = 0; i < 8; i++) await flush();
+  assert.equal(h.requests.filter(url => url.startsWith(INTRODB)).length, 1);
+});
+
+test('a silent TheIntroDB leaves the guessed button', async t => {
+  const h = aggregate(t, {}, false);
+  h.setPlaylist([{}, {}]);
+  for (let i = 0; i < 8; i++) await flush();
+  h.time(1300); h.video.paused = true; h.run(31000);
+  h.time(1475); assert.match(h.button().label, /Следующая серия/);
+});
+
+test('a TheIntroDB that fails is not asked again on every growth of a playlist', async t => {
+  const h = aggregate(t, {}, false);
+  for (let i = 0; i < 8; i++) await flush();
+  h.video.paused = true;
+  for (let n = 1; n <= 40; n++) { h.time(12, 1500 + n * 5); t.mock.timers.tick(1000); await flush(); await flush(); await flush(); }
+  const asked = h.requests.filter(url => url.startsWith(INTRODB)).length;
+  assert.ok(asked <= 2, 'asked ' + asked);
+});
+
+// A guess is on screen, then a repeated question brings an intro from the server and late credits.
+async function lateCredits(t, credits, key) {
+  const h = aggregate(t, {segments: []}, false);
+  h.h404.on = true;
+  h.setPlaylist([{}, {}]); h.time(1400);
+  h.video.paused = true; h.run(5000);
+  for (let i = 0; i < 8; i++) await flush();
+  h.run(26000); h.time(1475);
+  const guess = h.button(); assert.ok(guess);
+  if (key) h.L.Controller.homelab_intro[key]();
+  let release;
+  h.answers[endpoint] = {version: 1, id: show.id, season: 1, episode: 1, duration: 1500, segments: [intro]};
+  h.answers[INTRODB] = () => new Promise(resolve => { release = resolve; });
+  for (let n = 0; n < 100 && !release; n++) { h.run(100); for (let i = 0; i < 8; i++) await flush(); }
+  assert.ok(h.requests.at(-2).startsWith(endpoint), 'the server answered before TheIntroDB was asked');
+  release({credits: [credits]}); for (let i = 0; i < 8; i++) await flush();
+  return {h, guess};
+}
+
+test('late credits replace a guess on screen', async t => {
+  const {h, guess} = await lateCredits(t, {start_ms: 1450000, end_ms: null});
+  assert.notEqual(h.button(), guess);
+  assert.match(h.button().label, /Следующая серия/);
+  assert.equal(h.journal.filter(x => x.e === 'skip-prompt').at(-1).start, 1450);
+});
+
+for (const key of ['back', 'left']) test('late credits do not bring back a guess put away with ' + key, async t => {
+  const {h} = await lateCredits(t, {start_ms: 1450000, end_ms: null}, key);
+  h.time(1480); assert.equal(h.button(), undefined);
+});
+
+test('late credits of another cut leave the guess on screen', async t => {
+  const {h, guess} = await lateCredits(t, {start_ms: 1480000, end_ms: 1620000});
+  assert.equal(h.button(), guess);
+  h.time(1485); assert.equal(h.button(), guess);
+});
+
+test('known credits survive a longer cut for which the server has only an intro', async t => {
+  const h = aggregate(t, {segments: []}, false);
+  h.answers[INTRODB] = {credits: [{start_ms: 1400000, end_ms: null}]};
+  h.setPlaylist([{}, {}]);
+  for (let i = 0; i < 8; i++) await flush();
+  h.time(1412); assert.ok(h.button());
+  delete h.answers[INTRODB];
+  h.answers[endpoint] = {version: 1, id: show.id, season: 1, episode: 1, duration: 1510, segments: [intro]};
+  h.time(1413, 1510); h.video.paused = true; h.run(16000);
+  for (let i = 0; i < 8; i++) await flush();
+  h.time(1414, 1510); assert.ok(h.button());
+  assert.equal(h.requests.filter(url => url.startsWith(INTRODB)).length, 1);
+});
+
+test('a whole answer with credits of another cut leaves the guess on screen', async t => {
+  const h = aggregate(t, {segments: []}, false);
+  h.h404.on = true;
+  h.setPlaylist([{}, {}]); h.time(1400);
+  h.video.paused = true; h.run(5000);
+  for (let i = 0; i < 8; i++) await flush();
+  h.run(26000); h.time(1475);
+  const guess = h.button(); assert.ok(guess);
+  h.answers[INTRODB] = {credits: [{start_ms: 1480000, end_ms: 1620000}]};
+  h.run(5000); for (let i = 0; i < 8; i++) await flush();
+  assert.equal(h.button(), guess);
+  assert.match(h.journal.filter(x => x.e === 'skip-timings').at(-1).parts, /1480/);
 });

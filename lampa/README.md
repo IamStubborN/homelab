@@ -358,10 +358,11 @@ lasts, opening the player panel brings it back without a timer, one step above
 the timeline. Back refuses it for the rest of the segment. The next-episode and
 post-credits prompts have no timer and never act without a press.
 
-When nobody marked the credits, or the marks do not fit this cut, the next-episode
-prompt appears for the last 30 seconds. The video length must have stood still for
-30 seconds first, because a GST playlist grows while it encodes. Videos under five
-minutes and the last playlist item get no such prompt.
+When the server knows other parts of an episode but not its credits, the plugin asks
+TheIntroDB for the credits alone. When nobody marked them, or the marks do not fit
+this cut, the next-episode prompt appears for the last 30 seconds. The video length
+must have stood still for 30 seconds first, because a GST playlist grows while it
+encodes. Videos under five minutes and the last playlist item get no such prompt.
 
 The player journal (`docker logs lampa-media`) explains each button: `skip-timings`
 lists the segments and who supplied them (`nobody`: no database knows the episode,
@@ -737,7 +738,8 @@ player exceeds that limit whenever it fills its buffer.
 
 The sample enables guest access for Rezka. FlixCDN stays at its disabled
 default because its browser resolver can time out even when the catalog works.
-MovPI, Vidsrc and Videasy are disabled after repeated timeouts resolving streams. Spectre
+MovPI, Vidsrc and Videasy are disabled after repeated timeouts resolving streams.
+VidLink is disabled because its CDN refuses series and some films time out. Spectre
 replaces Phantom by default. Both open browser sessions on resolution, so
 the common picker skips background quality probes and next-episode prefetch
 for these two sources. To switch back, swap their `enable` flags. A saved

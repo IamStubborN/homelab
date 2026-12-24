@@ -14,7 +14,7 @@
     var monitor = boot && boot.monitor && boot.monitor('intro-skip');
     if (monitor) { setTimeout = monitor.setTimeout; clearTimeout = monitor.clearTimeout; }
     var prefetch = null, active = null;
-    window.homelabIntroSkip = {version: 6, lookup: lookup, cache: cache};
+    window.homelabIntroSkip = {version: 7, lookup: lookup, cache: cache};
 
     function tmdbId(card) {
       if (!card || typeof card !== 'object') return 0;
@@ -184,13 +184,36 @@
         finish(parts, 'server');
       }
       function fallback() {
-        get(job, introUrl(), function (result) { finish(matches(result, item) && timed(result), 'TheIntroDB'); });
+        get(job, introUrl(item), function (result) {
+          var parts = matches(result, item) && timed(result) || [], credits = onlyCredits(parts);
+          // A longer cut may bring server parts without credits: these are known already.
+          if (credits.length) remember(creditsKey(item), credits);
+          finish(parts, 'TheIntroDB');
+        });
       }
-      function introUrl() { return INTRODB + '?tmdb_id=' + item.id + '&season=' + item.season + '&episode=' + item.episode; }
-      get(job, introUrl(), function (answer) { settle(0, matches(answer, item) && timed(answer)); });
+      get(job, introUrl(item), function (answer) { settle(0, matches(answer, item) && timed(answer)); });
       imdbId(job, item, function (id) {
         if (!id) return settle(1, null);
         get(job, SKIPDB + '?imdb_id=' + id + '&season=' + item.season + '&episode=' + item.episode, function (answer) { settle(1, matches(answer, item) && (!answer.imdb_id || answer.imdb_id === id) && timed(answer.segments)); });
+      });
+    }
+    function introUrl(item) { return INTRODB + '?tmdb_id=' + item.id + '&season=' + item.season + '&episode=' + item.episode; }
+    function creditsKey(item) { return 'credits:' + item.id + ':' + item.season + ':' + item.episode; }
+    function onlyCredits(parts) { return parts.filter(function (part) { return part.type === 'credits'; }); }
+    // The server knows other parts of this episode but not its credits: TheIntroDB, which only a
+    // device may ask, often does. The found parts are not kept waiting for it.
+    function lookupCredits(item, done) {
+      var key = creditsKey(item), known = cached(key);
+      if (known !== undefined) return done(known);
+      if (pending[key]) return pending[key].waiting.push(done);
+      var job = pending[key] = {waiting: [done], cancel: []};
+      get(job, introUrl(item), function (answer) {
+        if (pending[key] !== job) return;
+        cancelLookup(key);
+        var parts = onlyCredits(matches(answer, item) && timed(answer) || []);
+        var value = parts.length ? parts : null;
+        remember(key, value, job.broken ? RETRY : 0);
+        job.waiting.forEach(function (fn) { fn(value); });
       });
     }
     // SkipDB knows shows by IMDb id: the card's own, else Lampac's TMDB lookup, once per show.
@@ -441,6 +464,19 @@
         }
         setParts(state, value.skip.map(function (part) { return Object.assign({}, part); }));
         logTimings(state, value.from);
+        if (value.from === 'server' && !value.skip.some(function (part) { return part.type === 'credits'; })) {
+          state.asking = true;
+          lookupCredits(item, function (credits) {
+            state.asking = false;
+            if (!credits || !live(state) || state.request !== item.key) return;
+            if (credits.some(function (part) { return fits(part, V.video()); })) dropGuess(state);
+            credits.forEach(function (part) {
+              state.parts.push(carryRefusal(state, Object.assign({}, part, {source: 'TheIntroDB'})));
+            });
+            logTimings(state, value.from);
+            if (state.started) draw(state);
+          });
+        }
         if (state.started) draw(state);
       });
     }
@@ -456,8 +492,8 @@
           if (old.left != null) part.left = old.left;
         });
       });
-      // A reload without credits keeps the guessed button and the remote on it.
-      if (!parts.some(function (part) { return part.type === 'credits' || part.type === 'postcredits'; }))
+      // A reload without usable credits keeps the guessed button and the remote on it.
+      if (!parts.some(function (part) { return part.type === 'postcredits' || part.type === 'credits' && fits(part, V.video()); }))
         parts = parts.concat(state.parts.filter(function (part) { return part.guess; }));
       state.parts = parts;
     }
@@ -471,6 +507,22 @@
     }
     function within(part, video) { return video.currentTime >= part.start && video.currentTime < part.end; }
     function inside(part, video) { return fits(part, video) && within(part, video); }
+    function dropGuess(state) {
+      state.parts = state.parts.filter(function (part) {
+        if (part.guess && (part.dismissed || part.tucked)) state.refused.push(part);
+        return !part.guess;
+      });
+      if (prompt && prompt.part.guess) hide();
+    }
+    // Credits that arrive on their own must not bring back a button the viewer put away.
+    function carryRefusal(state, part) {
+      state.refused.forEach(function (old) {
+        if (old.type !== part.type || old.start >= part.end || part.start >= old.end) return;
+        if (old.dismissed) part.dismissed = true;
+        if (old.tucked) part.tucked = true;
+      });
+      return part;
+    }
     // Nobody marked the credits: offer the next episode for the last TAIL seconds. A GST playlist
     // grows while it encodes, so its end counts only after the length has stood still for a while.
     function guessTail(state, video) {
@@ -481,24 +533,14 @@
       if (!(Math.abs(state.length - length) <= 0.5)) {
         state.length = length;
         state.steady = now;
-        state.parts = state.parts.filter(function (part) {
-          if (part.guess && (part.dismissed || part.tucked)) state.refused.push(part);
-          return !part.guess;
-        });
-        if (prompt && prompt.part.guess) hide();
+        dropGuess(state);
       }
-      if (!(length >= 300) || !(video.currentTime >= length - TAIL) || now - state.steady < 30000 || pending[state.request] || !canNext()) return;
+      if (!(length >= 300) || !(video.currentTime >= length - TAIL) || now - state.steady < 30000 || pending[state.request] || state.asking || !canNext()) return;
       if (state.parts.some(function (part) {
         return part.type === 'credits' ? fits(part, video) : part.type === 'postcredits' && video.currentTime < part.end;
       })) return;
       var start = roundedDuration(length - TAIL);
-      var guess = {type: 'credits', start: start, end: END, guess: true};
-      state.refused.forEach(function (old) {
-        if (old.type !== 'credits' || old.end <= start) return;
-        if (old.dismissed) guess.dismissed = true;
-        if (old.tucked) guess.tucked = true;
-      });
-      state.parts.push(guess);
+      state.parts.push(carryRefusal(state, {type: 'credits', start: start, end: END, guess: true}));
     }
     function trusted(part, video) { return part.trusted && Math.abs(part.duration - video.duration) <= 2; }
     function autoEnabled(state) {

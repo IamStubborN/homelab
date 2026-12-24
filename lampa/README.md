@@ -347,6 +347,10 @@ with a next-episode action at credits and support for post-credit scenes.
 Automatic skipping requires trusted timing and matching duration. The
 viewer has three seconds to cancel.
 
+An episode can have several intros, for example a title card and a title
+sequence. Each separate one gets its own prompt. An intro that lies almost
+entirely inside the recap is treated as a mislabelled recap and dropped.
+
 The authenticated `/homelab-sync/timings` endpoint caches up to 512
 lookups across devices using SkipDB, IntroDB.app and AniSkip with ani.zip
 mapping. TheIntroDB stays client-side. External lookups can disclose title

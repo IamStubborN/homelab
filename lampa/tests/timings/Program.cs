@@ -117,3 +117,29 @@ Check((await WithGraph(listing, episode.Replace("Intro", "Mixed Intro")).Lookup(
     "do not skip a mixed intro");
 Check((await WithGraph(listing, "{", ani).Lookup(anime)).Single().source == "AniSkip",
     "a broken Anime Skip response does not hide AniSkip results");
+
+// Real answers for one show: SkipDB labels the recap as an intro, IntroDB has the title sequence after it.
+string Tv(string body) => "{\"imdb_id\":\"tt1234567\",\"season\":1,\"episode\":2," + body + "}";
+string Part(string name, double start, double end, string match = "exact", double confidence = 0.9) =>
+    FormattableString.Invariant($"\"{name}\":{{\"start_ms\":{start * 1000},\"end_ms\":{end * 1000},\"match\":\"{match}\",\"adjusted\":false,\"confidence\":{confidence}}}");
+Task<TimingSegment[]> Two(double duration, string skipdb, string introdb) => new Timings((url, _) => Task.FromResult(
+    url.Contains("skipdb.tv") ? Tv("\"segments\":{" + skipdb + "}") : Tv("\"media_type\":\"tv\",\"is_movie\":false," + introdb)))
+    .Lookup(show with { duration = duration });
+var mislabelled = await Two(3643.6, Part("intro", 7, 81.6) + "," + Part("recap", 6, 80), Part("intro", 88.909, 189) + "," + Part("recap", 5, 88));
+Check(mislabelled.Length == 2 && mislabelled[0].type == "recap" && mislabelled[1] is { type: "intro", start: 88.909, end: 189, trusted: false },
+    "a recap labelled as an intro does not hide the title sequence");
+mislabelled = await Two(3234, Part("intro", 10.2, 86.9, "agnostic", 0.75) + "," + Part("recap", 0, 87, "agnostic", 0.77), Part("intro", 88, 194) + "," + Part("recap", 0, 87));
+Check(mislabelled.Length == 2 && mislabelled[0].type == "recap" && mislabelled[1] is { type: "intro", start: 88, end: 194 },
+    "the same holds for a cut SkipDB cannot confirm");
+var pair = await Two(3000, Part("intro", 7, 60), Part("intro", 90, 190));
+Check(pair.Length == 2 && pair.All(s => s.type == "intro" && !s.trusted) && pair[0].end == 60 && pair[1].start == 90,
+    "separate intros are all offered, manually");
+Check((await Two(3000, Part("intro", 7, 60), Part("intro", 9, 61))).Single() is { start: 7, trusted: true },
+    "overlapping intros stay one prompt");
+Check((await Two(3000, Part("intro", 57, 67), Part("recap", 4, 60))).Length == 2, "an intro that only touches the recap is kept");
+mislabelled = await Two(3000, Part("intro", 7, 90) + "," + Part("recap", 6, 90), Part("intro", 88.9, 189));
+Check(mislabelled.Length == 2 && mislabelled[1] is { type: "intro", start: 88.9, end: 189 }, "a mislabelled recap that runs into the title sequence is dropped first");
+mislabelled = await Two(3000, Part("intro", 7, 81.6) + "," + Part("recap", 6, 80), "\"intro\":null");
+Check(mislabelled.Single() is { type: "recap", trusted: false }, "dropping a mislabelled intro does not make the recap automatic");
+mislabelled = await Two(3000, Part("intro", 7, 81.6) + "," + Part("recap", 6, 80), Part("intro", 88.9, 189) + "," + Part("recap", 6, 81));
+Check(mislabelled.Length == 2 && mislabelled.All(s => !s.trusted), "nor does a title sequence after it");

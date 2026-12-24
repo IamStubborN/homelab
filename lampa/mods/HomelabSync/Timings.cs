@@ -238,17 +238,29 @@ internal sealed class Timings
         rows.Add(new(type, start, end, exact && duration > 0, source));
     }
 
+    static double Overlap(TimingSegment a, TimingSegment b) => Math.Min(a.end, b.end) - Math.Max(a.start, b.start);
+
     static TimingSegment[] Select(List<TimingSegment> rows, double duration, HashSet<string> absent)
     {
         var result = new List<TimingSegment>();
-        foreach (var group in rows.GroupBy(s => s.type))
-        {
-            var best = group.OrderByDescending(s => s.trusted).First();
-            if (absent.Contains(best.type) || group.Any(s => Math.Abs(s.start - best.start) > 2 ||
-                Math.Abs(s.end - best.end) > 2))
-                best = best with { trusted = false };
-            if (best.type != "postcredits") result.Add(best);
-        }
+        var dropped = new List<TimingSegment>();
+        var recap = rows.Where(s => s.type == "recap").OrderByDescending(s => s.trusted).FirstOrDefault();
+        foreach (var group in rows.Where(s => s.type != "postcredits").GroupBy(s => s.type))
+            foreach (var row in group.OrderByDescending(s => s.trusted))
+            {
+                bool intro = row.type == "intro";
+                // Providers sometimes label the recap as an intro. The recap prompt already covers it.
+                if (intro && recap != null && Overlap(row, recap) >= 0.9 * (row.end - row.start))
+                {
+                    dropped.Add(row);
+                    continue;
+                }
+                // An episode can have several separate intros, but only one segment of any other type.
+                if (result.Any(s => s.type == row.type && (!intro || Overlap(s, row) > 0))) continue;
+                bool agreed = !absent.Contains(row.type) &&
+                    group.All(s => Math.Abs(s.start - row.start) <= 2 && Math.Abs(s.end - row.end) <= 2);
+                result.Add(row with { trusted = row.trusted && agreed });
+            }
         // Require independent evidence of the same cut before offering a scene jump.
         var scene = rows.FirstOrDefault(s => s.type == "postcredits");
         var credits = result.FindIndex(s => s.type == "credits");
@@ -260,7 +272,8 @@ internal sealed class Timings
             result.Add(scene with { trusted = true });
         }
         if (credits >= 0) result[credits] = result[credits] with { trusted = false };
-        return result.OrderBy(s => s.start).Select(s => result.Any(other =>
+        // Conflicting labels stay manual, even when one of them was dropped.
+        return result.OrderBy(s => s.start).Select(s => result.Concat(dropped).Any(other =>
             s.type != other.type && s.start < other.end && s.end > other.start)
                 ? s with { trusted = false } : s).ToArray();
     }

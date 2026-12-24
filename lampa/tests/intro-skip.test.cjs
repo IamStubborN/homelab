@@ -83,6 +83,18 @@ test('a cold start is immediate and late recap, intro and credits are actionable
   assert.equal(h.plays.length, 1);
 });
 
+test('a recap and two separate intros each get their own prompt', async t => {
+  const h = lampa(t, {[INTRODB]: {recap: [{start_ms: 0, end_ms: 23000}], intro: [{start_ms: 23000, end_ms: 40000}, {start_ms: 60000, end_ms: 150000}]}});
+  h.L.Player.play({url: 'video-1', card: show, season: 1, episode: 1});
+  h.time(1); await flush(); await flush();
+  for (const [at, text, to] of [[10, /повтор/, 23], [23, /заставку/, 40], [61, /заставку/, 150]]) {
+    h.time(at);
+    assert.match(h.button().label, text);
+    h.button()['hover:enter']();
+    assert.equal(h.seeks.at(-1), to);
+  }
+});
+
 test('a slow database response is cached without replaying or mutating segments', async t => {
   let release;
   const h = lampa(t, {[INTRODB]: () => new Promise(resolve => { release = resolve; })});

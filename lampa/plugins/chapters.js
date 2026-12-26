@@ -26,7 +26,7 @@
     var icon = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M3 10h5M3 15h5M12 9h6M12 14h6"/></svg>';
     var seekPanel = null, seekButtons = [];
     var LABELS = ['.player-info__title', '.player-info__name', '.player-info__time span', '.player-info__time-end span', '.player-info__error',
-      '.player-info__values span', '.player-panel__line-one', '.player-panel .button .tooltip'];
+      '.player-info__values span', '.player-panel__line-one', '.player-panel .button .tooltip', '.player-next__title', '.player-next__episode-title'];
     function vod(parts) { return parts.map(function (part) { return '.player:not(.iptv) ' + part; }).join(','); }
     // Phones keep Lampa's own arrangement: the times do not fit beside the buttons there.
     function wide(parts) { return parts.map(function (part) { return 'body:not(.true--mobile) .player:not(.iptv) ' + part; }).join(','); }
@@ -56,12 +56,14 @@
       // The title block spans the screen, so that Lampa's back arrow stays in the top corner; it lets clicks through.
       wide(['.player-info']) + '{bottom:0;pointer-events:none;-webkit-transform:none;transform:none;opacity:0}' + wide(['.player-info.info--visible']) + '{opacity:1}',
       wide(['.player-info .head-backward']) + '{pointer-events:auto}',
-      // The card that opens below the buttons takes the same place, and small subtitles are lifted by less than a two-line title.
+      // The card that opens below the buttons takes the same place, and small subtitles are lifted by less than the title.
       wide(['.player-panel.panel--footer-open~.player-info .player-info__title', '.player-panel.panel--footer-open~.player-info .player-info__values', '.player-panel.panel--footer-open~.player-info .player-info__error']) + '{opacity:0}',
       wide(['.player-video__subtitles.size--small:not(.on-top)']).replace('.player:not', '.player.player--panel-visible:not') + '{-webkit-transform:translate3d(0,-5.6em,0);transform:translate3d(0,-5.6em,0)}',
       wide(['.player-info__body']) + '{position:absolute;top:0;right:0;bottom:0;left:0;padding:1.5em 1.5em 7.9em;display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;-webkit-align-items:flex-end;align-items:flex-end;-webkit-align-content:flex-end;align-content:flex-end}',
-      wide(['.player-info__title']) + '{width:auto;max-width:55%;font-size:2em;line-height:1.25}',
-      wide(['.player-info__error']) + '{-webkit-order:-1;order:-1;width:100%;margin:0 0 .4em}',
+      wide(['.player-info__title']) + '{width:auto;max-width:55%;font-size:2em;line-height:1.25;display:block;white-space:nowrap;text-overflow:ellipsis}',
+      // Lampa's next-episode card stands right on the timeline, where the title is now: lift it above.
+      wide(['.player-panel__apex']) + '{-webkit-transform:translateY(-4.6em);transform:translateY(-4.6em)}',
+      wide(['.player-info__error']) + '{position:absolute;top:4.5em;left:1.5em;margin:0}',
       // Clock, peers and bitrate are left out; the end time sits next to the duration.
       wide(['.player-info__line', '.player-info__values .value--stat', '.player-info__values .value--speed', '.player-info__values .value--pieces']) + '{display:none}',
       wide(['.player-info__values']) + '{max-width:42%;margin:0 0 .3em auto;-webkit-justify-content:flex-end;justify-content:flex-end;text-align:right}',

@@ -161,6 +161,7 @@ test('the player layout never reaches live TV and shades only the bottom of the 
   assert.ok(rules.length > 20);
   for (const rule of rules) for (const selector of rule.split('{')[0].split(',')) assert.match(selector, /^(body(\.true--mobile|:not\(\.true--mobile\)) )?\.player(\.player--panel-visible)?:not\(\.iptv\) /);
   const shade = rules.find(rule => rule.startsWith('body:not(.true--mobile) .player:not(.iptv) .player-video__overlay{'));
+  assert.ok(rules.some(rule => rule.startsWith('body:not(.true--mobile) .player:not(.iptv) .player-panel__apex{') && rule.includes('translateY(-4.6em)')), 'the next-episode card clears the title');
   assert.match(shade, /to bottom,rgba\(0,0,0,0\) 55%/);
 });
 

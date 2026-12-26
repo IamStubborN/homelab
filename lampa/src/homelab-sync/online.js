@@ -44,11 +44,16 @@
   // @include shared/quality.js
   // @include shared/episode-label.js
   // @include shared/episode-prefix.js
-  // Any key, click or touch in the opened component hands control to the user.
-  function interrupted() {
+  // Arrows, page and channel keys, Back.
+  var LEAVING = [37, 38, 39, 40, 33, 34, 4, 5, 29460, 29461, 427, 428, 8, 27, 88, 461, 10009];
+  // Navigation, a click or touch in the opened component hands control to the user.
+  // An impatient second OK, volume or a modifier does not.
+  function interrupted(event) {
+    if (event && event.type !== 'mousedown' && event.type !== 'touchstart' && LEAVING.indexOf(event.code) < 0) return;
     var intent = pending;
     if (!intent || intent.opening || intent.finished || Date.now() - intent.created < 500 || L.Activity.active() !== intent.activity) return;
     cancel();
+    if (!intent.focus) L.Noty.show('Автозапуск отменён');
   }
   if (L.Keypad && L.Keypad.listener && typeof L.Keypad.listener.follow === 'function') L.Keypad.listener.follow('keydown', interrupted);
   if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') ['mousedown', 'touchstart'].forEach(function (name) { document.addEventListener(name, interrupted, true); });
@@ -111,7 +116,7 @@
       }
       var playedFiles = typeof WeakMap === 'function' ? new WeakMap() : null;
       var selection = null, specials = null, disposed = false, requestId = 0, resolveTimer, afterMenu, drawn = null, rows = [], lastPlayed = null;
-      // «Общий» can open a provider without a known voice. This request is
+      // «Все источники» can open a provider without a known voice. This request is
       // never an autoplay intent. Only the user's first explicit Enter owns it.
       var menu = object.homelab_provider;
       if (menu) delete object.homelab_provider;
@@ -537,6 +542,8 @@
         if (typeof entered === 'function') params.onEnter = function (file) {
           if (list !== rows || disposed) return;
           if (intent && intent.armed && file !== intent.chosen) intent.armed = false;
+          // The viewer started a row before the saved one was found: nothing may start over it.
+          if (intent && pending === intent && !intent.opening && !intent.finished) cancel();
           var movie = object.movie, api = window.homelabContinue;
           var target = menuTarget(file, api);
           menu = null;

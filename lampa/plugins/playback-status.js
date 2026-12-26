@@ -93,18 +93,48 @@
   function playbackKey(work) {
     return [work.card && work.card.id, work.season, work.episode, work.homelab_online && work.homelab_online.provider].join('|');
   }
-  function showAlternatives(s, rows, key) {
+  var SHORT_LIST = 12;
+  function voiceKey(row) {
+    var api = window.HomelabSources, name = String(row.identityVoice || '').trim(), canon = api.canonVoice && api.canonVoice(name);
+    if (!name || name === 'Без названия' || canon && canon.key === '') return '';
+    return canon && canon.key || name.toLowerCase();
+  }
+  function unnamed(row) { return !voiceKey(row); }
+  function shortList(rows, same) {
+    var seen = {}, named = rows.some(function (row) { return !unnamed(row); });
+    return rows.filter(same).concat(rows.filter(function (row) { return !same(row); })).filter(function (row) {
+      var key = row.provider + '|' + voiceKey(row);
+      if (seen[key] || named && unnamed(row)) return false;
+      return seen[key] = true;
+    }).slice(0, SHORT_LIST);
+  }
+  // Only our own notice: another one may have replaced it.
+  var SEARCHING = 'Ищем другие источники…';
+  function hideSearching() {
+    var noty = typeof L.Noty.render === 'function' && L.Noty.render();
+    if (noty && noty.length && noty.find('.noty__text').text() === SEARCHING) noty.removeClass('noty--visible');
+  }
+  function showAlternatives(s, rows, key, same) {
     function back() { s.sourceMenu = false; if (valid(s)) L.Controller.toggle('player'); }
     function label(value) { return String(value || '').replace(/[<>&]/g, '').slice(0, 100); }
-    var items = rows.map(function (row, index) {
+    function item(row) {
       return {title: label(row.providerName || row.provider) + (penalty(row.provider) ? ' · Недавняя ошибка' : ''),
-        subtitle: label(row.identityVoice) + (row.qualities && row.qualities[0] ? ' · ' + Number(row.qualities[0]) + 'p' : ''), index: index};
-    });
-    items.push({title: 'Все источники и озвучки', action: 'all'},
-      {title: 'Автосмена при ошибке · ' + (health.automatic ? 'Вкл' : 'Выкл'), subtitle: 'Только та же озвучка. На этом устройстве', action: 'auto'},
+        subtitle: (unnamed(row) ? 'Озвучка не указана' : label(row.identityVoice)) + (row.qualities && row.qualities[0] ? ' · ' + Number(row.qualities[0]) + 'p' : ''), index: rows.indexOf(row)};
+    }
+    // The full screen has every row: here one per voice and source, the current voice first.
+    rows = shortList(rows, same);
+    var own = rows.filter(same), others = rows.filter(function (row) { return !same(row); }), items = [];
+    if (own.length) items = [{title: 'Та же озвучка', separator: true}].concat(own.map(item));
+    items.push({title: 'Все источники и озвучки', action: 'all'});
+    if (own.length && others.length) items.push({title: 'Другие озвучки', separator: true});
+    items = items.concat(others.map(item));
+    // Lampa focuses the selected item first.
+    if (rows.length) items.find(function (entry) { return entry.index === 0; }).selected = true;
+    items.push({title: 'Автосмена при ошибке · ' + (health.automatic ? 'Вкл' : 'Выкл'), subtitle: 'Только та же озвучка. На этом устройстве', action: 'auto'},
       {title: 'Сбросить историю ошибок на устройстве', action: 'reset'});
     s.sourceMenu = true;
-    L.Select.show({title: rows.length ? 'Другой источник' : 'Других онлайн-вариантов не найдено', items: items, onBack: back, onSelect: function (item) {
+    hideSearching();
+    L.Select.show({nomark: true, title: rows.length ? 'Другой источник' : 'Других онлайн-вариантов не найдено', items: items, onBack: back, onSelect: function (item) {
       back();
       if (!valid(s) || key !== playbackKey(s.work)) return;
       if (item.action === 'auto') { health.automatic = !health.automatic; saveHealth(); L.Noty.show(health.automatic ? 'Автосмена включена' : 'Автосмена выключена'); }
@@ -132,6 +162,7 @@
       if (!studio || studio.indexOf('text:') === 0) return;
     }
     function matching(row) { return voice && api.voiceMatch(voice, row.identityVoice) === 2; }
+    function same(row) { return !!voice && !unnamed(row) && api.voiceMatch(voice, row.identityVoice) > 0; }
     function finish() {
       if (s.lookup !== search) return;
       var rows = search.rows.filter(function (row) {
@@ -139,10 +170,16 @@
           api.directIdentity(row, movie.name) && (!source || row.provider !== source.provider) && (!movie.name || row.match && row.match.episode);
       });
       stopLookup(s);
-      if (!valid(s) || key !== playbackKey(s.work) || menuOpen() || switching(s)) return;
+      if (!valid(s) || key !== playbackKey(s.work) || switching(s)) return;
+      if (menuOpen()) {
+        if (!automatic) L.Noty.show('Другие источники найдены. Откройте список ещё раз');
+        return;
+      }
       rows.sort(function (a,b) { return Number(!!matching(b)) - Number(!!matching(a)) || api.compareRows(a,b); });
       if (!automatic) {
-        if (controller() === origin || controller() === 'player') showAlternatives(s, rows, key);
+        // The remote may have moved to the timeline, the footer or a skip button meanwhile.
+        if (controller() === origin || /^(player(_.*)?|homelab_intro)$/.test(controller()) || controller() === CTRL) showAlternatives(s, rows, key, same);
+        else L.Noty.show('Другие источники найдены. Откройте список ещё раз');
         return;
       }
       var target = rows.find(function (row) { return matching(row) && !penalty(row.provider); });
@@ -155,7 +192,7 @@
     var search = s.lookup = new api.Search(Object.assign({}, movie),
       {season: movie.name ? work.season : 0, episode: movie.name ? work.episode : 1},
       function () { if (!search.onlinePending) finish(); }, {torrents: false});
-    if (!automatic) L.Noty.show('Ищем другие источники…');
+    if (!automatic) L.Noty.show(SEARCHING);
     s.lookupTimer = setTimeout(finish, 10000);
     search.start();
   }
@@ -434,6 +471,8 @@
       s.kind = kind; s.dismissed = false; s.offered = false; s.autoFocus = false;
       if (s.escalated) { s.escalated = false; actions(s, s.actionable); }
     }
+    // A menu takes the remote; the card gets it back when the menu closes to the bare player.
+    if (menuOpen()) s.offered = false;
     if (!kind || s.dismissed || menuOpen()) return hideCard();
     var elapsed = now - s.since;
     if (kind === 'preparing' && !s.escalated && elapsed >= ESCALATE && canChoose(s)) { s.escalated = true; actions(s, s.actionable); }
@@ -465,9 +504,23 @@
     if (!s.offered && name === 'player') { s.offered = true; s.autoFocus = true; L.Controller.toggle(CTRL); }
   }
 
+  // The panel, a menu or a skip button may have held the remote when the alert appeared.
+  if (L.Controller && L.Controller.listener && typeof L.Controller.listener.follow === 'function') L.Controller.listener.follow('toggle', function (event) {
+    var s = state;
+    if (event.name !== 'player' || !s || !s.actionable || !card || !card.visible) return;
+    setTimeout(function () {
+      if (state !== s || !s.actionable || !card.visible || controller() !== 'player') return;
+      s.offered = false;
+      render();
+    }, 0);
+  });
+
   function capture(s) {
     if (!currentVideo(s)) return;
-    var at = s.video.currentTime, duration = s.video.duration;
+    var at = s.video.currentTime, duration = s.video.duration, audio = L.HomelabGstAudio;
+    // After a track switch the new playlist may still be too short for the position it returns to.
+    var target = audio && typeof audio.restoring === 'function' ? audio.restoring(s.work) : null;
+    if (target !== null) { s.position = target; s.started = s.observed = true; return; }
     if (isFinite(at) && (at > 0 || s.video.readyState >= 1 && (s.video.seeking || s.started))) { s.position = Math.max(0, at); s.started = s.observed = true; }
     if (isFinite(duration) && duration > 0) s.duration = duration;
   }

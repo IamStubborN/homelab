@@ -208,12 +208,24 @@
     if (!state.launch || state.last || state.external || !road || again()) return null;
     return Number.isFinite(road.time) && road.time > 1 && road.percent < 90 && road.duration > 0 && road.duration <= 86400 ? {position: road.time, duration: road.duration} : null;
   }
+  // After an audio switch the new playlist starts short and at zero until the player
+  // can return to the target. Its time and length are not the viewing's: the audio plugin
+  // names the position to keep (the target, or where the viewer went), the timeline the length.
+  function restoring(state) {
+    var audio = L.HomelabGstAudio, road = state.data.timeline || {};
+    var at = !state.external && audio && typeof audio.restoring === 'function' ? audio.restoring(state.data) : null;
+    if (at == null) return null;
+    var length = Math.max(Number(road.duration) || 0, state.last && state.last.duration || 0);
+    return {position: at, duration: length > at && length <= 86400 ? length : 0};
+  }
   function snapshot(state, force, atStart) {
     if ((playing !== state && external !== state) || context() !== state.scope || (!state.external && state.data.homelab_resume_at != null && !state.applied)) return;
+    var held = restoring(state);
+    if (held && !held.duration) return;
     var data = state.data, movie = data.card;
     // Until Lampa has moved the video to the stored position it reports the start: keep the stored one.
     if (!atStart && !state.external && data.timeline && data.timeline.continued === false && !again()) return;
-    var measured = atStart ? launchPoint(state) : measure(state) || launchPoint(state);
+    var measured = atStart ? launchPoint(state) : held || measure(state) || launchPoint(state);
     if (!movie || !movie.id || !data.timeline || !measured) return;
     // Ids from other catalogues (Kinopoisk, anime plugins) are not TMDB ids.
     if (['tmdb', 'cub'].indexOf(String(movie.source || 'tmdb')) < 0) return;
@@ -327,6 +339,7 @@
     var state = playback(data);
     if (!state) return;
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
+    ready();
     if (playing) { clearTimeout(playing.pause); queue(playing); playing = null; }
     delete data.homelab_external_start;
     if (data.homelab_resume_group) consumeResume(data);
@@ -344,6 +357,7 @@
     var state = playback(data);
     if (!state) return;
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
+    ready();
     external = null;
     if (playing) { if (playing.data !== data) unresume(playing); queue(playing); }
     // Playlist steps (the next episode, also automatic ones) carry continue_play; a start by hand does not.

@@ -114,6 +114,28 @@
     }
     return result;
   }
+  // Display only. Providers put the generic part first ("Профессиональный многоголосый (Русский) NewComers"), and a
+  // narrow row cuts the studio off: show "NewComers · Многоголосый". Names, keys and matching keep the original text.
+  function studioFirst(text) {
+    var rest = String(text || ''), type = '', lang = '', match;
+    if (!canonVoice(rest).studio) return rest;
+    while ((match = /^[^a-zа-яё0-9]*([а-яё]+)(?![a-zа-яё0-9])/i.exec(rest))) {
+      var word = match[1].toLowerCase(), kind = TYPES.find(function (entry) { return entry[0] !== 'Оригинал' && entry[1].test(word); });
+      var spoken = LANGUAGES.find(function (entry) { return entry[1].test(word); });
+      if (kind) type = type || (word === 'лицензия' ? 'Дубляж (лицензия)' : kind[0]);
+      else if (spoken) lang = lang || spoken[0];
+      else if (!/^(?:проф|профессиональн(?:ый|ая)|закадров(?:ый|ая)|озвучка|перевод)$/.test(word)) break;
+      rest = rest.slice(match[0].length);
+    }
+    // An opening bracket may go with the type: "Многоголосый (NewComers)".
+    rest = rest.replace(/^[^a-zа-яё0-9]+/i, '').replace(/^([^(\[)\]]*)[)\]]/, '$1').trim();
+    if (!type || !rest) return String(text);
+    return [rest, type, lang === 'RU' ? '' : lang].filter(Boolean).join(' · ');
+  }
+  function voiceLabel(raw) {
+    var canon = canonVoice(raw);
+    return canon.key ? studioFirst(canon.label) : String(raw || '');
+  }
   // A qualifier on a named studio belongs to that voice alone. Keep it attached when
   // splitting tracker fields, and omit it when checking for release-wide subtitles.
   function releaseFields(title, omitQualifiers) {

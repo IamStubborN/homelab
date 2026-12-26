@@ -14,6 +14,78 @@
       install();
     });
   }
+  // One visible «Дополнительно» button per card for the actions of several plugins. It stays out of
+  // .buttons--container: Lampa lists video sources from there and hashes the one it starts first.
+  function cardActions() {
+    if (window.homelabCardActions) return window.homelabCardActions;
+    var L = window.Lampa, entries = [], cards = [];
+    function fitting(state) {
+      return entries.filter(function (entry) { try { return entry.fits(state.card); } catch (_) { return false; } });
+    }
+    function front(state) { var now = L.Activity.active(); return !!now && now.activity === state.activity; }
+    // Lampa binds its focus memory only to the buttons it drew itself.
+    function remember(state) { if (state.start) state.start.last = state.button[0]; }
+    function back(state) {
+      if (!front(state)) return;
+      remember(state);
+      L.Controller.toggle('content');
+    }
+    function refresh(state) {
+      var hidden = !fitting(state).length, button = state.button;
+      if (hidden === state.hidden) return;
+      state.hidden = hidden;
+      button.toggleClass('hide', hidden);
+      if (!front(state) || L.Controller.enabled().name !== 'full_start') return;
+      if (!hidden && L.Controller.collectionAppend) L.Controller.collectionAppend(button);
+      else if (button.hasClass('focus')) L.Controller.toggle('content');
+    }
+    function open(state) {
+      remember(state);
+      refresh(state);
+      var items = fitting(state).map(function (entry) { return {title: entry.title, entry: entry}; });
+      if (!items.length) return;
+      L.Select.show({title: 'Дополнительно', items: items, onBack: function () { back(state); }, onSelect: function (item) {
+        // Select is hidden by now. Hand control back first, so an action that only
+        // shows a notice never leaves the remote in a closed menu.
+        back(state);
+        if (front(state)) item.entry.run(state.card);
+      }});
+    }
+    function attach(card, activity, link) {
+      var render = card && activity && activity.render(), row = render && render.find('.full-start-new__buttons');
+      if (!row || !row.length || row.find('.view--homelab-more').length) return;
+      var button = $('<div class="full-start__button selector view--homelab-more hide"><svg viewBox="0 0 24 24"><path stroke="currentColor" fill="none" stroke-width="2" d="M4 6h10M4 12h10M4 18h6m8-3v6m-3-3h6"/></svg><span>Дополнительно</span></div>');
+      var state = {card: card, activity: activity, button: button, hidden: true, start: link && link.items && link.items[0]};
+      button.on('hover:focus hover:hover hover:touch', function () { remember(state); });
+      button.on('hover:enter', function () { open(state); });
+      var options = row.find('.button--options');
+      if (options.length) options.before(button); else row.append(button);
+      cards.push(state);
+      refresh(state);
+    }
+    function refreshAll() { cards.forEach(refresh); }
+    L.Listener.follow('full', function (e) {
+      if (e.type === 'complite' && e.data && e.object) attach(e.data.movie, e.object.activity, e.link);
+    });
+    L.Listener.follow('activity', function (e) {
+      if (e.type === 'destroy') cards = cards.filter(function (state) { return !e.object || state.activity !== e.object.activity; });
+      else if (e.type === 'start') refreshAll();
+    });
+    // A finished episode reaches the synced history after the player has closed.
+    if (window.HomelabSync && window.HomelabSync.subscribe) window.HomelabSync.subscribe(refreshAll);
+    // The card may have been opened before the plugins loaded.
+    var now = L.Activity.active();
+    if (now && now.component === 'full' && now.activity) {
+      var link = now.activity.component, movie;
+      try { movie = link.props.get('movie'); } catch (_) {}
+      attach(movie || now.card, now.activity, link);
+    }
+    return window.homelabCardActions = {add: function (entry) {
+      entries.push(entry);
+      entries.sort(function (a, b) { return a.order - b.order; });
+      refreshAll();
+    }};
+  }
   if (!window.appready) return whenReady('discover', install);
   var L = window.Lampa, sync = window.HomelabSync, active;
   if (!L || !sync || !sync.scope || !sync.generation || !sync.subscribe || !sync.rows || !sync.extra || window.homelabDiscoverInstalled || !L.Api || !L.Api.sources || !L.Api.sources.tmdb ||
@@ -79,14 +151,25 @@
     active = null;
     job.requests.forEach(function (xhr) { xhr.abort(); });
   }
+  // The menu is already hidden here, so the remote needs a controller even when the profile changed.
+  function release(job) {
+    if (active !== job) return;
+    cancel(job);
+    L.Controller.toggle(job.controller);
+  }
+  var loading = [{title: 'Загрузка…', subtitle: 'Нажмите для отмены'}];
+  function retry(run) { return [{title: 'Не удалось загрузить. Повторить', run: run}]; }
   function show(job, heading, items) {
     if (!current(job)) return;
+    // The waiting menu is gone without Back or a choice: something else took the screen.
+    if (job.menu && job.menu.waiting && !L.Select.opened()) return cancel(job);
     if (job.menu && L.Select.opened()) L.Select.closeAll();
     var menu = job.menu = {
-      title: heading, items: items, nomark: true,
-      onBack: function () { if (current(job)) { cancel(job); L.Controller.toggle(job.controller); } },
+      title: heading, items: items, nomark: true, waiting: items === loading,
+      onBack: function () { release(job); },
       onSelect: function (item) {
-        if (!current(job) || job.menu !== menu) return;
+        if (job.menu !== menu) return;
+        if (!current(job)) return release(job);
         if (item.run) return item.run();
         cancel(job);
         L.Controller.toggle(item.card ? 'content' : job.controller);
@@ -98,7 +181,7 @@
   function begin(controller, heading) {
     if (active) cancel(active);
     var job = active = {controller: controller, owner: L.Activity.active(), requests: [], scope: sync.scope(), generation: sync.generation()};
-    if (heading) show(job, heading, [{title: 'Загрузка…', subtitle: 'Нажмите для отмены'}]);
+    if (heading) show(job, heading, loading);
     return job;
   }
   if (L.Select.listener && L.Select.listener.follow) L.Select.listener.follow('preshow', function (e) {
@@ -106,14 +189,16 @@
   });
   sync.subscribe(function () {
     if (active && !current(active)) {
-      cancel(active);
+      var job = active;
+      cancel(job);
       if (L.Select.opened()) L.Select.closeAll();
+      if (L.Controller.enabled().name === 'select') L.Controller.toggle(job.controller);
     }
   });
   function tmdb(job, path) {
     return new Promise(function (resolve) {
       var timer = setTimeout(finish, 8000);
-      function finish(result) { clearTimeout(timer); resolve(current(job) && result || {}); }
+      function finish(result) { clearTimeout(timer); resolve(current(job) && result || {failed: true}); }
       if (!current(job)) return finish();
       try { L.Api.sources.tmdb.get(path, {}, finish, function () { finish(); }); } catch (_) { finish(); }
     });
@@ -158,7 +243,8 @@
   }
   function tonight(mode) {
     var job = begin('menu', 'Что посмотреть сегодня'), data = profile(), seeds = mode.seeds || data.seeds.slice(0,2);
-    var options = [], known = {}, day = today(), fallback = false;
+    var options = [], known = {}, day = today(), fallback = false, failed = false;
+    function again() { tonight(mode); }
     function add(card, reason) {
       if (!valid(card) || !date(card) || date(card) > day || known[key(card)] || data.seen[key(card)] || data.started[key(card)]) return;
       if (mode.genre && list(card.genre_ids).indexOf(mode.genre) < 0 && !list(card.genres).some(function (g) { return g && g.id === mode.genre; })) return;
@@ -174,6 +260,7 @@
       return tmdb(job, path + '/recommendations');
     });
     Promise.all(searches).then(function (responses) {
+      failed = responses.some(function (r) { return !r || r.failed; });
       var batches = responses.map(function (r) { return list(r && r.results); });
       for (var n = 0; n < 20; n++) batches.forEach(function (batch, i) {
         add(batch[n], title(seeds[i]) ? 'Похоже на «' + title(seeds[i]) + '»' : 'По вашей истории');
@@ -182,6 +269,7 @@
       bookmarks.forEach(bookmark);
       if (options.length >= 5) return;
       return tmdb(job, mode.genre ? 'discover/movie?with_genres=' + mode.genre : 'movie/popular').then(function (response) {
+        failed = failed || !!response.failed;
         list(response.results).forEach(function (card) { add(card, mode.genre ? 'По настроению' : 'Популярно в TMDB'); });
       });
     }).then(function () {
@@ -201,14 +289,14 @@
       var items = picks.sort(function (a,b) { return rank(b) - rank(a); }).map(function (choice) {
         return {title: title(choice.card) + ' · ' + date(choice.card).slice(0,4), subtitle: choice.reason + ' · ' + choice.status, card: choice.card};
       });
-      show(job, fallback ? 'Без ИИ · Другие варианты' : mode.title, items.length ? items : [{title: 'Нет подходящих вариантов', subtitle: 'Попробуйте другую подборку'}]);
-    }).catch(function () { show(job, mode.title, [{title: 'Не удалось получить подборку'}]); });
+      show(job, fallback ? 'Без ИИ · Другие варианты' : mode.title, items.length ? items : failed ? retry(again) : [{title: 'Нет подходящих вариантов', subtitle: 'Попробуйте другую подборку'}]);
+    }).catch(function () { show(job, mode.title, retry(again)); });
   }
   var icon = '<svg viewBox="0 0 24 24"><path stroke="currentColor" fill="none" stroke-width="2" d="M3 5h18v14H3zM10 9l5 3-5 3z"/></svg>';
   L.Menu.addButton(icon, 'Что посмотреть сегодня', function () {
     var job = begin('menu');
     var modes = [job.scope ? {title: 'Для меня', subtitle: 'По закладкам, избранному и истории'} : {title: 'Популярные фильмы', subtitle: 'Подборка TMDB без истории профиля'},
-      {title: 'Посмеяться', genre: 35}, {title: 'Подумать', genre: 878}, {title: 'Пощекотать нервы', genre: 53}];
+      {title: 'Посмеяться', genre: 35}, {title: 'Фантастика', genre: 878}, {title: 'Пощекотать нервы', genre: 53}];
     var seeds = profile().seeds.filter(function (seed) { return title(seed); }).slice(0,2);
     if (seeds.length && origin() && window.XMLHttpRequest) modes.push({title: 'Подборка с ИИ', ai: true, subtitle: 'Передать модели описания ' + seeds.map(function (s) { return '«' + title(s) + '»'; }).join(', '), seeds: seeds});
     modes.forEach(function (mode) { mode.run = function () { tonight(mode); }; });
@@ -218,11 +306,13 @@
   function order(card) {
     var job = begin('content', 'Порядок просмотра');
     var data = profile(), path = kind(card) + '/' + card.id, day = today();
+    function failed() { show(job, 'Порядок просмотра', retry(function () { order(card); })); }
     function missing() { show(job, 'Порядок просмотра', [{title: 'В TMDB нет данных о коллекции'}]); }
     function episodes(season) {
       var number = season.season_number, heading = number ? 'Сезон ' + number : 'Спецвыпуски';
-      show(job, heading, [{title: 'Загрузка…', subtitle: 'Нажмите для отмены'}]);
+      show(job, heading, loading);
       return tmdb(job, path + '/season/' + number).then(function (group) {
+        if (group.failed) return show(job, heading, retry(function () { episodes(season); }));
         var selected = false;
         var rows = list(group.episodes_original || group.episodes).filter(function (e) {
           return e && e.season_number === number && Number.isInteger(e.episode_number) && e.episode_number > 0;
@@ -269,23 +359,20 @@
       show(job, label(heading) + ' · По дате выхода', items);
     }
     tmdb(job, path).then(function (details) {
+      if (details.failed) return failed();
       if (+details.id !== +card.id || (card.source === 'cub' && date(details) && date(card) && date(details) !== date(card))) return missing();
       if (kind(card) === 'tv') return display(list(details.seasons), title(card), true);
       var collection = details.belongs_to_collection;
       if (!collection || !/^[1-9]\d*$/.test(collection.id)) return missing();
       return tmdb(job, 'collection/' + collection.id).then(function (data) {
+        if (data.failed) return failed();
         if (+data.id !== +collection.id || !list(data.parts).some(function (p) { return p && +p.id === +card.id; })) return missing();
         display(data.parts, data.name || collection.name, false);
       });
-    }).catch(missing);
+    }).catch(failed);
   }
-  L.Listener.follow('full', function (e) {
-    if (e.type !== 'complite' || !e.data || !valid(e.data.movie)) return;
-    if (kind(e.data.movie) === 'movie' && e.data.movie.belongs_to_collection === null) return;
-    var container = e.object.activity.render().find('.buttons--container');
-    if (!container.length || container.find('.view--homelab-order').length) return;
-    var button = $('<div class="full-start__button selector view--homelab-order">' + icon + '<span>Порядок просмотра</span></div>');
-    button.on('hover:enter', function () { order(e.data.movie); });
-    container.append(button);
-  });
+  cardActions().add({order: 3, title: 'Порядок просмотра', run: order, fits: function (card) {
+    var collection = card.belongs_to_collection;
+    return !!valid(card) && (kind(card) === 'tv' || !!collection && /^[1-9]\d*$/.test(collection.id));
+  }});
 })();

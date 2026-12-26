@@ -293,6 +293,29 @@ test('a key press in the opened component cancels automatic continuation without
   h.tick(600); h.L.Keypad.listener.send('keydown', {code: 40});
   h.draw([file()]); h.render(); h.tick(0); h.tick(60000);
   assert.deepEqual(h.starts, []); assert.equal(h.L.Activity.active(), opened);
+  assert.deepEqual(h.notices, ['Автозапуск отменён']);
+});
+
+for (const code of [13, 175, 16]) test('OK, volume and modifier keys do not cancel the opening source, key ' + code, async t => {
+  const h = setup(t); await h.open();
+  h.tick(600); h.L.Keypad.listener.send('keydown', {code});
+  h.draw([file()]); h.render(); h.tick(0);
+  assert.equal(h.starts.length, 1); assert.deepEqual(h.notices, []);
+});
+
+for (const code of [8, 27, 461, 10009]) test('Back cancels the opening source, key ' + code, async t => {
+  const h = setup(t); await h.open();
+  h.tick(600); h.L.Keypad.listener.send('keydown', {code});
+  h.draw([file()]); h.render(); h.tick(0);
+  assert.deepEqual(h.starts, []); assert.deepEqual(h.notices, ['Автозапуск отменён']);
+});
+
+test('a row started by hand while the source opens is not followed by an automatic start', async t => {
+  const h = setup(t), c = await h.open(), rows = [file(4), file()]; let params;
+  h.tick(600);
+  c.draw(rows, {onRender() { params = this; }, onEnter(row) { h.starts.push(row); }});
+  h.render(); params.onEnter(rows[0]); h.tick(0); h.tick(60000);
+  assert.deepEqual(h.starts, [rows[0]]);
 });
 
 test('a shifted saved season index (wrong season drawn) is reported at once instead of waiting a minute', async t => {

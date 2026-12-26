@@ -1,6 +1,7 @@
 (function install() {
   'use strict';
   // @include shared/when-ready.js
+  // @include shared/card-actions.js
   if (!window.appready) return whenReady('recap', install);
   var L = window.Lampa, sync = window.HomelabSync, panel;
   if (window.homelabRecap || !sync || !sync.scope || !sync.rows || !sync.extra || !L || !L.Listener ||
@@ -223,6 +224,7 @@
 
   function menu(ctx) {
     if (!valid(ctx)) return;
+    // Always first: a sync may invalidate ctx while a menu is open, and Select is hidden by then.
     function back() { L.Controller.toggle(ctx.restore); }
     var choices = [{title: 'Прочитать', mode: 'text'}, {title: 'Прослушать с кадрами', mode: 'listen'},
       {title: 'Персонажи и актёры', mode: 'cast'}, {title: 'Задать вопрос', mode: 'ask'},
@@ -232,67 +234,58 @@
       if (mode !== 'ask') return show(ctx, mode, ai);
       if (!L.Input || !L.Input.edit) return L.Noty.show('Клавиатура недоступна');
       L.Input.edit({title: 'Вопрос о просмотренных сериях', value: '', nosave: true}, function (value) {
-        if (!valid(ctx)) return;
         back();
+        if (!valid(ctx)) return;
         var question = String(value || '').trim();
         if (question.length > 400) { L.Noty.show('Максимум 400 символов'); return menu(ctx); }
         if (!question) return menu(ctx);
         // Input.edit also calls back with partial text on Back.
         L.Select.show({title: ai ? 'Отправить вопрос и описания серий ИИ?' : 'Найти ответ в описаниях серий?',
           items: [{title: 'Отмена'}, {title: ai ? 'Отправить ИИ' : 'Найти ответ', send: true}],
-          onBack: function () { menu(ctx); }, onSelect: function (choice) {
-            if (!valid(ctx)) return;
+          onBack: function () { back(); menu(ctx); }, onSelect: function (choice) {
             back();
+            if (!valid(ctx)) return;
             if (choice.send) show(ctx, mode, ai, question); else menu(ctx);
           }});
       });
     }
     L.Select.show({title: 'Что было ранее · ' + ctx.watched.length + ' сер. · до ' + label(ctx.watched[ctx.watched.length - 1]),
       items: choices, onBack: back, onSelect: function (item) {
-        if (!valid(ctx)) return;
         back();
+        if (!valid(ctx)) return;
         if (item.mode !== 'ai') return run(item.mode, false);
         var notice = 'Модель получит описания просмотренных серий, роли и ваш вопрос, если он задан.';
         L.Select.show({title: 'Разрешить отправку данных ИИ на один запрос?', items: [
           {title: 'Отмена', mode: 'cancel'}, {title: 'Пересказ с ИИ', subtitle: notice, mode: 'text'},
           {title: 'Вопрос с ИИ', subtitle: notice, mode: 'ask'}],
-          onBack: function () { menu(ctx); }, onSelect: function (selected) {
-            if (!valid(ctx)) return;
+          onBack: function () { back(); menu(ctx); }, onSelect: function (selected) {
             back();
+            if (!valid(ctx)) return;
             if (selected.mode === 'cancel') menu(ctx); else run(selected.mode, true);
           }});
       }});
   }
-  function attach(card, render) {
-    if (!card || !card.name || !(+card.id > 0) || card.source && card.source !== 'tmdb' ||
-        !render || render.find('.view--homelab-recap').length) return;
-    var button = $('<div class="full-start__button selector view--homelab-recap"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M3 5h18v2H3zm0 6h12v2H3zm0 6h8v2H3zm13-6 6 4-6 4z"/></svg><span>Что было ранее</span></div>');
-    button.on('hover:enter', function () {
-      var owner = sync.scope(), watched = completed(+card.id);
-      if (!owner || !watched.length) return L.Noty.show('В истории нет завершённых серий.');
-      var ctx = {owner: owner, activity: L.Activity.active(), restore: L.Controller.enabled().name,
-        endpoint: endpoint(), signature: JSON.stringify(watched), id: +card.id};
-      if (!ctx.endpoint) return L.Noty.show('Откройте Lampa с домашнего сервера для пересказа');
-      // Autoplay may have continued after the viewer fell asleep. Never infer consent
-      // to reveal a finale from playback progress alone.
-      var choices = watched.map(function (episode, index) {
-        return {title: label(episode), subtitle: 'Включая эту серию · до 24 серий из истории', end: index + 1};
-      }).reverse();
-      function back() { L.Controller.toggle(ctx.restore); }
-      L.Select.show({title: 'До какой серии вы досмотрели? В списке просмотрено от 90%', items: choices, onBack: back,
-        onSelect: function (choice) {
-          back();
-          if (!valid(ctx)) return;
-          ctx.watched = watched.slice(Math.max(0, choice.end - 24), choice.end);
-          menu(ctx);
-        }});
-
-    });
-    render.find('.buttons--container').append(button);
+  function start(card) {
+    var owner = sync.scope(), watched = completed(+card.id);
+    if (!owner || !watched.length) return L.Noty.show('В истории нет завершённых серий.');
+    var ctx = {owner: owner, activity: L.Activity.active(), restore: 'content',
+      endpoint: endpoint(), signature: JSON.stringify(watched), id: +card.id};
+    if (!ctx.endpoint) return L.Noty.show('Откройте Lampa с домашнего сервера для пересказа');
+    // Autoplay may have continued after the viewer fell asleep. Never infer consent
+    // to reveal a finale from playback progress alone.
+    var choices = watched.map(function (episode, index) {
+      return {title: label(episode), subtitle: 'Включая эту серию · до 24 серий из истории', end: index + 1};
+    }).reverse();
+    function back() { L.Controller.toggle(ctx.restore); }
+    L.Select.show({title: 'До какой серии вы досмотрели? В списке просмотрено от 90%', items: choices, onBack: back,
+      onSelect: function (choice) {
+        back();
+        if (!valid(ctx)) return;
+        ctx.watched = watched.slice(Math.max(0, choice.end - 24), choice.end);
+        menu(ctx);
+      }});
   }
-  L.Listener.follow('full', function (event) {
-    if (event.type === 'complite' && event.data && event.object && event.object.activity) attach(event.data.movie, event.object.activity.render());
-  });
-  var active = L.Activity.active();
-  if (active && active.component === 'full' && active.activity) attach(active.card, active.activity.render());
+  cardActions().add({order: 1, title: 'Что было ранее', run: start, fits: function (card) {
+    return !!card.name && +card.id > 0 && (!card.source || /^(tmdb|cub)$/.test(card.source)) && !!sync.scope() && completed(+card.id).length > 0;
+  }});
 })();

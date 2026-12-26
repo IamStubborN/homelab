@@ -88,7 +88,7 @@
       var next = JSON.stringify([snapshots, hiddenSeries().length, writeError || readError, loadedOnce]);
       if (next === stamp) return; stamp = next;
       var focused = L.Controller.own(self), nextOrder = JSON.stringify(data.map(function (item) { return item.card; })), changedOrder = nextOrder !== order, wanted = {};
-      html.find('.homelab-resume-sync').text(!fresh && (writeError || readError) ? 'Продолжение не синхронизировано: показаны последние данные' : '');
+      html.find('.homelab-resume-sync').text(!fresh && (writeError || readError) ? 'Нет связи с сервером. Показан последний сохранённый список' : '');
       html.toggleClass('hide', fresh && !data.length);
       data.forEach(function (item, i) {
         wanted[item.card] = true;
@@ -353,7 +353,10 @@
     '.homelab-resume-row.hide{display:none}' +
     '.homelab-resume-fresh{padding-top:0}' +
     '.homelab-resume-items{display:flex;align-items:stretch}' +
-    '.homelab-resume-title{white-space:normal;font-size:1.8em;margin:0 .6em .8em}' +
+    // Native rows start 1.5em from the edge; em here follows each element's own font size.
+    '.homelab-resume-title{white-space:normal;font-size:1.8em;margin:0 .8333em .8em}' +
+    '.homelab-resume-sync{margin:-.5em 1.5em 1.2em;line-height:1.4;opacity:.7}' +
+    '.homelab-resume-sync:empty{display:none}' +
     '.homelab-resume-card{flex-shrink:0}' +
     '.homelab-resume-card .card__title{line-height:1.3;height:2.6em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}' +
     '.homelab-resume-bar{position:absolute;left:.7em;right:.7em;bottom:.7em;height:.3em;border-radius:1em;background:rgba(255,255,255,.3);overflow:hidden;z-index:1;pointer-events:none}' +
@@ -370,7 +373,7 @@
     '.homelab-resume-track{height:.2em;background:rgba(255,255,255,.25);margin-top:.4em;border-radius:1em;overflow:hidden}' +
     '.homelab-resume-track div{height:100%;background:#fff}' +
     '.homelab-ep:not(.homelab-ep--current) .homelab-resume-track div{background:rgba(255,255,255,.55)}' +
-    '.homelab-resume-empty{padding:1em;opacity:.7}' +
+    '.homelab-resume-empty{padding:1em 0;opacity:.7}' +
     '.homelab-resume-quiet .homelab-resume-card .card__view{-webkit-animation:none!important;animation:none!important}'));
   L.ContentRows.add({name: 'homelab_continue', title: 'Продолжить просмотр', index: 0, screen: ['main'],
     // Resolve at once from the cached list: Main waits for its whole first
@@ -395,7 +398,12 @@
     }
     return result;
   }
-  window.homelabContinue = {recoverSeries: recoverSeries, list: list, find: findEntry, episodeProgress: episodeProgress, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
+  // The actual last viewing of a card, also when the row has nothing left to offer
+  // (a caught-up or postponed series). merged() holds one record per card, the newest.
+  function lastViewing(cardKey) {
+    return merged().find(function (entry) { return entry.card === cardKey && !entry.deleted; });
+  }
+  window.homelabContinue = {recoverSeries: recoverSeries, list: list, find: findEntry, last: lastViewing, episodeProgress: episodeProgress, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) {
       listeners.push(fn);
       return function () { listeners = listeners.filter(function (listener) { return listener !== fn; }); };

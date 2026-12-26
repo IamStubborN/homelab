@@ -150,7 +150,10 @@ An episode past 90% (Lampa's own watched mark) is offered as the next episode
 from its start: within the season, or episode 1 of the next season when TMDB
 season counts say the season ended; a finished series and watched movies leave the
 row. A torrent continuation finds that episode in the same release; online keeps
-the provider/voice within the season.
+the provider/voice within the season. **Новые серии** takes a series only when that
+next episode itself aired after the last viewing. The client looks up its air date
+when a later episode is the newest one; without a date the series stays in
+**Продолжить просмотр**.
 
 Each tile is drawn from the cached record alone (no request): a poster progress
 bar, «S1 E29 · осталось 12 мин» (or «Следующая: S1 E30» once the previous episode
@@ -160,7 +163,7 @@ episodes from the current one: the current episode is highlighted with its
 progress, other episodes of the same season show a watched mark or partial
 progress from the native timeline rows.
 
-A long press on either home row opens **Общий поиск** and **Открыть карточку**
+A long press on either home row opens **Все источники** and **Открыть карточку**
 before any action that changes progress. The same two actions lead the
 household history panel, which also retains its Continue action when available.
 The full picker starts on the selected episode with both online and torrent
@@ -236,8 +239,9 @@ seeded for movies too, so providers with voice buttons open that voice (native
 display names every row after the active button). A movie
 row chosen in the source picker is reopened by its exact URL, else by its index when
 the page has the same row count, each confirmed by translation/text/tag; a capture
-saves only index, count and texts (never the resolver URL). Any key, click or touch
-in the opened component cancels the automatic start. After the component opens,
+saves only index, count and texts (never the resolver URL). An arrow, page or
+channel key, Back, click or touch in the opened component cancels the automatic start
+with a notice; OK and volume keys do not. After the component opens,
 failures and the 60-second timeout show a notice and leave the user there. Only a
 saved online source that cannot launch (the component never opened) falls back:
 to the owned source picker with the original card, exact S/E, saved voice and
@@ -299,8 +303,8 @@ assign a new time to a stale paused player’s close, so:
 - after a dismissal, any newer viewing brings the card back; a dismissal is stamped
   after the newest native viewing of the card.
 
-Any key, click or touch while a torrent or picker launch is still being prepared
-cancels it. Native
+While a tile is being prepared, a loading layer names the title. Back, arrows and
+a tap cancel the launch with a notice; a repeated OK is ignored. Native
 progress supplies historical fallback for cards never captured by the extension;
 matching deletion markers remain honoured.
 Audio/subtitle restoration requires the matching track to exist in that source.

@@ -349,6 +349,12 @@
         log(state, 'skip-missed', {type: part.type, start: part.start, why: why}, part.type + part.start + why);
     }
     function controller() { return C && C.enabled && (C.enabled() || {}).name; }
+    // The segment ran out under its button.
+    function ended() {
+      var video = prompt && V.video();
+      if (video && live(prompt.state) && video.currentTime >= prompt.part.end) logPrompt(prompt.state, prompt.part, 'ended');
+      hide();
+    }
     function dismiss() {
       if (prompt) prompt.part.dismissed = true;
       hide();
@@ -357,7 +363,7 @@
     function tuck(how) {
       if (prompt) {
         prompt.part.tucked = true;
-        logPrompt(prompt.state, prompt.part, how === 'expired' ? how : 'hidden');
+        logPrompt(prompt.state, prompt.part, typeof how === 'string' ? how : 'hidden');
       }
       hide();
     }
@@ -535,10 +541,13 @@
         state.steady = now;
         dropGuess(state);
       }
-      if (!(length >= 300) || !(video.currentTime >= length - TAIL) || now - state.steady < 30000 || pending[state.request] || state.asking || !canNext()) return;
+      if (!(length >= 300) || !(video.currentTime >= length - TAIL) || now - state.steady < 30000 || pending[state.request] || state.asking) return;
       if (state.parts.some(function (part) {
+        // Past the last playlist item a scene after the credits must not lose the search button.
+        if (part.type === 'credits' && !canNext() && !part.dismissed && video.currentTime >= part.end) return false;
         return part.type === 'credits' ? fits(part, video) : part.type === 'postcredits' && video.currentTime < part.end;
       })) return;
+      if (!canNext() && !following(state)) return;
       var start = roundedDuration(length - TAIL);
       state.parts.push(carryRefusal(state, {type: 'credits', start: start, end: END, guess: true}));
     }
@@ -551,6 +560,53 @@
       var list = L.PlayerPlaylist;
       return list && list.next && list.canNext && list.canNext();
     }
+    function episodes(data, key) {
+      var list = data && data[key] && data[key].episodes;
+      return Array.isArray(list) ? list.filter(function (entry) { return entry && number(entry.episode_number); }) : [];
+    }
+    function aired(entry) {
+      var now = new Date(), today = now.getFullYear() + '-' + ('0' + (now.getMonth() + 1)).slice(-2) + '-' + ('0' + now.getDate()).slice(-2);
+      return /^\d{4}-\d{2}-\d{2}$/.test(entry.air_date || '') && entry.air_date <= today;
+    }
+    // The playlist holds only what this release or source has. Past its last item, the episode TMDB
+    // lists next is offered once it has aired. Null while the answer is on its way, false for none.
+    function following(state) {
+      var item = state.item, card = state.work.card, api = window.HomelabSources;
+      if (state.following !== undefined) return state.following;
+      state.following = false;
+      if (!card.name || card.id !== item.id || !api || typeof api.recover !== 'function' || !L.Api || typeof L.Api.seasons !== 'function' || !(item.season > 0)) return false;
+      function ask(number, pick) {
+        state.following = null;
+        L.Api.seasons({id: item.id, source: 'tmdb'}, [number], function (data) {
+          if (!live(state)) return;
+          state.following = false;
+          pick(episodes(data, number));
+        });
+      }
+      function found(number, entry) {
+        if (!entry || !aired(entry)) return;
+        state.following = {season: number, episode: +entry.episode_number};
+        guessTail(state, V.video());
+        draw(state);
+      }
+      function at(list, episode) { return list.find(function (entry) { return +entry.episode_number === episode; }); }
+      try {
+        ask(item.season, function (list) {
+          if (!at(list, item.episode)) return;
+          if (list.some(function (entry) { return +entry.episode_number > item.episode; })) return found(item.season, at(list, item.episode + 1));
+          ask(item.season + 1, function (next) { found(item.season + 1, at(next, 1)); });
+        });
+      } catch (error) { state.following = false; }
+      return null;
+    }
+    // The picker keeps the voice; the source itself may have the episode too, so it is not excluded.
+    function findFollowing(state) {
+      var api = window.HomelabSources, work = state.work, audio = L.HomelabGstAudio, voice = '';
+      if (work.homelab_online) voice = typeof api.sourceVoice === 'function' ? api.sourceVoice(work.homelab_online, work.card) : '';
+      else if (audio && typeof audio.preferences === 'function') voice = ((audio.preferences(work) || {}).audio || {}).title || '';
+      if (!api.recover(work, {position: 0, duration: 0, target: {card: work.card, season: state.following.season, episode: state.following.episode,
+        homelab_track_preferences: {audio: {title: voice}}}}, false) && L.Noty) L.Noty.show('Не удалось открыть поиск следующей серии');
+    }
     function valid(p) {
       return prompt === p && live(p.state) && inside(p.part, V.video());
     }
@@ -559,9 +615,12 @@
       p.timer = null;
       p.text.text(p.label);
       if (p.docked || p.part.type === 'credits') return;
-      if (p.part.left == null) p.part.left = SHOWN;
+      // A short segment ends before the usual time: the strip must end with it.
+      var video = V.video(), rest = Math.max(0, p.part.end - video.currentTime) * 1000 / (video.playbackRate || 1);
+      if (p.part.left == null) p.part.left = p.part.shown = Math.min(SHOWN, rest);
+      p.part.left = Math.min(p.part.left, rest);
       p.at = p.moved = Date.now();
-      strip(p, SHOWN, p.part.left);
+      strip(p, p.part.shown || SHOWN, p.part.left);
       expire(p);
     }
     // The strip shrinks from right to left over the button.
@@ -573,7 +632,7 @@
     }
     function expire(p) {
       if (prompt !== p) return;
-      if (!valid(p)) return hide();
+      if (!valid(p)) return ended();
       // Only playback counts: a stalled stream is not paused, its time just stands still.
       var now = Date.now(), video = V.video();
       if (p.seen !== video.currentTime) { p.seen = video.currentTime; p.moved = now; }
@@ -582,7 +641,7 @@
       p.at = now;
       if (p.paused !== paused) { p.paused = paused; p.button.toggleClass('homelab-intro--paused', paused); }
       // Taking the remote back closes the panel, so wait for one opened by mouse or touch.
-      if (p.part.left <= 0 && !panelOpen()) return tuck('expired');
+      if (p.part.left <= 0 && !panelOpen()) return tuck(p.part.end - video.currentTime <= 0.5 ? 'ended' : 'expired');
       p.clock = setTimeout(function () { expire(p); }, p.part.left > 0 ? Math.min(p.part.left, 200) : 200);
     }
     // New timings or a seek back must not start a refused countdown again.
@@ -593,7 +652,10 @@
       if (p.timer) return refuseAuto(p);
       logPrompt(p.state, p.part, p.due ? 'auto' : 'pressed');
       dismiss();
+      // Watching the scene is not a refusal of what comes after it.
+      if (p.scene) p.part.dismissed = false;
       if (p.next) { if (canNext()) L.PlayerPlaylist.next(); }
+      else if (p.find) findFollowing(p.state);
       else V.to(p.to);
     }
     function countdown(p) {
@@ -615,7 +677,7 @@
         return false;
       });
       if (part && !live(state)) logMissed(state, part, 'off');
-      if (!part || !live(state)) return hide();
+      if (!part || !live(state)) return ended();
       var where = controller(), docked = panelOpen() && beside(where) && (part.tucked || where !== 'player');
       // The same segment from reloaded timings keeps its button and the remote on it.
       if (prompt && part.type !== 'credits' && prompt.part.type === part.type &&
@@ -627,7 +689,7 @@
         if (!dockOnly && !part.tucked) logMissed(state, part, 'menu ' + controller());
         return;
       }
-      var label = part.type === 'intro' ? 'Пропустить заставку' : 'Пропустить повтор', to = part.end, next = false;
+      var label = part.type === 'intro' ? 'Пропустить заставку' : 'Пропустить повтор', to = part.end, next = false, find = false;
       if (part.type === 'credits') {
         var scene = state.parts.find(function (p) {
           return p.type === 'postcredits' && trusted(p, video) && p.start > part.start && p.end > video.currentTime && p.end <= video.duration;
@@ -635,11 +697,13 @@
         if (scene && scene.start <= video.currentTime) return;
         if (scene) { label = 'Сцена после титров'; to = scene.start; }
         else if (canNext()) { label = 'Следующая серия'; next = true; }
+        else if (following(state)) { label = 'Найти следующую серию'; find = true; }
+        else if (state.following === null) return;
         else return logMissed(state, part, 'no next episode');
       }
       var button = $('<button type="button" class="homelab-intro' + (docked ? ' homelab-intro--docked' : '') + ' selector"></button>').appendTo(L.Player.render());
       var text = $('<span class="homelab-intro__text"></span>').appendTo(button);
-      var p = prompt = {state: state, button: button, text: text, docked: docked, paused: false, part: part, label: label, next: next, to: to, scene: scene};
+      var p = prompt = {state: state, button: button, text: text, docked: docked, paused: false, part: part, label: label, next: next, find: find, to: to, scene: scene};
       button.on('hover:enter', function () { activate(p); });
       logPrompt(state, part, 'shown');
       if (docked) return manual(p);

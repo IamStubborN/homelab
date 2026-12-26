@@ -2,8 +2,10 @@
   $('head').append($('<style></style>').text([
     '.homelab-common{position:relative;background:#0d0f13;color:#fafafa;height:100%;display:flex;flex-direction:column;padding:1.15em 4.5% .85em;box-sizing:border-box;overflow:hidden}',
     '.homelab-common>*{position:relative;flex-shrink:0}',
-    '.homelab-common>.homelab-common-art{position:absolute;left:0;top:0;right:0;bottom:0;background:radial-gradient(ellipse at 80% 6%,#6a5046,#303b51 38%,#0d0f13 74%) center 28% no-repeat;background-color:#202836;background-size:cover}',
-    '.homelab-common-art:after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:linear-gradient(90deg,rgba(8,10,14,.94),rgba(8,10,14,.64) 38%,rgba(8,10,14,.08) 80%),linear-gradient(0deg,#0d0f13 0%,#0d0f13 43%,rgba(13,15,19,.72) 58%,rgba(13,15,19,.05) 87%)}',
+    // Fixed: like on the native card the picture runs under Lampa's transparent header, past the clipped screen.
+    '.homelab-common:before{content:"";position:fixed;left:0;top:0;right:0;bottom:0;background:#0d0f13}',
+    '.homelab-common>.homelab-common-art{position:fixed;left:0;top:0;right:0;bottom:0;background:radial-gradient(ellipse at 80% 6%,#6a5046,#303b51 38%,#0d0f13 74%) center 28% no-repeat;background-color:#202836;background-size:cover}',
+    '.homelab-common-art:after{content:"";position:absolute;left:0;top:0;right:0;bottom:0;background:linear-gradient(180deg,rgba(8,10,14,.5),rgba(8,10,14,0) 18%),linear-gradient(90deg,rgba(8,10,14,.94),rgba(8,10,14,.64) 38%,rgba(8,10,14,.08) 80%),linear-gradient(0deg,#0d0f13 0%,#0d0f13 43%,rgba(13,15,19,.72) 58%,rgba(13,15,19,.05) 87%)}',
     '.homelab-common-head{padding:1.7em 0 .35em;text-shadow:0 .1em .45em rgba(0,0,0,.7)}',
     '.homelab-common-heading{font-size:3.75em;font-weight:800;letter-spacing:.105em;text-transform:uppercase;line-height:1.12;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
     '.homelab-common-heading.is-long{font-size:2.4em;letter-spacing:.01em;text-transform:none}',
@@ -78,7 +80,7 @@
     '.homelab-common-icon svg{display:block;width:100%;height:100%}',
     '.homelab-common-icon path:last-child,.is-torrent .homelab-common-icon path:first-child{display:none}',
     '.is-torrent .homelab-common-icon path:last-child{display:block}',
-    '.homelab-common-disclosure{display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:1.65em;line-height:1;min-width:1.6em;min-height:1.6em;margin:-.2em -.52em -.2em .1em;color:#c4c6cf}',
+    '.homelab-common-disclosure{display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:1.65em;line-height:1;width:1.6em;height:1.6em;min-width:40px;min-height:40px;margin:-.2em -.52em -.2em .1em;color:#c4c6cf}',
     '.homelab-common-result.is-native{opacity:.85}.homelab-common-result.is-unavailable{opacity:.55}',
     '.homelab-common-meta{min-width:0;flex:1}',
     '.homelab-common-text{display:flex;align-items:center;min-width:0}',
@@ -112,7 +114,7 @@
     '.homelab-common-result.is-hero.focus .homelab-common-play{background:#fbfaf7;color:#121419;box-shadow:0 .3em 1.3em rgba(9,14,22,.45)}',
     '.homelab-common-result.is-hero .homelab-common-meta{flex:0 1 auto;min-width:0;text-shadow:0 .08em .35em #080a0e}',
     '.homelab-common-result.is-hero .homelab-common-name{flex:0 0 auto;max-width:42%}',
-    '.homelab-common-result.is-hero .homelab-common-line{font-size:.84em;margin-left:.75em;max-width:62%}',
+    '.homelab-common-result.is-hero .homelab-common-line{font-size:.84em;margin-left:.75em;min-width:0;max-width:none}',
     '.homelab-common-result.is-hero .homelab-common-quality{margin-left:.7em;order:1}',
     '.homelab-common-result.is-hero .homelab-common-disclosure{order:2}',
     '.homelab-common-result.is-hero .homelab-common-progress{display:block;margin:.35em 0;height:.24em;background:rgba(255,255,255,.25);border-radius:1em;overflow:hidden}',
@@ -126,7 +128,7 @@
     '.homelab-common .homelab-common-section.focus{outline:0;box-shadow:0 0 0 .17em #fff;background:#32363f;color:#fff}',
     '.homelab-common-more{padding:.7em;text-align:center;border-radius:.7em;background:rgba(255,255,255,.04)}',
     '.homelab-common-skeleton{height:2.6em;margin-bottom:.3em;border-radius:.7em;background:rgba(255,255,255,.05);-webkit-animation:homelab-common-pulse 1.4s ease-in-out infinite;animation:homelab-common-pulse 1.4s ease-in-out infinite}',
-    '.homelab-common-empty{padding:3em 1em;text-align:center}.homelab-common-empty-title{font-size:1.5em;font-weight:600;margin-bottom:.5em}.homelab-common-empty-hint{opacity:.6}',
+    '.homelab-common-empty{padding:3em 1em;text-align:center}.homelab-common-empty-title{font-size:1.5em;font-weight:600;margin-bottom:.5em}.homelab-common-empty-hint{opacity:.6}.homelab-common-retry{display:inline-block;margin-top:1.2em;padding:.8em 1.4em;border-radius:.56em;background:#30343c}.homelab-common .homelab-common-retry.selector.focus{outline:0;background:#fff;color:#101419}',
     '.homelab-common>.homelab-common-detail{position:absolute;top:0;bottom:0;right:0;width:30em;max-width:94%;z-index:5;box-sizing:border-box;display:flex;flex-direction:column;padding:2em 1.6em;background:#14171d;box-shadow:-1em 0 3em rgba(0,0,0,.4);overflow:hidden}',
     '.homelab-common-detail-top{display:flex;align-items:center;margin-bottom:1em}',
     '.homelab-common-ring{min-width:3.4em;height:2.1em;padding:0 .7em;flex-shrink:0;margin-right:.9em;border-radius:.2em;border:1px solid #fff;box-sizing:border-box;display:flex;align-items:center;justify-content:center;font-size:.95em;white-space:nowrap}',
@@ -190,7 +192,7 @@
     '.homelab-common-summary-go{display:none}',
     '.homelab-common-summary{min-width:9.2em;max-width:46%}',
     '.homelab-common-view{width:100%;box-sizing:border-box}.homelab-common-tab{flex:1;padding:.55em .25em;display:flex;align-items:center;justify-content:center;min-height:44px;box-sizing:border-box}',
-    '.homelab-common-status{padding-left:0;margin-left:0}',
+    '.homelab-common-status{padding-left:0;margin-left:0}.homelab-common-status.has-errors .homelab-common-status-text{white-space:normal}',
     '.homelab-common-settings{width:100%;max-width:100%}',
     '.homelab-common-text{flex-wrap:wrap}',
     '.homelab-common-result .homelab-common-line,.homelab-common-result.is-hero .homelab-common-line{order:3;flex-basis:100%;max-width:100%;margin:.28em 0 0;text-align:left}',
@@ -199,12 +201,11 @@
     '.homelab-common-facts>*:not(:last-child){flex-shrink:0}',
     '.homelab-common-result.is-hero .homelab-common-meta{flex:1}',
     '.homelab-common-result.is-hero .homelab-common-play{padding:.9em .7em;font-size:.94em;margin-right:.75em}',
-    '.homelab-common-result.is-hero .homelab-common-disclosure{min-width:1em}',
     '.homelab-common-result.is-hero .homelab-common-quality{margin-left:.35em}',
     '.homelab-common-icon{display:none}',
     '}',
     '@media(max-width:500px){.homelab-common-path,.homelab-common-part~.homelab-common-year:nth-child(n+4){display:none}.homelab-common-filters{justify-content:space-between}.homelab-common .homelab-common-result.is-hero{width:100%;flex-direction:column;align-items:stretch}.homelab-common-result.is-hero .homelab-common-play{align-self:flex-start;margin:0 0 .8em}.homelab-common-result.is-hero .homelab-common-meta{flex:auto}}',
-    '@media(max-height:500px) and (orientation:landscape){.homelab-common{padding-top:.4em;padding-bottom:.3em;font-size:12px}.homelab-common-head{padding:.45em 0 0}.homelab-common-heading,.homelab-common-heading.is-long{font-size:1.6em}.homelab-common-facts,.homelab-common-footer{display:none}.homelab-common-herobox{margin:.45em 0}.homelab-common-result.is-hero .homelab-common-play{padding:.55em .8em}}'
+    '@media(max-height:500px) and (orientation:landscape){.homelab-common{padding-top:.4em;padding-bottom:.3em;font-size:12px}.homelab-common-head{padding:.45em 0 0}.homelab-common-heading,.homelab-common-heading.is-long{font-size:1.6em}.homelab-common-facts{display:none}.homelab-common-footer{padding-top:.25em}.homelab-common-empty{padding:.6em 1em}.homelab-common-herobox{margin:.45em 0}.homelab-common-result.is-hero .homelab-common-play{padding:.55em .8em}}'
   ].join('')));
   L.Component.add(COMPONENT, Common);
   L.Listener.follow('full', function (event) {
@@ -213,5 +214,5 @@
     prefetch(event.data.movie, event.object, event.object.activity.render());
   });
   var active = L.Activity.active(); if (active && active.component === 'full' && active.activity) addButton(active.card, active.activity.render());
-  window.HomelabSources = {Search: Search, sourceVoice: sourceVoice, directIdentity: directIdentity, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, browse: browse, resume: resumeSource, recover: recover};
+  window.HomelabSources = {Search: Search, sourceVoice: sourceVoice, directIdentity: directIdentity, quality: qualityHeight, voiceMatch: voiceMatch, preferences: preferences, describeRelease: describeRelease, canonVoice: canonVoice, voiceLabel: voiceLabel, releaseVoices: releaseVoices, compareRows: compareRows, groupRows: groupRows, browse: browse, resume: resumeSource, recover: recover};
 })(typeof setTimeout === 'function' && setTimeout, typeof clearTimeout === 'function' && clearTimeout);

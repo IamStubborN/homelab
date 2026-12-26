@@ -23,16 +23,44 @@
   // Titles, posters and season sizes from the last session, so the row
   // starts in its final look instead of repainting each tile as TMDB answers.
   var remembered = {}, lastKey = 0;
-  // Any key, click or touch while a launch is still being prepared hands
-  // control back to the user (the online component then owns its own input).
-  function interrupted() {
-    var intent = resumeIntent;
-    if (intent && !intent.launched && Date.now() - intent.created >= 500) cancelResume();
+  // While a launch is being prepared Lampa's own loading layer holds the remote:
+  // Back and arrows cancel, OK does nothing. Without it (an older Lampa) a notice
+  // says the same and any key but OK, or a tap outside the row, cancels.
+  var waiting = null;
+  function interrupted(event) {
+    var intent = resumeIntent, target = event && event.target;
+    if (!intent || intent.launched || waiting && waiting.layer || Date.now() - intent.created < 500) return;
+    if (event && [13, 29443, 117, 65385].indexOf(event.code) >= 0) return;
+    if (target && target.closest && target.closest('.homelab-resume-card')) return;
+    abandon();
   }
-  if (L.Keypad && L.Keypad.listener && typeof L.Keypad.listener.follow === 'function') L.Keypad.listener.follow('keydown', function () { lastKey = Date.now(); interrupted(); });
+  if (L.Keypad && L.Keypad.listener && typeof L.Keypad.listener.follow === 'function') L.Keypad.listener.follow('keydown', function (event) { lastKey = Date.now(); interrupted(event); });
   if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') ['mousedown', 'touchstart'].forEach(function (name) { document.addEventListener(name, interrupted, true); });
-  function intentNew() { return resumeIntent = {created: Date.now()}; }
-  function cancelResume() { if (window.HomelabOnlineResume) window.HomelabOnlineResume.cancel(); if (resumeIntent) clearTimeout(resumeIntent.timer); resumeIntent = null; }
+  function wait(item) {
+    ready();
+    var text = 'Открываем ' + (item.title ? '«' + plain(item.title).slice(0, 60) + '»' : '…');
+    waiting = {layer: !!(L.Loading && L.Loading.start && L.Loading.stop)};
+    if (waiting.layer) L.Loading.start(abandon, text);
+    else waiting.timer = setTimeout(function () { L.Noty.show(text); }, 500);
+  }
+  function ready() {
+    var state = waiting;
+    if (!state) return;
+    waiting = null; clearTimeout(state.timer);
+    if (!state.layer) return;
+    // Stopping hands control back to the row. Keep whatever has taken it since.
+    var name = L.Controller.enabled().name;
+    L.Loading.stop();
+    if (name !== 'loading') L.Controller.toggle(name);
+  }
+  function abandon() { cancelResume(); L.Noty.show('Запуск отменён'); }
+  function launchKey(item) { return item.card + ':' + item.season + ':' + item.episode; }
+  function intentNew(item, owner) {
+    resumeIntent = {created: Date.now(), key: launchKey(item), owner: owner};
+    wait(item);
+    return resumeIntent;
+  }
+  function cancelResume() { if (window.HomelabOnlineResume) window.HomelabOnlineResume.cancel(); if (resumeIntent) clearTimeout(resumeIntent.timer); resumeIntent = null; ready(); }
   function plain(value) { return String(value || '').replace(/[<>"'`]/g, ''); }
   function context() {
     var key = sync.scope();
@@ -76,8 +104,10 @@
         clean.seasons = {};
         Object.keys(entry.seasons).forEach(function (n) { if (/^\d{1,4}$/.test(n) && Number.isInteger(entry.seasons[n])) clean.seasons[n] = entry.seasons[n]; });
       }
-      var aired = entry.aired;
-      if (aired && Number.isInteger(aired.season) && Number.isInteger(aired.episode) && /^\d{4}-\d{2}-\d{2}$/.test(aired.date || '')) clean.aired = {season: aired.season, episode: aired.episode, date: aired.date};
+      ['aired', 'nextAired'].forEach(function (name) {
+        var aired = entry[name];
+        if (aired && Number.isInteger(aired.season) && Number.isInteger(aired.episode) && /^\d{4}-\d{2}-\d{2}$/.test(aired.date || '')) clean[name] = {season: aired.season, episode: aired.episode, date: aired.date};
+      });
       result[card] = clean;
     });
     return result;

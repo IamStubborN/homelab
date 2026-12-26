@@ -32,6 +32,21 @@
     if (next.season !== item.season) delete value.online;
     return value;
   }
+  // «Новая» is about this very episode: a newer one further on does not make it new.
+  // HomeStore.Read applies the same rule to the dates it is sent.
+  function airedSince(item, next) {
+    var known = [item.aired, item.nextAired].filter(function (ep) { return ep && ep.season === next.season && ep.episode === next.episode; })[0];
+    return !!known && next.season > 0 && Date.parse(known.date + 'T00:00:00Z') > item.observed;
+  }
+  // The schedule names only the last aired episode. Another next one needs its own
+  // date, unless even the last one is older than the viewing.
+  function undated(item) {
+    var next = watched(item) && item.aired && item.seasons && item.seasons[item.season] !== undefined && nextEpisode(item, item.seasons), aired = item.aired;
+    if (!next || !(next.season > 0) || !(Date.parse(aired.date + 'T00:00:00Z') > item.observed)) return null;
+    if (next.season > aired.season || next.season === aired.season && next.episode >= aired.episode) return null;
+    var known = item.nextAired;
+    return known && known.season === next.season && known.episode === next.episode ? null : next;
+  }
   function displayItem(item) {
     if (!item || !candidate(item)) return;
     var pref = seriesPreference(item);
@@ -39,7 +54,7 @@
     var plan = projection[item.card];
     if (plan && plan.stamp === fingerprint(item)) {
       if (!plan.tile) return;
-      return plan.tile.next ? advance(item, plan.tile.next, plan.tile.fresh) : item;
+      return plan.tile.next ? advance(item, plan.tile.next, plan.tile.fresh && (!item.aired || airedSince(item, plan.tile.next))) : item;
     }
     if (!watched(item)) return item;
     var seasons = item.seasons, next = nextEpisode(item, seasons);
@@ -48,8 +63,7 @@
     var aired = (!seasons || seasons[item.season] !== undefined) && item.aired;
     // TMDB lists announced episodes too: an episode that has not aired yet is nothing to continue.
     if (aired && next.season !== 0 && (next.season > aired.season || next.season === aired.season && next.episode > aired.episode)) return;
-    var airedAt = aired ? Date.parse(aired.date + 'T00:00:00Z') : NaN;
-    return advance(item, next, Number.isFinite(airedAt) && airedAt > item.observed && next.season !== 0);
+    return advance(item, next, aired && airedSince(item, next));
   }
   function findEntry(cardKey) {
     return displayItem(merged().find(function (item) { return item.card === cardKey; }));
@@ -121,7 +135,25 @@
                 if (value.seasons || value.aired) queueTitles();
               }
             }
-            metadataRunning--; work();
+            // The queued item may be a tile already moved on to its next episode.
+            var next = data && undated(merged().find(function (entry) { return entry.card === item.card; }) || item);
+            if (!next) { metadataRunning--; return work(); }
+            var answered = false;
+            metadataTimers[item.card] = setTimeout(function () { dated(); }, 10000);
+            try { L.Api.sources.tmdb.get(item.card.replace('_', '/') + '/season/' + next.season + '/episode/' + next.episode, {}, dated, function () { dated(); }); }
+            catch (_) { dated(); }
+            // Show the title and poster now. The slot stays taken until the date arrives.
+            work();
+            function dated(ep) {
+              if (answered || context() !== key || owner !== generation) return;
+              answered = true;
+              clearTimeout(metadataTimers[item.card]); delete metadataTimers[item.card];
+              if (ep && /^\d{4}-\d{2}-\d{2}$/.test(ep.air_date || '')) {
+                metadata[item.card] = Object.assign({}, metadata[item.card], {nextAired: {season: next.season, episode: next.episode, date: ep.air_date}});
+                mergeCache = null; dirty = metadataDirty = true;
+              } else if (!ep) resolving[item.card] = Date.now() + 3600000;
+              metadataRunning--; work();
+            }
           }
           try { L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, complete, function () { complete(); }); }
           catch (_) { complete(); }

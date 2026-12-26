@@ -1,6 +1,6 @@
   // @include shared/rezka-title.js
   // ── Search: the catalog walk across providers (one closure, continued in 05 and 06) ──
-  var UNNAMED = 'Без названия', SEARCH_FRESH = 120000, SEARCH_TTL = 600000, RETRY = 60000, runningSearches = {}, searchCache = {keys: [], values: {}};
+  var UNNAMED = 'Без названия', NO_TORRENTS = 'Торрент-поиск недоступен', SEARCH_FRESH = 120000, SEARCH_TTL = 600000, RETRY = 60000, runningSearches = {}, searchCache = {keys: [], values: {}};
   // One search per profile, title, episode and torrent lane: the cache and a prefetched search share it.
   function searchKey(movie, selection, torrents) { return [sync.scope(), movie.name ? 'tv' : 'movie', movie.id, selection.season, selection.episode, torrents === false ? 0 : 1].join('|'); }
   function cachedSearch(key) {
@@ -18,6 +18,7 @@
     });
     this.follow = function (fn) { changed = fn; };
     this.alive = function () { return !closed && run && run.alive(); };
+    this.found = function () { return run && run.rows.length ? run.found() : null; };
     this.checking = function () { return self.alive() ? run.checking() : 0; };
     this.probe = function (rows, lazy) { if (self.alive()) run.probe(rows, lazy); };
     this.voices = function (row) { return !closed && run.voices(row); };
@@ -89,7 +90,7 @@
     this.checking = function () { return alive ? probeQueue.length + probing : 0; };
     function live() { return alive && sync.scope() === scope; }
     var cacheKey = searchKey(movie, selection, options.torrents);
-    var preparing = !!options.warm, preparedPages = 0, pendingPoll, staging = null, previousUrls, retrySoon = false;
+    var preparing = !!options.warm, preparedPages = 0, pendingPoll, staging = null, previousUrls, stale = null, failedProviders = {}, retrySoon = false;
     this.alive = live;
     this.complete = function () { return !preparing && !self.onlinePending && !self.torrentPending; };
     // Persist only in this page's memory. The resolver URLs never enter preferences or history.
@@ -100,6 +101,12 @@
         else probeUrls = previousUrls;
         previousUrls = null;
         staging = null;
+      }
+      if (stale) {
+        // Rows nobody confirmed go only where their search, and their own provider, answered.
+        var torrentsFailed = self.errors.indexOf(NO_TORRENTS) >= 0, onlineFailed = self.errors.length > (torrentsFailed ? 1 : 0), old = stale;
+        self.rows = self.rows.filter(function (row) { return old.indexOf(row) < 0 || (row.kind === 'torrent' ? torrentsFailed : onlineFailed || failedProviders[row.provider]); });
+        stale = null;
       }
       if (self.cachedAt != null || self.errors.length || finishedAt != null) return;
       if (searchCache.keys.indexOf(cacheKey) < 0) { searchCache.keys.push(cacheKey); if (searchCache.keys.length > 20) delete searchCache.values[searchCache.keys.shift()]; }
@@ -148,7 +155,14 @@
         notify();
       }).catch(function () {});
     }
-    function add(row) { if (!live() || seenRows[row.key]) return; seenRows[row.key] = true; known(row); (staging || self.rows).push(row); if (!staging) notify(); return true; }
+    this.found = function () { return {rows: self.rows.slice(), urls: probeUrls}; };
+    // A manual refresh starts from the rows on screen: a new answer replaces its old row in place.
+    function renew(row) {
+      var index = stale ? self.rows.findIndex(function (entry) { return entry.key === row.key; }) : -1;
+      if (index >= 0) self.rows[index] = row;
+      return index >= 0;
+    }
+    function add(row) { if (!live() || seenRows[row.key]) return; seenRows[row.key] = true; known(row); if (!renew(row)) (staging || self.rows).push(row); if (!staging) notify(); return true; }
     function server(path) {
       var address = sync.url(path); if (!address) throw new Error('identity'); return new URL(address);
     }

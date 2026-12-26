@@ -13,11 +13,9 @@ function harness(rows = [episode(1), episode(2)]) {
   class Element {
     constructor() { this.children = []; this.events = {}; }
     on(event, cb) { this.events[event] = cb; return this; }
-    find(selector) { return selector === '.buttons--container' ? this : {length: 0}; }
     attr(key, v) { this[key] = v; return this; }
     text(value) { this.label = value; return this; }
     appendTo(parent) { parent.children.push(this); return this; }
-    append(button) { h.enter = button.events['hover:enter']; }
     empty() { this.children = []; return this; }
   }
   const $ = () => new Element();
@@ -36,11 +34,13 @@ function harness(rows = [episode(1), episode(2)]) {
     Listener: bus, Activity: {active: () => activity}, Api: {img: p => p},
     Modal: {listener: bus, open(m) { h.modal = m; listeners.fullshow({active: m}); },
       close() { listeners.close({active: h.modal}); h.modal = null; }},
-    Controller: {enabled: () => ({name: 'full_start'}), toggle(name) {h.controller = name;}},
+    Controller: {enabled: () => ({name: 'select'}), toggle(name) {h.controller = name;}},
     Input: {edit: (_, cb) => h.edit = cb},
     Select: {show: menu => h.menu = menu}, Noty: {show: message => notices.push(message)}
   };
   const window = h.window = {
+    // The shared card button has its own tests (card-actions.test.cjs).
+    homelabCardActions: {add(entry) { h.enter = () => entry.run({name: 'Test', id: 123}); }},
     appready: true, $, Lampa, location: new URL('https://example.test/'), URL: Address,
     Audio: Sound, AbortController, homelabSyncConfig: {url: 'https://example.test/?secret=never'},
     HomelabSync: {rows: () => rows, extra: row => row.extra, scope: () => h.scope, subscribe: cb => h.change = cb},
@@ -53,7 +53,6 @@ function harness(rows = [episode(1), episode(2)]) {
     slides: [1,2].map(episode => ({season:1, episode, text: 'slide ' + episode, still_path: episode === 1 ? '/a.jpg' : '//invalid'}))};
   vm.runInNewContext(source, {window, $, setTimeout, clearTimeout});
   h.listeners = listeners;
-  listeners.full({type: 'complite', data: {movie: {name: 'Test', id: 123}}, object: {activity:{render:$}}});
   h.pick = index => h.menu.onSelect(h.menu.items[index]);
   h.start = index => {h.enter(); h.pick(0); h.pick(index);};
   return h;
@@ -102,7 +101,7 @@ test('stale response cannot trap a restored modal or leak across profiles', asyn
   h.listeners.toggle({active:old});
   old.onBack();
   assert.equal(h.modal,null);
-  assert.equal(h.controller,'full_start');
+  assert.equal(h.controller,'content');
 });
 test('no history or foreign origin never sends data', () => {
   const h=harness([]); h.enter(); assert.equal(h.notices.length,1);
@@ -128,4 +127,17 @@ test('local speech fallback is stoppable when server speech is unavailable', asy
   h.modal.buttons[0].onSelect(); assert.equal(paused,true);
   h.modal.buttons[0].onSelect(); assert.equal(paused,false);
   h.modal.onBack(); assert.equal(stopped,true);
+});
+test('a sync that arrives with a menu open never leaves the remote in it', () => {
+  const steps={first:[0], ai:[0,4], question:[0,3,'text']};
+  for (const [name,path] of Object.entries(steps)) for (const leave of ['onSelect','onBack']) {
+    const rows=[episode(1),episode(2)], h=harness(rows);
+    h.enter(); path.forEach(step => typeof step === 'string' ? h.edit(step) : h.pick(step));
+    rows.push(episode(3)); h.change(); h.controller='select';
+    h.menu[leave](h.menu.items[1]);
+    assert.equal(h.controller,'content',name+' '+leave);
+  }
+  const rows=[episode(1)], h=harness(rows); h.enter(); h.pick(0); h.pick(3);
+  rows.push(episode(2)); h.change(); h.controller='select'; h.edit('text');
+  assert.equal(h.controller,'content','keyboard');
 });

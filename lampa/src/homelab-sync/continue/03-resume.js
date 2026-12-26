@@ -51,11 +51,17 @@
   // instead of the captured source.
   function resume(item, options) {
     if (item.replay) options = {choose: true};
+    var owner = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null, busy = resumeIntent;
+    // OK pressed again on the tile that is already opening.
+    if (busy && !busy.launched && busy.owner === owner && busy.key === launchKey(item) && !(options && options.choose)) return;
     cancelResume();
     var key = context(), selected = sourceCursor(item.card, item.revision);
     if (L.Player.opened()) return L.Noty.show('Сначала закройте текущий просмотр');
-    var owner = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null;
-    function owned(intent) { return resumeIntent === intent && context() === key && !L.Player.opened() && (!L.Activity || typeof L.Activity.active !== 'function' || L.Activity.active() === owner); }
+    function owned(intent) {
+      var valid = resumeIntent === intent && context() === key && !L.Player.opened() && (!L.Activity || typeof L.Activity.active !== 'function' || L.Activity.active() === owner);
+      if (!valid && resumeIntent === intent) cancelResume();
+      return valid;
+    }
     function metadataFor(intent, done) {
       if (!L.Api.sources || !L.Api.sources.tmdb || typeof L.Api.sources.tmdb.get !== 'function') return done(null);
       L.Api.sources.tmdb.get(item.card.replace('_', '/') + '?append_to_response=external_ids,keywords', {}, function (movie) { done(fullCard(item, movie)); }, function () { done(null); });
@@ -63,7 +69,7 @@
     // Without a usable captured source, offer the picker with the exact
     // episode and position instead of a bare card.
     function chooseSource(notice) {
-      var intent = intentNew(), settled = false;
+      var intent = intentNew(item, owner), settled = false;
       function open(value) {
         if (settled || !owned(intent)) return;
         settled = true; cancelResume();
@@ -88,7 +94,7 @@
       return L.Router.call('full', base);
     }
     if (item.kind === 'online' && item.online) {
-      var onlineIntent = intentNew(), settled = false;
+      var onlineIntent = intentNew(item, owner), settled = false;
       onlineIntent.card = item.card; onlineIntent.cursor = selected;
       var unavailable = function (value) {
         if (!owned(onlineIntent)) return;
@@ -99,7 +105,7 @@
       };
       var launchOnline = function (value) {
         if (settled || !owned(onlineIntent)) return;
-        settled = true; clearTimeout(onlineIntent.timer); onlineIntent.launched = true;
+        settled = true; clearTimeout(onlineIntent.timer); onlineIntent.launched = true; ready();
         var adapter = window.HomelabOnlineResume, launched = false;
         // Once the native component is shown the user stays there: a failure
         // only explains what to choose instead of navigating away.
@@ -113,7 +119,7 @@
       return;
     }
     if (!item.torrent) return chooseSource(item.advance ? '' : 'Выберите источник для продолжения');
-    var intent = intentNew();
+    var intent = intentNew(item, owner);
     intent.timer = setTimeout(fail, 8000);
     function fail() { if (!owned(intent)) return; cancelResume(); chooseSource('Раздача недоступна. Выберите источник для продолжения'); }
     L.Torserver.files(item.torrent, function (data) {

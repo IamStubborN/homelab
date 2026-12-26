@@ -24,8 +24,12 @@ requires opt-in and a matching episode and voice. The source menu can reset loca
 provider penalties. Player settings can disable smart rewind. TV diagnostics are
 opt-in and local. The search timeout keeps results already collected.
 
-TMDB cards expose subscriptions and viewing order. Notifications appear inside
-Lampa while it is open. Checks pause during playback. Subscription state belongs
+**Дополнительно** on a card opens only what applies to it: **Что было ранее**
+after a finished episode, **Ждать выхода** and **Порядок просмотра**. Waiting is
+offered before release and for 180 days after it, while a series can still get
+episodes, and whenever a subscription is saved. Notifications appear inside
+Lampa while it is open; **Ожидаю** in the side menu counts found titles until
+the calendar is opened. Checks pause during playback. Subscription state belongs
 to the current profile on this device. Recaps use descriptions and stills for up
 to 24 watched episodes through a confirmed cutoff. The same-origin AI adapter
 provides local Russian speech via eSpeak NG. Model assistance is optional.
@@ -46,7 +50,7 @@ concatenates them into the served files (`plugins/*.js`, `mods/HomelabSync/*.js`
 committed, so deployment copies files as before. A built file starts with a «Built by» line: edit
 its sources, rebuild, and `node --test tests/` fails while a built file is stale.
 
-The **Общий** picker in `plugins/common-sources.js` uses the title backdrop
+The **Все источники** picker in `plugins/common-sources.js` uses the title backdrop
 and keeps the recommended voice above a scrolling list. **Продолжить** shows
 the saved position for this movie or episode and passes it to the player.
 The episode shortcut opens a numbered grid with the season selector and
@@ -57,11 +61,14 @@ The grid shows watched and partial progress per episode, including specials.
 Returning from the player or syncing the profile updates the existing buttons.
 Season counts are cached for 15 minutes (up to 32 titles). Until a count is
 known, only the selected episode appears. A failed request gets one automatic
-retry. **Обновить поиск** requests fresh counts and keeps usable data on failure.
+retry. **Обновить поиск** requests fresh counts. The found rows stay on screen
+until new answers replace them, and a source that fails keeps its rows.
+A series opens on the saved or last watched episode, also outside the home rows.
 **Параметры** controls source type,
 quality, subtitles, background torrent checks and grouping. The default groups online results by voice.
 Studio aliases, language, original audio and subtitle qualifiers are normalized separately.
 A country, a video format or a subtitle marker alone cannot identify the dub.
+Voice names show the studio first, then the short type («NewComers · Многоголосый»).
 **Другие источники** groups unidentified online streams and providers that
 offer their own voice menu. It expands by default when there are no named
 online voices. **Выбрать озвучку** opens the provider directly.
@@ -74,25 +81,29 @@ The primary action prefers the saved voice, then verified named online
 streams at 1080p or higher, other named online streams, named torrents with
 at least three seeds, unnamed online streams and remaining torrents.
 In mixed searches, early torrents stay selectable while the recommendation
-waits up to two seconds for named online results. Navigation pins the choice.
-Clicking a voice or pressing Right opens its sources. The primary button
-and OK can play a single verified source or resume the saved provider.
-With multiple options they open the chooser. On wide screens the
+waits up to two seconds for named online results. A ready named online voice
+can give way to a sharper one for two more seconds; then, or after the first
+navigation, only the saved voice or loss of the source changes it.
+OK or a click on a voice plays its best source, preferring the saved provider.
+Right or the chevron opens its sources. The chooser still opens where no
+concrete file can be picked. On wide screens the
 side panel lists online sources with quality and availability. Narrow
 screens and grouped releases use the native menu. The best match is
 highlighted. Confirming a specific source starts it. Left or Back restores
-the row. If a selected source disappears, select again. In the ungrouped
-view a concrete item can start directly. The native title search is unchanged.
+the row. If a selected source disappears, select again. The native title search is unchanged.
 When only the provider's own menu is available, the picker prompts for the
 requested episode. The provider can preselect a matching season and episode.
 Playback still requires explicit selection and a matching file for seeking.
 
 The recommendation keeps focus until the first key press. A check beside
-the quality badge marks a measured stream. Rows
+the quality badge marks a measured stream. The badge shows what will play: when
+the profile's default quality limits an online source, it shows the default and
+the details add «есть 4K». Choosing 4K in **Параметры** plays 4K. Rows
 whose source hands out no video are dimmed and sorted last. Torrent cards carry
 seeds, size and codec badges; Right/long press shows the full release title. A
 status line with a spinner and bar reports how many online providers have answered
 and whether torrents are still searched; an empty result explains what to change.
+A failed search says so and offers **Повторить поиск**.
 Quality and subtitle filters follow the HomelabSync profile. Results rank concrete online variants first, followed by seeded torrents and native provider fallbacks. Once a result receives
 focus, late results append without moving it or recentering the scroll. Online
 voices whose quality is only known at playback stay visible under every quality
@@ -101,7 +112,7 @@ Refresh restarts it. Recovery pickers skip the torrent search. Devices without
 `AbortController` get a button that explains the picker is unavailable.
 
 `online.js` loads the picker from the read-only plugins mount and adds
-**Общий** first in the native Watch source chooser through `full/complite`;
+**Все источники** first in the native Watch source chooser through `full/complite`;
 upstream code and source settings are not modified. Catalog requests run at most
 five at once and two per provider, and each provider's requests are paced at
 least 350 ms apart. Traversal is limited to the selected season and episode, a
@@ -177,7 +188,8 @@ A stalled seek leaves the player open until the user chooses an action.
 Retry is shown only when the current source can be retried and GST is not already
 recovering on its own, and Lampa's own switch to a reserve URL is not a failure.
 The card takes the remote only from the bare player, never from the panel (the
-user may be seeking away from a broken spot) or a menu, and once per state:
+user may be seeking away from a broken spot) or a menu, and again whenever
+control returns to the bare player, until Back dismisses it.
 The vertical list starts on Retry and suggests Other source if a retry
 fails. Up/Down move between available actions, with Left/Right retained
 as shortcuts. Moving past an edge hands control to the panel. Back exits
@@ -201,6 +213,10 @@ or saved position. The existing voice menu remains available as well. Native pro
 provider fallbacks cannot guarantee that identity and are excluded from recovery.
 For a user-requested lookup, the old player closes before resolution, including
 owned GST cleanup.
+
+The in-player list puts the same voice first, then **Все источники и озвучки**,
+then other named voices, one row per voice and provider and 12 at most. Unnamed
+streams appear only when nothing is named, one per provider.
 Recovery transfers absolute seconds once; substantially different durations warn,
 and a version shorter than that position starts at zero. This does not align
 edits/cuts or add recovery controls to external Android players.
@@ -311,7 +327,10 @@ seconds after the first frame (90 seconds while an external rendition is being p
 later is announced and left in the menu instead of reloading the video.
 
 When a switch reloads the video, readiness events restore the position and
-playback settings even after a load of more than a minute. A manual retry can
+playback settings even after a load of more than a minute. When the new playlist
+is still shorter than the saved position, the plugin waits up to 90 seconds for it
+to grow and then seeks; a seek by the viewer ends the wait. Until the
+playlist covers it, progress keeps the position from before the switch. A manual retry can
 reuse the original snapshot if the replacement failed before metadata arrived.
 
 ### Track menus
@@ -334,6 +353,8 @@ preferences and other plugins.
   `надписи` (signs, forced, songs) or `полные, для слабослышащих` (SDH), the
   language, `ASS со стилями` for tracks drawn with their own styles, and
   `внешние`/`встроенные`.
+- Online streams use the native list with readable names: the chosen voice for a
+  single unnamed track, otherwise the language.
 - Notices: one when the remembered voice is applied (`Озвучка: LostFilm — как
   в прошлой серии`), and one per voice when its external rendition fails and
   the embedded audio takes over.
@@ -352,7 +373,7 @@ sequence. Each separate one gets its own prompt. An intro that lies almost
 entirely inside the recap is treated as a mislabelled recap and dropped.
 
 An intro or recap prompt takes the remote's focus and leaves after six seconds of
-playback; a strip shrinking from right to left over the button shows the time
+playback, or with the segment if that ends sooner; a strip shrinking from right to left over the button shows the time
 left, and a pause or buffering stops it. An arrow hides the prompt early. While the segment
 lasts, opening the player panel brings it back without a timer, one step above
 the timeline. Back refuses it for the rest of the segment. The next-episode and
@@ -362,12 +383,15 @@ When the server knows other parts of an episode but not its credits, the plugin 
 TheIntroDB for the credits alone. When nobody marked them, or the marks do not fit
 this cut, the next-episode prompt appears for the last 30 seconds. The video length
 must have stood still for 30 seconds first, because a GST playlist grows while it
-encodes. Videos under five minutes and the last playlist item get no such prompt.
+encodes. Videos under five minutes get no such prompt. On the last playlist item
+the button reads **Найти следующую серию** and opens the picker for the next episode
+in the same voice, only when TMDB says that episode has aired. It returns for the
+last 30 seconds after marked credits unless Back refused it.
 
 The player journal (`docker logs lampa-media`) explains each button: `skip-timings`
 lists the segments and who supplied them (`nobody`: no database knows the episode,
 `failed`: one of them did not answer), `skip-prompt` tells what happened to a
-button (`shown`, `pressed`, `auto`, `hidden`, `refused`, `expired`; `guess` marks the
+button (`shown`, `pressed`, `auto`, `hidden`, `refused`, `expired`, `ended` with the segment; `guess` marks the
 30-second one) and `skip-missed` why a segment had none (`length`: it does not fit
 this cut or the length known so far, `menu …`: something else held the remote, `no next episode`, `off`). These
 lines carry the TMDB id, season and episode, and need the audio plugin's reporter.
@@ -712,7 +736,8 @@ sidecar prints each as one `client {...}` JSON line with a UTC `ts`:
 docker logs lampa-media 2>&1 | grep '^client '
 ```
 
-`e` names the event: `play-start`/`play-stop`, `audio-switch` and
+`e` names the event: `play-start`/`play-stop`, `audio-switch` (`from`: the position
+to restore), `audio-restored` (`how`, `restored`, `duration`) and
 `subtitle-switch` (`auto` true for a remembered choice), `hls-error` (fatal
 and notable load, buffer and parsing errors), `hls-recovery`, failed GST probe
 or task, external audio lookup, preparation and fallback, and JASSUB

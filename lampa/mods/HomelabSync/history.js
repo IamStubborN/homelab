@@ -370,7 +370,7 @@
   // Navigation first in both home rows and the household history panel.
   function titleActions(tv, episode) {
     return [
-      {action: 'source', title: 'Общий поиск', subtitle: (episode ? episode + ' · ' : '') + 'Все озвучки, источники и торренты'},
+      {action: 'source', title: 'Все источники', subtitle: (episode ? episode + ' · ' : '') + 'Все озвучки, источники и торренты'},
       {action: 'open', title: 'Открыть карточку', subtitle: tv ? 'Описание, сезоны и актёры' : 'Описание и актёры'}
     ];
   }
@@ -577,7 +577,7 @@
         {title: 'Фильм или последняя серия', separator: true},
         {title: 'В процессе', action: 'progress', selected: options.status === 'progress'},
         {title: 'Просмотрено', action: 'watched', selected: options.status === 'watched'},
-        {title: 'Без таймкода', action: 'unknown', selected: options.status === 'unknown'},
+        {title: 'Без сохранённой позиции', action: 'unknown', selected: options.status === 'unknown'},
         {title: 'По дате просмотра', separator: true},
         {title: 'Сначала новые', action: 'newest', selected: !options.oldest},
         {title: 'Сначала старые', action: 'oldest', selected: !!options.oldest}

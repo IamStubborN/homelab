@@ -2,9 +2,9 @@
   function addButton(movie, render, unsupported) {
     if (!movie || !render || render.find('.view--homelab-sources').length) return;
     var container = render.find('.buttons--container'); if (!container.length) return;
-    var button = $('<div class="full-start__button selector view--homelab-sources">' + PLAY + '<span>Общий</span></div>');
+    var button = $('<div class="full-start__button selector view--homelab-sources">' + PLAY + '<span>Все источники</span></div>');
     button.on('hover:enter', unsupported || function (_, context) {
-      L.Activity.push({component: COMPONENT, title: 'Общий', movie: movie, season: context && context.season, page: 1});
+      L.Activity.push({component: COMPONENT, title: 'Все источники', movie: movie, season: context && context.season, page: 1});
     }); container.prepend(button);
   }
   // The native Watch button is also auto-focused. Only a directional key on this
@@ -253,7 +253,7 @@
       var before = active.homelab_start, next = state.homelab_start;
       if (!before && !next || before && next && before.season === next.season && before.episode === next.episode) return true;
     }
-    pushPicker({component: COMPONENT, title: 'Общий', movie: movie, page: 1}, state);
+    pushPicker({component: COMPONENT, title: 'Все источники', movie: movie, page: 1}, state);
     return true;
   }
   function resumeSource(item, movie, cursor) {
@@ -273,7 +273,7 @@
   }
   function recover(work, snapshot, sameProvider) {
     if (!snapshot || !work || !work.card || !Number.isInteger(work.card.id) || L.Player.playdata() !== work || !L.Player.opened() || typeof L.Player.close !== 'function') return false;
-    var selected = snapshot.selectedRow;
+    var selected = snapshot.selectedRow, playing = work;
     if (selected && (!directIdentity(selected, work.card.name) || sameProvider || selected.native || selected.kind !== 'online' || selected.unavailable ||
         !window.HomelabOnlineResume || typeof window.HomelabOnlineResume.select !== 'function')) return false;
     if (snapshot.target) {
@@ -287,6 +287,7 @@
     var cursor = progressCursor((movie.name ? 'tv_' : 'movie_') + movie.id, null, work);
     var context = {scope: scope, cursor: cursor, season: work.card.name ? work.season : 0, episode: +work.episode || 1, voice: voice, excludeProvider: source && source.provider || '',
       position: Number.isFinite(snapshot.position) ? Math.max(0, snapshot.position) : 0, duration: Number.isFinite(snapshot.duration) ? snapshot.duration : 0, quality: qualityHeight(Object.keys(work.quality || {}).length === 1 ? Object.keys(work.quality)[0] : '') || pref.quality};
+    context.next = !!work.card.name && (work.season !== +playing.season || work.episode !== +playing.episode);
     if (snapshot.otherVoice) { context.excludeVoice = voice; context.voice = ''; }
     var modal = L.Modal, torrentModal = modal && modal.opened && modal.opened() && modal.render && modal.render().find('.torrent-files').length ? modal.render()[0] : null;
     var care = window.HomelabPlayerCare;
@@ -301,7 +302,7 @@
       if (sameProvider && source && adapter && adapter.valid(source)) {
         if (!adapter.resume({card: (movie.name ? 'tv_' : 'movie_') + movie.id, online: Object.assign({}, source), season: context.season, episode: context.episode, position: context.position}, movie,
           function () { L.Noty.show('Источник не ответил. Выберите другой вариант'); }, {quality: context.quality, fromDuration: context.duration, cursor: cursor})) L.Noty.show('Откройте источник заново');
-      } else pushPicker({component: COMPONENT, title: 'Другой источник', movie: movie}, {homelab_recovery: context});
+      } else pushPicker({component: COMPONENT, title: context.next ? 'Следующая серия' : 'Другой источник', movie: movie}, {homelab_recovery: context});
     }, 0);
     return true;
   }

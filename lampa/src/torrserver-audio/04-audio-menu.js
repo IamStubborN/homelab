@@ -111,6 +111,43 @@
       return parts.join(' · ');
     }
 
+    // Lampa builds the audio menu of an online stream itself and names a track by its language code:
+    // «1 / ru». Only such titles are replaced, after Lampa wrote them and before it draws them.
+    var onlineTracks = null;
+    function onlineVoice(work) {
+      var api = window.HomelabSources, source = work.homelab_online;
+      return String(api && typeof api.sourceVoice === 'function' ? api.sourceVoice(source, work.card) : source.voice || '').trim();
+    }
+
+    function namesVoice(text) {
+      text = String(text || '').trim();
+      return !/^(?:default|und|unknown|undefined|[a-z]{2,3}(?:-[a-z]{2,4})?)?$/i.test(text) &&
+        text !== (Lampa.Lang && Lampa.Lang.translate('player_unknown')) && Boolean(voiceStudio(text) || voiceKind(text));
+    }
+
+    function nameOnlineTracks(work, items) {
+      var seen = {};
+      items.forEach(function (item) {
+        var parts = String(item.title || '').split(' / ').slice(1), language = item.language || item.lang;
+        var details = parts.filter(function (part) { return /^\d+ Ch$/.test(part) || item.extra && part === item.extra.fourCC; });
+        if (parts.some(function (part) { return details.indexOf(part) === -1 && namesVoice(part); })) return;
+        // Lampa shows the language instead of the name when a track has both.
+        var title = namesVoice(item.name) ? String(item.name).trim() : items.length === 1 && onlineVoice(work) || languageName(String(language || '').split('-')[0]);
+        if (!title) return;
+        seen[title] = (seen[title] || 0) + 1;
+        item.title = plain([title + (seen[title] > 1 ? ' (' + seen[title] + ')' : '')].concat(details).join(' / '));
+      });
+    }
+
+    if (Lampa.Select && Lampa.Select.listener) {
+      Lampa.PlayerVideo.listener.follow('tracks', function (event) { onlineTracks = {work: Lampa.Player.playdata(), items: event && event.tracks}; });
+      Lampa.Select.listener.follow('preshow', function (event) {
+        var work = Lampa.Player.playdata(), select = event.active;
+        if (work && work.homelab_online && onlineTracks && onlineTracks.work === work && select && Array.isArray(select.items) && select.items === onlineTracks.items)
+          nameOnlineTracks(work, select.items);
+      });
+    }
+
     // Menu hooks and drawn nodes stay out of anything that copies or saves a track.
     function hidden(target, name, value) {
       Object.defineProperty(target, name, {value: value, writable: true, configurable: true, enumerable: false});

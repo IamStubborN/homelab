@@ -148,6 +148,7 @@
       cancelPreparation(active);
       clearTimeout(active.rollbackTimer);
       if (active.cancelRestore) active.cancelRestore();
+      if (active.position) active.position.stop();
       if (active.menu && active.work.voiceovers === active.menu) {
         if (active.previousTracks === undefined) delete active.work.voiceovers;
         else active.work.voiceovers = active.previousTracks;
@@ -244,6 +245,7 @@
         delete work.homelab_external_audio;
         delete work.homelab_retry_playback;
       }
+      if (held && held.work === work) held = null;
       work.homelab_gst_played = true;
       if (!work.homelab_torrent_hash) {
         // Lampa finds the playing item of its playlist by this URL.
@@ -333,7 +335,9 @@
         state.autoNotice = null;
         notify('Озвучка: ' + audioName(track) + (state.voiceChoice ? '' : seriesPlayback(state.work) ? ' — как в прошлой серии' : ' — как в прошлый раз'));
       }
-      report('audio-switch', {auto: Boolean(automatic), track: track.label, external: Boolean(track.external)}, state.work);
+      var snapshot = state.pendingPlayback || !state.position && state.work.homelab_retry_playback;
+      var from = snapshot ? snapshot.time : playbackTime(state);
+      report('audio-switch', {auto: Boolean(automatic), track: track.label, external: Boolean(track.external), from: tenths(from)}, state.work);
       if (state.rollbackTimer) {
         clearTimeout(state.rollbackTimer);
         state.rollbackTimer = null;
@@ -354,14 +358,15 @@
       var oldVideo = Lampa.PlayerVideo.video();
       // A second selection can arrive before the replacement video is ready.
       // Its temporary paused/zero-time state is not the user's playback state.
-      var saved = state.pendingPlayback || state.work.homelab_retry_playback || {
-        time: Number(oldVideo.currentTime) || 0,
+      var saved = snapshot || {
+        time: from,
         paused: automatic && oldVideo.readyState < 1 ? false : oldVideo.paused,
         volume: oldVideo.volume,
         muted: oldVideo.muted,
         rate: oldVideo.playbackRate
       };
       state.pendingPlayback = saved;
+      if (state.position) state.position.stop();
       if (retry) { if (state.work.homelab_torrent_hash) url.searchParams.set('uid', newSessionId()); phase('preparing', state.work); }
       if (state.subtitles && !state.preferences.subtitles) {
         var selectedSubtitle = state.subtitles.find(function (sub) { return sub.mode === 'showing'; });
@@ -387,6 +392,94 @@
       }
     }
 
+    function tenths(value) { return Math.round(value * 10) / 10; }
+
+    // Where playback is, or where it returns to once a new stream is long enough.
+    function playbackTime(state) {
+      if (state.position) return state.position.time;
+      return Number(Lampa.PlayerVideo.video().currentTime) || 0;
+    }
+
+    // Progress savers divide the clock by the length: 10 s of a playlist that is 10.2 s long so far
+    // reads as a finished episode. `held` lasts until the length covers the saved position and the
+    // clock is not at its growing edge, also past a timeout, a seek of the viewer or the player's close.
+    var held = null;
+    function holdPosition(work, time) {
+      var road = work.timeline || {};
+      held = {work: work, time: time, viewer: false,
+        duration: held && held.work === work ? held.duration : Number(road.duration) || 0};
+      restoring(work);
+    }
+
+    // The position to save instead of the clock, in seconds; null when the clock can be trusted.
+    function restoring(work) {
+      if (!held || !work || held.work !== work) return null;
+      var video = work === Lampa.Player.playdata() && Lampa.PlayerVideo.video();
+      var now = video && Number(video.currentTime) || 0, length = video && video.duration;
+      if (length > 0 && length >= held.time && (now < length * 0.9 || !held.duration || length >= held.duration * 0.95)) {
+        held = null;
+        return null;
+      }
+      return now && (held.viewer || now > held.time) ? now : held.time;
+    }
+
+    // Lampa has just written the clock and the short length into the work's timeline, which it saves
+    // every two minutes and on close. Its stop_recording flag would drop those saves altogether, and
+    // other plugins own it (Lampa.Player.timecodeRecording), so the values are corrected instead.
+    function holdTimeline() {
+      var work = Lampa.Player.playdata(), at = restoring(work), road = work && work.timeline;
+      if (at === null || !road) return;
+      road.time = at;
+      road.duration = held.duration;
+      road.percent = held.duration ? Math.min(100, Math.round(at / held.duration * 100)) : 0;
+    }
+
+    // A new GST playlist grows while it encodes, and a seek past its end lands on that end. Return to
+    // the saved position when the length allows it, unless the viewer seeks or it takes too long.
+    var POSITION_WAIT_MS = 90000;
+    function restorePosition(state, video, saved) {
+      var last, timer;
+      function settled(how) {
+        report('audio-restored', {how: how, from: tenths(saved.time), restored: tenths(Number(video.currentTime) || 0),
+          duration: isFinite(video.duration) ? tenths(video.duration) : null}, state.work);
+      }
+      function seek() {
+        // Some browsers report the requested time until the seek ends, so the length decides.
+        var short = video.duration < saved.time;
+        video.currentTime = saved.time;
+        last = short ? video.duration : saved.time;
+        return !short;
+      }
+      var reached = seek();
+      holdPosition(state.work, saved.time);
+      if (reached) return settled('at-once');
+      function stop(how) {
+        if (state.position !== waiting) return;
+        state.position = null;
+        clearTimeout(timer);
+        ['durationchange', 'timeupdate', 'seeking'].forEach(function (name) { video.removeEventListener(name, step); });
+        if (!how) return;
+        if (how === 'viewer' && held && held.work === state.work) held.viewer = true;
+        // A failed video keeps the snapshot for a manual retry.
+        if (!video.error && state.work.homelab_retry_playback === saved) delete state.work.homelab_retry_playback;
+        settled(how);
+      }
+      function step() {
+        if (active !== state || Lampa.PlayerVideo.video() !== video) return stop('replaced');
+        var now = Number(video.currentTime) || 0;
+        // The first events may still carry the requested time. Afterwards playback moves in small steps.
+        if (now !== saved.time) {
+          if (Math.abs(now - last) > 2) return stop('viewer');
+          last = now;
+          if (now >= saved.time - 1) return stop('played');
+        }
+        if (!video.error && video.duration >= saved.time) try { if (seek()) stop('grown'); } catch (error) {}
+      }
+      var waiting = state.position = {time: saved.time, stop: stop};
+      timer = setTimeout(function () { stop('timeout'); }, POSITION_WAIT_MS);
+      ['durationchange', 'timeupdate', 'seeking'].forEach(function (name) { video.addEventListener(name, step); });
+    }
+
     function replaceVideo(state, url, saved) {
       // A failure before metadata clears the active state. A manual retry
       // still needs the position from before the track change.
@@ -406,7 +499,7 @@
         if (valid() || !Lampa.Player.playdata()) video.muted = saved.muted;
         if (keepSnapshot !== true && state.pendingPlayback === saved) state.pendingPlayback = null;
         if (restored && keepSnapshot !== true && valid()) {
-          delete state.work.homelab_retry_playback;
+          if (!state.position) delete state.work.homelab_retry_playback;
           if (state.change) {
             state.change = null;
             updateTrackMenu(state);
@@ -437,7 +530,7 @@
         video.muted = saved.paused ? true : saved.muted;
         video.playbackRate = saved.rate;
         if (!restored && video.readyState >= 1) {
-          try { video.currentTime = saved.time; restored = true; } catch (error) {}
+          try { restorePosition(state, video, saved); restored = true; } catch (error) {}
         }
       }
       function finish() {
@@ -462,7 +555,7 @@
     // Renditions are encoded from the playback position, so tell the sidecar
     // where playback is.
     function externalUrl(track, time) {
-      if (time === undefined) time = Number(Lampa.PlayerVideo.video().currentTime) || 0;
+      if (time === undefined) time = active ? playbackTime(active) : Number(Lampa.PlayerVideo.video().currentTime) || 0;
       return track.url + '?at=' + Math.floor(time);
     }
 

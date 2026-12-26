@@ -14,7 +14,7 @@
   }
   function fingerprint(item) {
     return JSON.stringify([item.revision, item.observed, item.position, item.duration,
-      item.season, item.episode, item.seasons, item.aired]);
+      item.season, item.episode, item.seasons, item.aired, item.nextAired]);
   }
   function homeQuery() {
     var native = [], schedules = {}, count = 0, captured = {};
@@ -22,7 +22,7 @@
     merged().filter(candidate).sort(function (a, b) { return b.observed - a.observed; }).forEach(function (item) {
       if (!captured[item.card] && native.length < 300) native.push(compact(item));
       if (hasEpisode(item) && watched(item) && (item.seasons || item.aired) && count < 300) {
-        schedules[item.card] = {seasons: item.seasons, aired: item.aired};
+        schedules[item.card] = {seasons: item.seasons, aired: item.aired, nextAired: item.nextAired};
         count++;
       }
     });

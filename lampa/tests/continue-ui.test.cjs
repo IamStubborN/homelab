@@ -99,7 +99,7 @@ test('a long title stays intact and both actions use Latin S1 E10', async t => {
 test('long press puts browsing and details first; marking watched advances the series with its captured source', async t => {
   const h = await row(t, [saved, {...saved, card: 'tv_43', title: 'Other'}]);
   h.elements.find(e => e.classes.has('homelab-resume-card')).trigger('hover:long');
-  assert.deepEqual([...h.select().items].map(x => x.title), ['Общий поиск', 'Открыть карточку', 'Отметить просмотренным', 'Я уснул', 'Отложить сериал', 'Убрать из ряда']);
+  assert.deepEqual([...h.select().items].map(x => x.title), ['Все источники', 'Открыть карточку', 'Отметить просмотренным', 'Я уснул', 'Отложить сериал', 'Убрать из ряда']);
   h.choose(h.select().items.find(x => x.action === 'watched'));
   const body = JSON.parse(h.calls.at(-1).options.body);
   assert.equal(body.position, 120); assert.equal(body.duration, 120); assert.equal(body.episode, 2);
@@ -118,7 +118,7 @@ test('marking a movie watched removes it from the row', async t => {
 test('native-only progress without a captured source cannot be marked watched', async t => {
   const native = await row(t, [], h => h.syncRows([{hash: '9', watched_at: 5, position: 40, duration: 120, extra: JSON.stringify({card: 'tv_44', season: 1, episode: 1})}]));
   native.elements.filter(e => e.classes.has('homelab-resume-card')).at(-1).trigger('hover:long');
-  assert.deepEqual([...native.select().items].map(x => x.title), ['Общий поиск', 'Открыть карточку', 'Я уснул', 'Отложить сериал', 'Убрать из ряда']);
+  assert.deepEqual([...native.select().items].map(x => x.title), ['Все источники', 'Открыть карточку', 'Я уснул', 'Отложить сериал', 'Убрать из ряда']);
 });
 
 test('choose source opens the picker for the exact episode and position instead of the captured source', async t => {
@@ -137,7 +137,7 @@ test('an online next episode in another season cannot be marked watched with the
   assert.equal(item.season, 2); assert.equal(item.episode, 1);
   assert.equal(h.window.homelabContinue.watched(item), false);
   h.elements.filter(e => e.classes.has('homelab-resume-card')).at(-1).trigger('hover:long');
-  assert.deepEqual([...h.select().items].map(x => x.title), ['Общий поиск', 'Открыть карточку', 'Я уснул', 'Отложить сериал', 'Убрать из ряда']);
+  assert.deepEqual([...h.select().items].map(x => x.title), ['Все источники', 'Открыть карточку', 'Я уснул', 'Отложить сериал', 'Убрать из ряда']);
 });
 
 test('programmatic refocus of the row does not replay the card bounce; a remote move does', async t => {

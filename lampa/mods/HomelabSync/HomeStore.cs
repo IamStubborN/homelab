@@ -17,6 +17,8 @@ public class HomeSchedule
 {
     public Dictionary<int, int> seasons { get; set; }
     public HomeEpisode aired { get; set; }
+    // The next unwatched episode, sent only when it is not the last aired one.
+    public HomeEpisode nextAired { get; set; }
 }
 
 public class HomeProgress
@@ -96,7 +98,11 @@ public static class HomeStore
             if (next.season > 0 && (sizes == null || count.HasValue) && aired != null)
             {
                 if (next.season > aired.season || next.season == aired.season && next.episode > aired.episode) continue;
-                if (DateTimeOffset.TryParseExact(aired.date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                // «Новая» is about this very episode. Without its own date (an older
+                // client) it stays in the ordinary row.
+                var known = next.season == aired.season && next.episode == aired.episode ? aired : schedule.nextAired;
+                if (known?.season == next.season && known.episode == next.episode &&
+                    DateTimeOffset.TryParseExact(known.date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeUniversal, out var date) && date.ToUnixTimeMilliseconds() > item.observed)
                 {
                     fresh.Add(tile);

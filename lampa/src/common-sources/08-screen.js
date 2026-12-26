@@ -1,7 +1,25 @@
-  // ── The «Общий» screen ──
+  // ── The «Все источники» screen ──
+  // Where a title stands. The home row (list) is capped and drops snoozed series, so ask for this card.
+  // A caught-up series has no next episode to continue: its newest watched one is the place to open.
+  function viewing(movie) {
+    var api = window.homelabContinue, card = (movie.name ? 'tv_' : 'movie_') + movie.id, item = null, best = null;
+    try {
+      if (api) item = typeof api.find === 'function' ? api.find(card) : api.list().find(function (entry) { return entry && entry.card === card; });
+      if (item || !movie.name || typeof sync.rows !== 'function') return item || null;
+      sync.rows().forEach(function (row) {
+        var x = sync.extra(row);
+        if (row.deleted || x.card !== card || !Number.isInteger(x.season) || x.season < 0 || !(x.episode > 0)) return;
+        if (!best || (row.watched_at || 0) > best.observed) best = {card: card, season: x.season, episode: x.episode, observed: row.watched_at || 0, position: 0, duration: 0};
+      });
+      // Synced rows carry no voice. A finished record keeps it, without a position to seek to.
+      var last = best && typeof api.last === 'function' ? api.last(card) : null;
+      if (last && last.online && last.season === best.season && last.episode === best.episode) { best.kind = last.kind; best.online = last.online; }
+    } catch (_) {}
+    return best;
+  }
   // The opening episode: an explicit one, else the last watched season and episode, else S1E1.
   function initialSelection(object, movie) {
-    var tv = !!movie.name, saved = window.homelabContinue && window.homelabContinue.list().find(function (item) { return item.card === (tv ? 'tv_' : 'movie_') + movie.id; });
+    var saved = viewing(movie);
     var season = Number.isInteger(object.season) && object.season >= 0 ? object.season : saved && Number.isInteger(saved.season) && saved.season >= 0 ? saved.season : 1;
     return {season: season, episode: saved && saved.season === season && saved.episode || 1};
   }
@@ -28,14 +46,14 @@
     var search, last = null, kind = recovery ? 'online' : 'all', q = recovery ? 0 : pref.quality, subsOnly = !recovery && pref.subs, tiles = {}, models = {}, shown = 20, visibleItems = [], order = [], locked = false, restoringFocus = false, more = null, torrentsOpen = null, toggled = false, rerank = null, fresh = 0, freshKeys = {}, sequence = '', sequenceKeys = [], reorderAt = 0, dead = false, started = false, refresh, uiIntent = 0, currentScope = sync.scope();
     // Grouped by voice, recovery too: its providers mostly carry the same voice, so one card leads to all of them.
     // Focus follows the recommendation until the first user action.
-    var byRelease = false, grouped = true, untouched = true, placeholder = null, placeholderState = '';
+    var byRelease = false, grouped = true, untouched = true, placeholder = null, placeholderState = '', retry = null;
     // A single backdrop behind the title, playback action and scrolling voice list.
     var title = $('<div class="homelab-common-heading"></div>');
     var facts = $('<div class="homelab-common-facts"></div>'), part = $('<span class="homelab-common-part"></span>');
     var strip = $('<div class="homelab-common-eps hide"></div>'), stripPage = 0;
     status.append($('<div class="homelab-common-spinner"></div>')).append(statusText).append(bar.append(barFill));
     function renderTitle() {
-      title.text(movie.title || movie.name || 'Общий');
+      title.text(movie.title || movie.name || 'Все источники');
       title.toggleClass('is-long', title.text().length > 18);
       facts.empty();
       if (tv) facts.append(part);
@@ -48,7 +66,7 @@
     head.append(title).append(facts);
     renderTitle();
     var filters = $('<div class="homelab-common-filters"></div>');
-    filters.append($('<div class="homelab-common-path"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 8l10-5 10 5-10 5zM2 13l10 5 10-5M2 17l10 5 10-5"/></svg><span>Смотреть</span>Общий</div>'));
+    filters.append($('<div class="homelab-common-path"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 8l10-5 10 5-10 5zM2 13l10 5 10-5M2 17l10 5 10-5"/></svg><span>Смотреть</span>Все источники</div>'));
     var episodes = tv && !recovery ? button('', 'homelab-common-filter', function () {
       if (strip.hasClass('is-expanded')) return collapseStrip();
       strip.addClass('is-expanded');
@@ -69,7 +87,7 @@
     summary.append($('<span class="homelab-common-summary-icon"></span>')).append(summaryText).append($('<span class="homelab-common-summary-go"></span>').text('›'));
     filters.append(summary); root.append(art).append(filters).append(strip).append(head);
     // The hero: the top recommendation; the list continues under it.
-    var recommendation = '', hoveredKey = '', torrentsFirst = false, onlineDeadline = 0, recommendationTimer;
+    var recommendation = '', hoveredKey = '', torrentsFirst = false, onlineDeadline = 0, readyAt = 0, recommendationTimer;
     var waiting = $('<div class="homelab-common-wait hide" role="status"></div>').text('Подбираем источник…');
     root.append(waiting);
     var heroBox = $('<div class="homelab-common-herobox hide"></div>'); root.append(heroBox);
@@ -80,8 +98,8 @@
     // Recovery banner: the kept voice and the one caveat; the hero says what resumes where.
     function recoveryText() {
       if (!recoveryLabel) return;
-      recoveryLabel.empty().append($('<span class="homelab-common-recovery-voice' + (recovery.voice ? '' : ' is-none') + '"></span>').text(recovery.voice ? 'Озвучка: ' + recovery.voice : 'Выберите озвучку'));
-      recoveryLabel.append($('<span class="homelab-common-recovery-note"></span>').text('тайминги версий могут отличаться'));
+      recoveryLabel.empty().append($('<span class="homelab-common-recovery-voice' + (recovery.voice ? '' : ' is-none') + '"></span>').text(recovery.voice ? 'Озвучка: ' + voiceLabel(recovery.voice) : 'Выберите озвучку'));
+      if (!recovery.next) recoveryLabel.append($('<span class="homelab-common-recovery-note"></span>').text('тайминги версий могут отличаться'));
     }
     if (recoveryLabel) { head.after(recoveryLabel); recoveryText(); }
     function active() { return !dead && L.Activity.active() === object; }
@@ -116,7 +134,7 @@
     }
     function resetList() {
       Object.keys(tiles).forEach(function (key) { tiles[key].remove(); }); tiles = {}; models = {};
-      recommendation = ''; hoveredKey = ''; torrentsFirst = false; locked = false; order = []; shown = 20; last = null; fresh = 0; freshKeys = {}; sequence = ''; sequenceKeys = []; scroll.reset();
+      recommendation = ''; readyAt = 0; hoveredKey = ''; torrentsFirst = false; locked = false; order = []; shown = 20; last = null; fresh = 0; freshKeys = {}; sequence = ''; sequenceKeys = []; scroll.reset();
     }
     // OK expands the torrent group below online voices. Torrent-only results remain visible.
     function section(count, open) {
@@ -188,18 +206,10 @@
     function sourceMode() { return grouped && !!(recovery && recovery.voice); }
     // The voice this title is being watched in (Continue): its card leads, from the source that played it.
     function watchedVoice() {
-      if (recovery || !window.homelabContinue || typeof window.homelabContinue.list !== 'function') return null;
-      var card = (movie.name ? 'tv_' : 'movie_') + movie.id, item = null;
-      try { item = window.homelabContinue.list().find(function (entry) { return entry && entry.card === card && entry.kind === 'online' && entry.online; }); } catch (_) {}
-      var voice = item && sourceVoice(item.online, movie);
+      var item = recovery ? null : viewing(movie);
+      var voice = item && item.kind === 'online' && item.online && sourceVoice(item.online, movie);
       var canon = voice ? canonVoice(voice) : null;
       return canon && canon.key ? {key: 'voice:' + canon.key, provider: item.online.provider, cursor: progressCursor(item.card, item.revision), label: canon.label, season: item.season || 0, episode: item.episode || 0, position: Number(item.position) || 0, duration: Number(item.duration) || 0} : null;
-    }
-    // Where this title stands in Continue, whatever played it: the episode strip marks it.
-    function continued() {
-      if (!window.homelabContinue || typeof window.homelabContinue.list !== 'function') return null;
-      var card = (tv ? 'tv_' : 'movie_') + movie.id;
-      try { return window.homelabContinue.list().find(function (entry) { return entry && entry.card === card; }) || null; } catch (_) { return null; }
     }
     var mine = watchedVoice();
     function otherVoices() {
@@ -337,7 +347,7 @@
       var api = window.homelabContinue;
       if (api && typeof api.episodeProgress === 'function') return api.episodeProgress('tv_' + movie.id, selection.season);
       // Older sync bundles only know one viewing. Never infer earlier episodes.
-      var seen = continued(), episode = seen && (seen.advance || seen), result = {};
+      var seen = viewing(movie), episode = seen && (seen.advance || seen), result = {};
       if (episode && episode.season === selection.season && episode.episode > 0) {
         result[episode.episode] = seen.advance ? 100 : seen.duration > 0 ? 100 * seen.position / seen.duration : 0;
       }
@@ -417,7 +427,7 @@
       if (list.indexOf(pending.episode) < 0) list.push(pending.episode);
       return list.sort(function (a, b) { return a - b; });
     }
-    function reorder() { hoveredKey = ''; shown = 20; torrentsFirst = false; locked = false; order = []; scroll.reset(); }
+    function reorder() { recommendation = ''; hoveredKey = ''; shown = 20; torrentsFirst = false; locked = false; order = []; scroll.reset(); }
     function settingEntries() {
       var list = [];
       if (tv && !recovery) {
@@ -483,7 +493,7 @@
     function activateSetting() {
       var entry = settingRows[settingIndex];
       if (!entry) return;
-      if (entry.refresh) { closeSettings(false, true); restart(true); return; }
+      if (entry.refresh) { closeSettings(false, true); if (!search.rows.length) untouched = true; restart(true); return; }
       if (entry.enter) { var wanted = pending; closeSettings(true); entry.enter(wanted); return; }
       var next = (currentIndex(entry) + 1) % entry.values.length;
       entry.set(entry.values[next].value); updateSummary(); draw(); renderSettings(); focusSetting();
@@ -510,7 +520,7 @@
     function openNative(row, item) {
       var point = resumePoint(item), title = movie.name || movie.title;
       if (!recovery && !browsing) {
-        var saved = continued();
+        var saved = viewing(movie);
         point = selectedEpisode(saved) && saved.online && saved.online.provider === row.provider ? browsePoint(saved, movie, progressCursor(saved.card, saved.revision)) : null;
       }
       var menu = {scope: currentScope, provider: row.provider, card: (tv ? 'tv_' : 'movie_') + movie.id,
@@ -530,7 +540,7 @@
     function refreshPoint() {
       if (!browsing || !active() || currentScope !== sync.scope()) return;
       var api = window.homelabContinue, key = (tv ? 'tv_' : 'movie_') + movie.id;
-      var entry = api && typeof api.find === 'function' ? api.find(key) : continued();
+      var entry = api && typeof api.find === 'function' ? api.find(key) : viewing(movie);
       if (entry && entry.card === key && selectedEpisode(entry)) {
         if (selectedEpisode(start) && start.observed && entry.observed && entry.observed < start.observed) return;
         start = browsePoint(entry, movie, progressCursor(key, entry.revision));
@@ -605,9 +615,17 @@
     }
     function qualityClass(value) { return value >= 2160 ? 'is-uhd' : value >= 1080 ? 'is-hd' : value ? 'is-sd' : 'is-none'; }
     function gigabytes(release) { var size = Number(release.Size || release.size); return size > 0 ? (size / 1073741824).toFixed(1).replace('.', ',') + ' ГБ' : ''; }
+    // Lampa starts an online stream in the profile's default quality when the source lists it, else in the best one.
+    // Without an explicit quality that is the picture to announce; a complete list without the default proves the best plays.
+    function playedHeight(row) {
+      var best = row.qualities[0] || 0, usual = parseInt(L.Storage.field('video_quality_default'), 10);
+      if (row.kind !== 'online' || q || recovery && recovery.quality || !(usual >= 360) || usual >= best) return best;
+      return (row.available || row.qualities).indexOf(usual) >= 0 || !row.listed ? usual : best;
+    }
+    function betterNote(row) { return playedHeight(row) < (row.qualities[0] || 0) ? 'есть ' + qualityLabel(row.qualities[0]) : ''; }
     // What a card shows; the signature lets draw() skip unchanged cards instead of rebuilding them.
     function view(item, hero) {
-      var row = item.best, count = item.rows.length, best = row.qualities[0] || 0;
+      var row = item.best, count = item.rows.length, best = row.qualities[0] || 0, played = playedHeight(row), better = row.unavailable ? '' : betterNote(row);
       if (item.key === 'native') {
         var names = item.rows.map(function (entry) { return entry.providerName; }).filter(function (name, index, all) { return all.indexOf(name) === index; });
         var nativeModel = {voice: 'Открыть в источниках', details: plural(names.length, SOURCES) + ': ' + names.slice(0, 4).join(', ') + (names.length > 4 ? '…' : '') + ' · выбор внутри источника',
@@ -622,18 +640,18 @@
       }
       if (item.source) {
         var sourceModel = {voice: sourceName(row), badges: [], cls: 'is-online is-source', note: ''};
-        sourceModel.details = [row.canon && row.canon.label || row.identityVoice, row.unavailable ? 'Не отдаёт видео' : !best ? 'Качество уточняется' : ''].filter(Boolean).join(' · ');
+        sourceModel.details = [shownVoice(row), row.unavailable ? 'Не отдаёт видео' : !best ? 'Качество уточняется' : better].filter(Boolean).join(' · ');
         var sourceLangs = subtitleLanguagesOf([row]);
         if (sourceLangs !== null) sourceModel.badges.push([sourceLangs || 'субтитры', 'is-subs']);
         if (row.unavailable) { sourceModel.quality = 'нет видео'; sourceModel.qcls = 'is-off'; sourceModel.cls += ' is-unavailable'; }
-        else if (best) { sourceModel.quality = qualityLabel(best); sourceModel.qcls = qualityClass(best); }
+        else if (best) { sourceModel.quality = qualityLabel(played); sourceModel.qcls = qualityClass(played); }
         else { sourceModel.quality = '—'; sourceModel.qcls = 'is-none'; }
         sourceModel.cls += ' has-' + sourceModel.qcls.slice(3);
         if (!row.unavailable && best) sourceModel.note = row.verified === 'play' ? 'по просмотру' : row.measured ? 'проверено' : row.doubtful ? 'заявлено, не проверено' : 'заявлено';
         sourceModel.measured = !!row.measured;
         return finishModel(sourceModel, item, hero);
       }
-      var voice = !grouped ? row.voice : row.kind === 'torrent' ? (item.torrentVoice && item.torrentVoice.label || (byRelease ? row.release.Title : row.voice)) : row.canon && row.canon.label || row.identityVoice || row.voice;
+      var voice = !grouped ? (row.release ? row.voice : studioFirst(row.voice)) : row.kind === 'torrent' ? (item.torrentVoice && studioFirst(item.torrentVoice.label) || (byRelease ? row.release.Title : row.voice)) : shownVoice(row) || row.voice;
       if (voice === UNNAMED) voice = row.providerName;
       var label = item.torrentVoice || (!row.release && row.canon);
       if (grouped && label && label.subs && label.studio && STUDIOS[label.studio]) voice += ' · Субтитры' + (label.subLang ? ' ' + label.subLang : '');
@@ -648,20 +666,21 @@
         if (described.languages) model.badges.push([described.languages, '']);
         if (byRelease) model.details = described.title + ' · ' + row.providerName;
         else if (described.voices.length > 1 && item.torrentVoice) {
-          var others = releaseLabels(row).filter(function (label) { return label.key !== item.torrentVoice.key; }).map(function (label) { return label.label; });
+          var others = releaseLabels(row).filter(function (label) { return label.key !== item.torrentVoice.key; }).map(function (label) { return studioFirst(label.label); });
           if (others.length) model.details += ' · ' + others.slice(0, 2).join(', ');
         }
         if (tv) model.details += ' · Выбор серии в раздаче';
         if (row.voiceProbe === 'pending') model.details = 'Определяю озвучки…';
-        else if (row.voiceProbe === 'failed') model.details = 'Не удалось определить озвучки · → Повторить';
+        else if (row.voiceProbe === 'failed') model.details = 'Не удалось определить озвучки · Можно повторить';
         else if (row.voiceProbe === 'done' && !described.voices.length) model.details = 'Названия озвучек не найдены';
-        else if (!described.voices.length && canReadVoices(row)) model.details = '→ Определить озвучки · ' + model.details;
+        else if (!described.voices.length && canReadVoices(row)) model.details = 'Можно определить озвучки · ' + model.details;
       } else if (row.unavailable) model.details += ' · Не отдаёт видео';
       else if (!best) model.details += row.native ? ' · Качество неизвестно · Открыть источник' : ' · Качество уточняется';
+      else if (better) model.details += ' · ' + better;
       // Subtitle tracks (an online file, a release's streams or title), or a subtitled voice: the CC mark carries the word.
       if (langs !== null) model.badges.push([langs || 'субтитры', 'is-subs']);
       if (row.unavailable) { model.quality = 'нет видео'; model.qcls = 'is-off'; model.cls += ' is-unavailable'; }
-      else if (best) { model.quality = qualityLabel(best); model.qcls = qualityClass(best); }
+      else if (best) { model.quality = qualityLabel(played); model.qcls = qualityClass(played); }
       else { model.quality = '—'; model.qcls = 'is-none'; }
       model.cls += ' has-' + model.qcls.slice(3);
       if (!row.unavailable && best && row.kind === 'online') {
@@ -673,26 +692,21 @@
       if (item.mine) model.cls += ' is-mine';
       return finishModel(model, item, hero);
     }
+    // OK plays the best source of a named voice. Only a card with nothing definite to play opens its list:
+    // unnamed uploads, twin files, an identity the bridge refuses, or no source with video.
     function choiceLabel(item) {
-      if (!grouped || item.source || item.best.native) return '';
-      if (!item.best.release) return 'Выбрать источник';
-      return item.rows.length > 1 || item.torrentVoice ? 'Выбрать раздачу' : '';
+      var row = item.best;
+      if (!grouped || item.source || row.native || row.release) return '';
+      return unnamedOnline(row) || row.unavailable || !directIdentity(row, tv) || row.match && row.match.requireUrl ? 'Выбрать источник' : '';
     }
     function technicalDetails(row, voice) {
       var details = [row.soundWarning, row.release && voiceTech(row.release.Title).format];
       labelsFor(row, voice).forEach(function (label) { details.push(label.warning, label.format); });
       return details.filter(function (value, index) { return value && details.indexOf(value) === index; }).join(' · ');
     }
-    // The adjacent voice and Right always open the list. Only a single,
-    // confirmed online source or the saved provider can skip that step.
-    function primaryChoice(item, point) {
-      var row = item.best, choice = choiceLabel(item);
-      if (item.heroChoice || !choice || row.release || item.rows.length !== 1 || !directIdentity(row, tv) || unnamedOnline(row) || row.unavailable) return choice;
-      var saved = point && point.position > 0 && item.mine && mine && row.provider === mine.provider;
-      return saved || isChecked(item) ? '' : choice;
-    }
     function primaryAction(item, point) {
-      return primaryChoice(item, point) || (item.best.release ? 'Открыть раздачу' : point && point.position > 0 ? 'Продолжить' : 'Смотреть');
+      // A release opens Lampa's file list, so it does not promise playback.
+      return choiceLabel(item) || (item.best.release ? 'Открыть раздачу' : point && point.position > 0 ? 'Продолжить' : 'Смотреть');
     }
     function finishModel(model, item, hero) {
       var tech = technicalDetails(item.best, item.torrentVoice);
@@ -702,7 +716,6 @@
         model.cls += ' is-hero';
         var point = resumePoint(item), at = point && point.position, duration = point && point.duration;
         model.action = primaryAction(item, point);
-        item.heroChoice = model.choice = primaryChoice(item, point);
         if (at > 0) {
           model.time = L.Utils.secondsToTime(at).replace(/^00:/, '');
           if (duration > at) {
@@ -750,7 +763,7 @@
         if (models[key].nativeOne) { touch(); open(models[key].best, models[key]); }
         else startPick();
       }
-      var arrow = $('<span class="homelab-common-disclosure">›</span>').on('click', disclose);
+      var arrow = $('<span class="homelab-common-disclosure" role="button" aria-label="Источники">›</span>').on('click', disclose);
       var meta = $('<div class="homelab-common-meta"></div>').on('click', function (event) {
         if (heroBox[0].contains(tile[0])) disclose(event);
       });
@@ -770,14 +783,14 @@
           var item = models[key];
           if (!item || picking || settingsOpen || !active()) return;
           touch(); last = tile[0];
-          var choose = key === recommendation ? primaryChoice(item, resumePoint(item)) : choiceLabel(item);
-          if (choose || key === 'native') startPick();
+          if (choiceLabel(item) || key === 'native') startPick();
           else open(item.best, item);
         })
         .on('hover:long', function () { touch(); if (models[key]) sourceMenu(models[key]); });
       return tile;
     }
     // One source of a card, as the detail panel and the source menu name it.
+    function shownVoice(row) { return studioFirst(row.canon && row.canon.label || row.identityVoice); }
     function sourceName(entry) {
       if (entry.release || entry.native) return entry.providerName;
       // What sets this source's track apart within the card: «Дублированный HDrezka» under HDRezka reads «Дублированный».
@@ -796,11 +809,11 @@
     }
     // A compact label must not make two files of one provider indistinguishable.
     function sourceNames(rows) {
-      var names = rows.map(sourceName), counts = Object.create(null);
-      names.forEach(function (name) { counts[name] = (counts[name] || 0) + 1; });
+      function repeated(names) { return names.map(function (name) { return names.indexOf(name) !== names.lastIndexOf(name); }); }
+      var names = rows.map(sourceName), twins = repeated(names);
+      var full = rows.map(function (row) { return row.providerName + ' · ' + studioFirst(row.voice); }), same = repeated(full);
       return names.map(function (name, index) {
-        var row = rows[index];
-        return counts[name] > 1 ? row.providerName + ' · ' + row.voice : name;
+        return !twins[index] ? name : same[index] ? rows[index].providerName + ' · ' + rows[index].voice : full[index];
       });
     }
     function rowLine(row) {
@@ -808,7 +821,7 @@
       if (row.native) return 'Открыть в источнике';
       var note = subtitleNote(row), subtitles = note ? ' · ' + note : '';
       if (!row.qualities.length) return 'Качество уточняется' + subtitles;
-      return row.qualities.map(qualityLabel).join(' / ') + (row.kind === 'online' ? (row.verified === 'play' ? ' · по просмотру' : row.measured ? ' · проверено' : ' · заявлено') + (row.measured && row.claimed > (row.qualities[0] || 0) ? ' (заявлено ' + qualityLabel(row.claimed) + ')' : '') : '') + subtitles;
+      return (betterNote(row) ? qualityLabel(playedHeight(row)) + ' · ' + betterNote(row) : row.qualities.map(qualityLabel).join(' / ')) + (row.kind === 'online' ? (row.verified === 'play' ? ' · по просмотру' : row.measured ? ' · проверено' : ' · заявлено') + (row.measured && row.claimed > (row.qualities[0] || 0) ? ' (заявлено ' + qualityLabel(row.claimed) + ')' : '') : '') + subtitles;
     }
     function releaseLine(entry, voice) {
       var seeds = Number(entry.release.Seeders);
@@ -830,16 +843,15 @@
       if (entry.release) { var seeds = Number(entry.release.Seeders); return [Number.isFinite(seeds) && seeds < MIN_SEEDS ? 'is-bad' : '', [entry.qualities.length ? qualityLabel(entry.qualities[0]) : '', Number.isFinite(seeds) ? plural(seeds, ['сид', 'сида', 'сидов']) : '', gigabytes(entry.release)].filter(Boolean).join(' · ')]; }
       var best = entry.qualities[0] || 0;
       if (!best) return ['', 'уточняется'];
-      if (entry.measured && entry.claimed > best) return ['is-warn', qualityLabel(best) + ' · заявлено ' + qualityLabel(entry.claimed)];
-      return [entry.measured ? 'is-ok' : '', qualityLabel(best) + (entry.verified === 'play' ? ' · по просмотру' : entry.measured ? ' · проверено' : ' · заявлено')];
+      if (entry.measured && entry.claimed > best) return ['is-warn', [qualityLabel(playedHeight(entry)), betterNote(entry)].filter(Boolean).join(' · ') + ' · заявлено ' + qualityLabel(entry.claimed)];
+      return [entry.measured ? 'is-ok' : '', [qualityLabel(playedHeight(entry)), betterNote(entry)].filter(Boolean).join(' · ') + (entry.verified === 'play' ? ' · по просмотру' : entry.measured ? ' · проверено' : ' · заявлено')];
     }
     function showHints(item, action) {
       var row = item && item.best;
       var choice = row && choiceLabel(item);
       var point = row && resumePoint(item);
-      var ok = action || choice || (!row ? 'Выбрать' : row.native ? 'Открыть источник' : row.release ? 'Открыть раздачу' : point && point.position > 0 ? 'Продолжить' : 'Смотреть');
-      if (item && item.key === recommendation) ok = primaryAction(item, point);
-      var right = !row ? '' : choice || 'Подробнее';
+      var ok = action || choice || (!row ? 'Выбрать' : row.native ? 'Открыть источник' : primaryAction(item, point));
+      var right = !row ? '' : choice || (row.native || !grouped ? 'Подробнее' : row.release ? 'Раздачи' : 'Источники');
       var key = ok + right;
       if (hint.data('keys') === key) return;
       hint.data('keys', key).empty();
@@ -878,7 +890,7 @@
       var row = item.best, model = view(item, false);
       var said = verdict(item), langs = subtitleLanguagesOf(item.rows);
       var subs = langs !== null ? langs || 'есть' : '';
-      var kindLabel = item.source ? (row.canon && row.canon.label || row.identityVoice) : 'Онлайн · ' + plural(item.rows.length, SOURCES);
+      var kindLabel = item.source ? shownVoice(row) : 'Онлайн · ' + plural(item.rows.length, SOURCES);
       var stamp = JSON.stringify([model.qcls, model.quality, model.voice, kindLabel, said, subs, row.key,
         item.rows.map(function (entry, index) { return [entry.key, entry.match && entry.match.url, names[index], sourceValue(entry), sourceDetails(entry)]; })]);
       if (state.stamp === stamp) return null;
@@ -901,11 +913,11 @@
       return list;
     }
     function describeSource(state, entry) {
-      var said = verdict({best: entry}), height = entry.qualities[0] || 0;
+      var said = verdict({best: entry}), height = playedHeight(entry);
       state.ring.removeClass('is-uhd is-hd is-sd is-none is-off').addClass(entry.unavailable ? 'is-off' : qualityClass(height))
         .text(entry.unavailable ? 'нет видео' : qualityLabel(height) || '—');
       state.verdict.removeClass('is-ok is-warn is-bad').addClass(said[0]).text(said[1]);
-      state.info.text(sourceDetails(entry));
+      state.info.text([entry.unavailable ? '' : betterNote(entry), sourceDetails(entry)].filter(Boolean).join(' · '));
     }
     function sourceLine(entry, best, name) {
       var value = sourceValue(entry), line = $('<div class="homelab-common-source' + (best ? ' is-best' : '') + '"></div>');
@@ -1006,7 +1018,7 @@
       var row = item.best, items = [];
       if (search) search.probe(item.rows, true);
       if (item.key === 'native' || row.native) item.rows.forEach(function (entry) { items.push({title: entry.providerName, subtitle: entry.voice, open: entry}); });
-      else if (row.release && (item.rows.length > 1 || choiceLabel(item))) item.rows.forEach(function (entry) { items.push({title: String(entry.release.Title).slice(0, 160), subtitle: releaseLine(entry, item.torrentVoice) + (entry === row ? (entry === item.rows[0] ? ' · лучшая' : ' · выбрана') : ''), open: entry, selected: entry === row}); });
+      else if (row.release && (item.rows.length > 1 || item.torrentVoice)) item.rows.forEach(function (entry) { items.push({title: String(entry.release.Title).slice(0, 160), subtitle: releaseLine(entry, item.torrentVoice) + (entry === row ? (entry === item.rows[0] ? ' · лучшая' : ' · выбрана') : ''), open: entry, selected: entry === row}); });
       else if (row.release) {
         items.push({title: row.release.Title, subtitle: releaseLine(row, item.torrentVoice), noenter: true}, {title: 'Смотреть', open: row});
       }
@@ -1020,7 +1032,7 @@
         if (canReadVoices(entry)) items.push({title: 'Определить озвучки', subtitle: 'TorrServer подключится к раздаче и прочитает сведения о дорожках' +
           (item.rows.length > 1 ? ' · №' + (index + 1) + ' · ' + entry.release.Title : ''), voices: entry});
       });
-      var heading = item.key === 'native' || row.native ? row.providerName || 'Открыть в источнике' : row.release ? (item.rows.length > 1 ? plural(item.rows.length, ['раздача', 'раздачи', 'раздач']) : 'Раздача') : (item.rows.length > 1 ? plural(item.rows.length, SOURCES) + ' · ' : '') + (row.canon && row.canon.label || row.identityVoice);
+      var heading = item.key === 'native' || row.native ? row.providerName || 'Открыть в источнике' : row.release ? (item.rows.length > 1 ? plural(item.rows.length, ['раздача', 'раздачи', 'раздач']) : 'Раздача') : (item.rows.length > 1 ? plural(item.rows.length, SOURCES) + ' · ' : '') + shownVoice(row);
       var owner = search, intent = uiIntent;
       choose(heading, items, function (value) {
         if (!active() || owner !== search || intent !== uiIntent || sync.scope() !== currentScope) return;
@@ -1038,15 +1050,21 @@
     }
     function showPlaceholder(state, loading) {
       if (state === placeholderState) { if (placeholder) body.append(placeholder); return; }
-      placeholderState = state; if (placeholder) { placeholder.remove(); placeholder = null; }
+      placeholderState = state; retry = null; if (placeholder) { placeholder.remove(); placeholder = null; }
       if (!state) return;
       if (loading) {
         placeholder = $('<div class="homelab-common-skeletons"></div>');
         for (var i = 0; i < 4; i++) placeholder.append($('<div class="homelab-common-skeleton"></div>'));
       } else {
         placeholder = $('<div class="homelab-common-empty"></div>');
-        placeholder.append($('<div class="homelab-common-empty-title"></div>').text(recovery ? 'Других подходящих источников нет' : 'Ничего не нашлось'));
-        placeholder.append($('<div class="homelab-common-empty-hint"></div>').text(subsOnly ? 'Вариантов с субтитрами нет — снимите фильтр в параметрах (→)' : q ? 'В качестве ' + qualityLabel(q) + ' вариантов нет — выберите «Любое» в параметрах (→)' : kind !== 'all' ? 'Попробуйте «Всё» в параметрах (→)' : 'Нажмите → и «Обновить поиск», чтобы поискать заново'));
+        // Nothing was found because nothing answered: name the failure, not the title.
+        var none = !search.rows.length, failed = none && search.errors.length;
+        placeholder.append($('<div class="homelab-common-empty-title"></div>').text(failed ? 'Не удалось выполнить поиск' : recovery ? 'Других подходящих источников нет' : 'Ничего не нашлось'));
+        placeholder.append($('<div class="homelab-common-empty-hint"></div>').text(failed ? search.errors.join(' · ') : subsOnly ? 'Вариантов с субтитрами нет — снимите фильтр в «Параметрах»' : q ? 'В качестве ' + qualityLabel(q) + ' вариантов нет — выберите «Любое» в «Параметрах»' : kind !== 'all' ? 'Попробуйте «Всё» в «Параметрах»' : 'Источники могли не успеть ответить'));
+        if (none) {
+          retry = button('Повторить поиск', 'homelab-common-retry', function () { untouched = true; restart(true); });
+          placeholder.append(retry);
+        }
       }
       body.append(placeholder);
     }
@@ -1066,6 +1084,7 @@
       if (unnamedOnline(row)) return 4;
       return checkedHD(row) ? 1 : 2;
     }
+    function readyToPlay(item) { return priority(item) < 3 && !choiceLabel(item); }
     function recommend(items) {
       clearTimeout(recommendationTimer);
       var wasWaiting = !waiting.hasClass('hide');
@@ -1087,6 +1106,17 @@
         }
       }
       var delay = onlineDeadline - Date.now();
+      // A button that is ready to play keeps its voice: OK now starts it at once. Only the saved voice may
+      // take its place; a chooser, a torrent or an unnamed upload still gives way to a named stream.
+      // For two seconds, until the first key, a sharper named voice (no less verified) may still replace it.
+      var shownItem = items.find(function (item) { return item.key === recommendation; });
+      if (shownItem && readyToPlay(shownItem) && level > 0) {
+        if (!untouched || Date.now() - readyAt >= 2000) return shownItem;
+        return items.reduce(function (chosen, item) {
+          return readyToPlay(item) && priority(item) <= priority(chosen) && playedHeight(item.best) > playedHeight(chosen.best) &&
+            compareRows(item.best, chosen.best) < 0 ? item : chosen;
+        }, shownItem);
+      }
       if (kind === 'all' && search.onlinePending && level >= 3 && delay > 0) {
         waiting.text('Подбираем источник…').removeClass('hide');
         recommendationTimer = setTimeout(function () {
@@ -1094,6 +1124,7 @@
         }, delay);
         return null;
       }
+      if (best && !readyAt && readyToPlay(best)) readyAt = Date.now();
       return best;
     }
     function draw() {
@@ -1150,8 +1181,9 @@
         var previous = models[key], item = byKey[key];
         if (!previous || !previous.best || !item) return;
         var same = sameSource(item.rows, previous.best);
+        // The saved provider still wins when it answers late.
+        if (item.mine && item.best.provider === mine.provider && previous.best.provider !== mine.provider) return;
         if (same && !same.unavailable) item.best = same;
-        if (key === recommendation && previous.heroChoice) item.heroChoice = previous.heroChoice;
       }
       if (locked) {
         preserve(focusedKey);
@@ -1264,7 +1296,7 @@
       // New rows the user can see: not those folded away.
       fresh = items.filter(function (item) { return freshKeys[item.key]; }).length;
       var real = function (item) { return !item.section && !item.label; };
-      showPlaceholder(items.length ? '' : loading ? 'loading' : 'empty:' + q + ':' + kind + ':' + subsOnly, loading);
+      showPlaceholder(items.length ? '' : loading ? 'loading' : 'empty:' + q + ':' + kind + ':' + subsOnly + ':' + search.rows.length + ':' + search.errors.join(), loading);
       // Late online rows may push the user's selection beyond the current page.
       // Keep the expanded controls and their first release together as well.
       var anchor = modeTab(last) ? 'section:display' : focusedKey;
@@ -1325,7 +1357,7 @@
       if (picking && renderPick(picking, models[picking.key]) && active() && L.Controller.enabled().name === PICK) focusPick();
       if (ownList()) {
         var before = last;
-        if (untouched && top) last = top;
+        if (untouched && (top || retry)) last = top || retry[0];
         if (moved || heirChanged || last !== before || !last) focus(true);
         if (moved && anchorIndex >= 0 && anchorIndex !== focusedIndex && !untouched && last && body[0].contains(last)) scroll.update(last, true);
       }
@@ -1407,13 +1439,15 @@
       // Keep focus on the episode shortcut until the first result arrives.
       var shortcut = episodes && last === episodes[0];
       var keep = last && strip[0].contains(last) ? last.homelabEpisode : 0;
+      // The same episode searched again: what is already found stays until the new answers replace it.
+      var known = fresh === true && search && search.key === searchKey(movie, selection, !recovery) && search.found();
       cancel(); currentScope = sync.scope(); resetList();
       onlineDeadline = Date.now() + 2000;
       if (fresh) seasonAttempts = 0;
       toggled = false; torrentsOpen = null; unknownOpen = null;
       if (shortcut) last = episodes[0];
-      stopPick(true); body.empty(); heroBox.empty().addClass('hide'); more = null; placeholder = null; placeholderState = ''; detail.addClass('hide'); updateSummary(); stripPage = 0; drawStrip(keep); askSeasons(null, fresh);
-      var options = {torrents: !recovery, fresh: fresh === true}, warmed = fresh === true ? null : adoptWarm(searchKey(movie, selection, options.torrents));
+      stopPick(true); body.empty(); heroBox.empty().addClass('hide'); more = null; placeholder = null; placeholderState = ''; retry = null; detail.addClass('hide'); updateSummary(); stripPage = 0; drawStrip(keep); askSeasons(null, fresh);
+      var options = {torrents: !recovery, fresh: fresh === true, known: known}, warmed = fresh === true ? null : adoptWarm(searchKey(movie, selection, options.torrents));
       if (warmed) { search = warmed; search.follow(changed); }
       else { search = new Search(Object.assign({}, movie), selection, changed, options); search.start(); }
       draw();

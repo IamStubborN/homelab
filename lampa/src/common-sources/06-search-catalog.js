@@ -50,7 +50,7 @@
           var tag = typeof file.voice_name === 'string' ? file.voice_name.trim() : '';
           var nativeVoice = voice || tag, identityVoice = UNNAMED;
           var row = {kind: 'online', provider: source.key, providerName: source.name, seasonIndex: state.seasonIndex,
-            qualities: listedQualities(voice ? Object.assign({}, file, {voice_name: voice}) : file), subtitles: onlineSubtitles(file)};
+            qualities: listedQualities(voice ? Object.assign({}, file, {voice_name: voice}) : file), listed: hasHeights(file), subtitles: onlineSubtitles(file)};
           if (source.rezkaTitle) row.rezkaTitle = source.rezkaTitle;
           var qualities = row.qualities.join(',');
           var tech = voiceTech([voice, tag, translate, file.text].join(' '));
@@ -118,7 +118,7 @@
       if (!live()) return;
       while (running < CATALOG_PARALLEL && (queue.length || voiceQueue.length)) {
         if (preparing && preparedPages >= 2) break;
-        if (Date.now() >= deadline) { queue.splice(0).concat(voiceQueue.splice(0)).forEach(function (job) { pendingBy[job.source.key]--; fallback(job.source, 'Другие варианты в источнике'); }); break; }
+        if (Date.now() >= deadline) { queue.splice(0).concat(voiceQueue.splice(0)).forEach(function (job) { pendingBy[job.source.key]--; failedProviders[job.source.key] = true; fallback(job.source, 'Другие варианты в источнике'); }); break; }
         // At most two pages per provider at once, so one slow provider cannot hold every slot.
         var list = queue, index = firstFree(queue);
         if (index < 0) { list = voiceQueue; index = firstFree(voiceQueue); }
@@ -126,7 +126,7 @@
         (function (job) {
           if (preparing) preparedPages++;
           var key = job.source.key; running++; runningBy[key] = (runningBy[key] || 0) + 1;
-          always(request(job.url, false, 0, key).then(function (text) { return catalog(job, text); }).catch(function () { if (live()) fallback(job.source); }), function () { running--; runningBy[key]--; pendingBy[key]--; pump(); settle(); });
+          always(request(job.url, false, 0, key).then(function (text) { return catalog(job, text); }).catch(function () { if (live()) { failedProviders[key] = true; fallback(job.source); } }), function () { running--; runningBy[key]--; pendingBy[key]--; pump(); settle(); });
         })(list.splice(index, 1)[0]);
       }
       settle();
@@ -165,7 +165,7 @@
       function done(result, failed) {
         if (!live() || parserOwner !== self || !parserPending) return;
         parserPending = false; clearTimeout(parserTimer);
-        if (failed) self.errors.push('Торрент-поиск недоступен');
+        if (failed) self.errors.push(NO_TORRENTS);
         (result && Array.isArray(result.Results) ? result.Results : []).forEach(function (release) {
           var magnet = release.MagnetUri || release.Link;
           if (!magnet || typeof release.Title !== 'string' || movie.name && !covers(release, selection)) return;
@@ -319,6 +319,7 @@
         // Keep the entire old list stable until both lanes settle, including its focused source.
         staging = []; previousUrls = kept.urls;
       }
+      if (options.known) { stale = options.known.rows; self.rows = stale.slice(); probeUrls = Object.assign({}, options.known.urls); }
       if (!preparing) torrents();
       // External ids are remembered per card; with one id already known the wait is short.
       var idKey = (movie.name ? 'tv:' : 'movie:') + movie.id, ids = Promise.resolve();

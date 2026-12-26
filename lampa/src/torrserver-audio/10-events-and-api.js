@@ -39,6 +39,13 @@
       if (!active || active.online) return;
       watchAudioVideo(active, null);
       if (active.preparing || active.cancelRestore || active.rollbackTimer) stopAudioSwitch(active);
+      if (active.position) active.position.stop('replaced');
+    });
+    // Lampa's own timeline listener was added first, so this corrects what it wrote.
+    Lampa.PlayerVideo.listener.follow('timeupdate', holdTimeline);
+    // The remote's scrub announces itself a second before it moves the clock.
+    Lampa.PlayerVideo.listener.follow('rewind', function () {
+      if (active && active.position) active.position.stop('viewer');
     });
     Lampa.PlayerVideo.listener.follow('error', function (event) {
       if (!active || active.online || active.work !== Lampa.Player.playdata() || !event || event.fatal === false) return;
@@ -128,6 +135,8 @@
       },
       // Whether retryCurrent() would restart this work in place; reads only.
       canRetry: canRetry,
+      // The position to save after a track switch while the clock must not be saved, else null.
+      restoring: restoring,
       retryTracks: retryTracks,
       switching: switching,
       returning: function (work) { return switching(work) && Boolean(active.change.returning); },
@@ -144,7 +153,7 @@
         // Decide before touching the work: a refusal leaves it as it was.
         if (!canRetry(work)) return false;
         var url = masterUrl(work), old = Lampa.PlayerVideo.video();
-        var saved = active && active.pendingPlayback || ((old.readyState < 1 || old.error) && work.homelab_retry_playback) || {time: Number(old.currentTime) || 0, paused: old.paused,
+        var saved = active && active.pendingPlayback || ((old.readyState < 1 || old.error) && work.homelab_retry_playback) || {time: active ? playbackTime(active) : Number(old.currentTime) || 0, paused: old.paused,
           volume: old.volume, muted: old.muted, rate: old.playbackRate};
         if (work.homelab_torrent_hash) url.searchParams.set('uid', newSessionId());
         work.url = url.href;
@@ -157,6 +166,7 @@
         state.switchFailed = false;
         if (state.cancelRestore) state.cancelRestore(true);
         state.pendingPlayback = saved;
+        if (state.position) state.position.stop();
         phase('preparing', work);
         var track = selectedTrack(state, url);
         if (track) selectTrack(state, track, false, true);

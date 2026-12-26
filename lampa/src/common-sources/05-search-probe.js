@@ -7,7 +7,7 @@
     var probeQueue = [], probing = 0, probes = 0, leaders = 0, probeUrls = {}, probed = {}, PROBE_TTL = 30 * 60000;
     function probeApply(row, value) {
       if (value.unavailable) row.unavailable = true;
-      else measuredQualities(row, value.qualities, 'probe');
+      else { measuredQualities(row, value.qualities, 'probe'); row.listed = true; }
     }
     function probeCached(key) {
       var entry = probeCache.values[key];
@@ -50,6 +50,8 @@
       if (staging || preparing) return;
       (rows || []).forEach(function (row) {
         var target = row && probeUrls[row.key];
+        // A refresh replaces old rows: a check spent on one would never reach its successor.
+        if (stale && stale.indexOf(row) >= 0) return;
         if (!live() || !target || probed[target.key] || row.measured || row.unavailable || probes >= 24 || !lazy && leaders >= 12) return;
         probed[target.key] = true; probes++; if (!lazy) leaders++;
         probeQueue.push({row: row, url: target.url, key: target.key});
@@ -129,7 +131,7 @@
         var json; try { json = JSON.parse(result.text); } catch (_) {}
         if (json && typeof json === 'object') {
           var map = json.quality || json.qualitys, found = listedQualities({quality: map, maxquality: json.maxquality});
-          row.available = heights(row.available.concat(found));
+          row.available = heights(row.available.concat(found)); row.listed = row.listed || hasHeights(json);
           if (typeof json.url === 'string' && json.url && !hop) {
             if (topStream(json, row.claimed) === json.url) return probeJob(job, json.url, 1, found).catch(function () { asDeclared(found); });
           }

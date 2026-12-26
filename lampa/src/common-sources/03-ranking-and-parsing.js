@@ -28,6 +28,10 @@
   function heights(list) {
     return list.filter(function (q, i) { return q && list.indexOf(q) === i; }).sort(function (a, b) { return b - a; });
   }
+  // The source gave its whole quality map, not just a maximum.
+  function hasHeights(file) {
+    return [file.quality, file.qualitys].some(function (map) { return !!map && typeof map === 'object' && Object.keys(map).some(qualityHeight); });
+  }
   function hlsQualities(text) {
     var list = [];
     String(text).replace(/RESOLUTION=(\d+)x(\d+)/gi, function (all, width, height) { list.push(pictureHeight(+width, +height)); return all; });

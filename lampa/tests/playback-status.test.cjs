@@ -961,10 +961,10 @@ test('in-player picker searches only this episode, keeps video on cancel and cap
   assert.ok(shown(source)); source.trigger('hover:enter');
   assert.equal(searches[0].selection.season,2); assert.equal(searches[0].selection.episode,3);
   assert.equal(searches[0].options.torrents,false); assert.ok(searches[0].cancelled);
-  const menu = h.select(); assert.equal(menu.items[0].title,'three');
-  assert.equal(menu.items[1].title,'two'); assert.equal(menu.items[2].action,'all');
+  const menu = h.select();
+  assert.deepEqual(Array.from(menu.items.slice(0, 5), item => item.title), ['Та же озвучка', 'three', 'Все источники и озвучки', 'Другие озвучки', 'two']);
   h.L.Select.closeAll(); menu.onBack(); assert.equal(calls.length,0);
-  source.trigger('hover:enter'); video.currentTime=113; h.choose(h.select().items[1]);
+  source.trigger('hover:enter'); video.currentTime=113; h.choose(h.select().items.find(item => item.title === 'two'));
   assert.equal(calls[0][1].selectedRow.provider,'two'); assert.equal(calls[0][1].position,113);
   assert.equal(calls[0][1].duration,900);
   h.destroy(); assert.ok(!shown(source));
@@ -1013,4 +1013,82 @@ test('identical free-form translations do not qualify for automatic replacement'
   h.window.HomelabSources.canonVoice=()=>({studio:'text:free label'});
   h.videoEvent('error',{fatal:true});h.tick(4000);
   assert.equal(searches.length,0);assert.equal(calls.length,0);
+});
+
+const online = (provider, identityVoice) => ({kind: 'online', provider, identityVoice, match: {episode: true}, qualities: [1080]});
+test('the in-player list is short: the same voice first, no duplicates, no unnamed streams', t => {
+  const {h, source, rows, calls} = sourcePicker(t);
+  h.window.HomelabSources.canonVoice = name => ({key: name === 'Без названия' ? '' : name.toLowerCase()});
+  rows.length = 0;
+  for (let i = 0; i < 13; i++) rows.push(online('vk', 'Без названия'));
+  for (let i = 0; i < 20; i++) rows.push(online('many', 'Dub ' + i));
+  rows.push(online('two', 'Studio'), online('two', 'Studio'), online('three', 'Studio'));
+  source.trigger('hover:enter');
+  const items = Array.from(h.select().items);
+  assert.deepEqual(items.slice(0, 5).map(item => item.title), ['Та же озвучка', 'two', 'three', 'Все источники и озвучки', 'Другие озвучки']);
+  assert.ok(items[0].separator && items[4].separator, 'headings take no focus');
+  assert.equal(items.filter(item => item.index !== undefined).length, 12);
+  assert.ok(!items.some(item => item.title === 'vk'));
+  assert.deepEqual(items.filter(item => item.selected).map(item => item.title), ['two'], 'the remote starts on the first source');
+  assert.deepEqual(items.slice(-2).map(item => item.action), ['auto', 'reset']);
+  h.choose(items[2]); assert.equal(calls[0][1].selectedRow.provider, 'three');
+});
+test('without a known voice the full screen leads, and unnamed streams collapse to one per source', t => {
+  const {h, source, rows, work} = sourcePicker(t);
+  work.homelab_online.voice = ''; rows.length = 0;
+  rows.push(online('vk', 'Без названия'), online('vk', 'Без названия'), online('ok', ''));
+  source.trigger('hover:enter');
+  const items = Array.from(h.select().items);
+  assert.deepEqual(items.slice(0, 3).map(item => item.title), ['Все источники и озвучки', 'vk', 'ok']);
+  assert.match(items[1].subtitle, /^Озвучка не указана/); assert.ok(items[1].selected);
+  assert.ok(!items.some(item => item.separator));
+});
+test('found sources open from the timeline too, and hide only the search notice', t => {
+  const {h, source, searches} = sourcePicker(t, {delayed: true});
+  let text = 'Ищем другие источники…'; const hidden = [];
+  h.L.Noty.render = () => ({length: 1, find: () => ({text: () => text}), removeClass: name => hidden.push(name)});
+  source.trigger('hover:enter'); h.L.Controller.toggle('player_rewind'); searches[0].finish();
+  assert.ok(h.select()?.items.length, 'the timeline does not swallow the answer');
+  assert.deepEqual(hidden, ['noty--visible']);
+  h.L.Select.closeAll(); h.select()?.onBack(); h.L.Controller.toggle('player');
+  text = 'Другое'; source.trigger('hover:enter'); searches[1].finish();
+  assert.equal(hidden.length, 1);
+});
+test('an answer that finds another screen in front says so instead of vanishing', t => {
+  const {h, source, searches} = sourcePicker(t, {delayed: true});
+  source.trigger('hover:enter'); h.L.Controller.toggle('elsewhere'); searches[0].finish();
+  assert.equal(h.select(), null); assert.match(h.notices.at(-1), /источники найдены/);
+});
+test('an error card that appeared over the panel takes the remote when it returns to the player', t => {
+  const h = harness(t), follow = [];
+  const toggle = h.L.Controller.toggle;
+  h.L.Controller.listener = {follow: (name, fn) => follow.push(fn)};
+  h.L.Controller.toggle = name => { toggle(name); follow.forEach(fn => fn({name})); };
+  realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
+  h.L.Controller.toggle('player_panel'); h.tick(30000);
+  assert.ok(shown(buttons(h).retry)); assert.equal(h.L.Controller.enabled().name, 'player_panel', 'the panel keeps it');
+  h.L.Controller.toggle('player'); h.tick(0);
+  assert.equal(h.L.Controller.enabled().name, 'homelab_playback_card');
+  h.L.Controller.controllers.homelab_playback_card.back(); h.tick(1000);
+  assert.notEqual(h.L.Controller.enabled().name, 'homelab_playback_card', 'a dismissed card does not take it again');
+});
+
+for (const via of ['card', 'panel']) test('an error card takes the remote back after a menu opened from the ' + via, t => {
+  const h = harness(t); let open = null;
+  h.L.Select.opened = () => !!open;
+  const show = h.L.Select.show; h.L.Select.show = value => { open = value; show.call(h.L.Select, value); };
+  realistic(h); h.run('plugins/playback-status.js'); h.start({homelab_torrent_hash: hash});
+  h.videoEvent('error', {fatal: true}); h.tick(1000);
+  assert.equal(h.L.Controller.enabled().name, 'homelab_playback_card');
+  if (via === 'panel') h.L.Controller.toggle('player_panel');
+  h.L.Select.show({items: []}); h.tick(10);
+  const closed = open; open = null; h.L.Select.listener.send('hide', {active: closed}); h.L.Controller.toggle('player'); h.tick(1000);
+  assert.equal(h.L.Controller.enabled().name, 'homelab_playback_card');
+});
+test('another source opens at the position a track switch returns to, not at the short playlist clock', t => {
+  const {h, video, source, calls} = sourcePicker(t);
+  h.L.HomelabGstAudio = {...h.L.HomelabGstAudio, restoring: () => 85};
+  video.duration = 10.2; video.currentTime = 10; video.fire('timeupdate');
+  source.trigger('hover:enter'); h.choose(h.select().items.find(item => item.title === 'two'));
+  assert.equal(calls[0][1].position, 85); assert.notEqual(calls[0][1].duration, 10.2);
 });

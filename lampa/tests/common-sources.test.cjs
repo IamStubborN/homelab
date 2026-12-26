@@ -381,7 +381,7 @@ test('devices without fetch get a visible notice instead of a missing button', t
   const render = {find: selector => selector === '.buttons--container' ? Object.assign(node(), {length: 1}) : {length: 0}};
   follows.full({type: 'complite', data: {movie: {id: 1}}, object: {activity: {render: () => render}}});
   assert.equal(buttons.length, 1); buttons[0].handler();
-  assert.match(notices[0], /недоступен/);
+  assert.match(notices[0], /Все источники.*недоступны/);
 });
 
 test('movie recovery uses the dub from the saved match instead of a release-tag voice_name', t => {
@@ -823,6 +823,9 @@ test('recovery targets a failed next episode and can request different voices', 
   assert.equal(recovery.season, 0); assert.equal(recovery.episode, 3);
   assert.equal(recovery.voice, ''); assert.equal(recovery.excludeVoice, 'Studio A');
   assert.equal(recovery.excludeProvider, 'one');
+  assert.equal(pushes[0].title, 'Следующая серия'); assert.equal(recovery.next, true);
+  opened = true; assert.ok(h.window.HomelabSources.recover(work, {target: {...target, episode: 2}}, false)); h.tick(0);
+  assert.equal(pushes[1].title, 'Другой источник'); assert.equal(pushes[1].homelab_recovery.next, false);
 });
 
 test('last parser response is cached as a complete batch, including more than one release', async t => {

@@ -4,24 +4,24 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const src = require('../tools/build.cjs').build('src/homelab-sync/subscriptions.js');
 function fixture() {
-  const events = {}, store = {}, timers = [], notices = [], requests = [], routes = [];
-  let panel, enter, calendar, interval, profile = 'one', switchProfile, playing = false, callback;
-  function $() { return {append(){return this;}, text(){return this;}, attr(){return this;}, on(name, fn){enter=fn;return this;}}; }
-  const window = {appready:true, $, HomelabSync:{scope:()=> profile + 'secret', ownerKey:()=>profile, subscribe(fn){switchProfile=fn;}},
+  const events = {}, store = {}, timers = [], notices = [], requests = [], routes = [], controllers = [];
+  let panel, action, badge, calendar, interval, profile = 'one', switchProfile, playing = false, callback;
+  function $() { return {append(){return this;}, text(){return this;}, attr(){return this;}, find(){return {attr(name, value){badge=value;}};}}; }
+  const window = {appready:true, $, homelabCardActions:{add(entry){action=entry;}}, HomelabSync:{scope:()=> profile + 'secret', ownerKey:()=>profile, subscribe(fn){switchProfile=fn;}},
     HomelabSources: { Search: function(card,selection,changed,options) {
       this.cancel=()=>{this.cancelled=true;};
       this.start=()=>{requests.push({card,selection,options,search:this});callback=(rows,errors=[])=>changed({rows,errors});};
     },canonVoice:v=>({studio:v.toLowerCase()}), browse(item){routes.push(item.card);return true;} },
     Lampa: { Storage:{get:(k,d)=>store[k]||d,set:(k,v)=>{store[k]=JSON.parse(JSON.stringify(v));}},
       Api:{sources:{tmdb:{get:(path,params,ok)=>{routes.push(path);ok({});}}}},
-      Listener:{follow:(n,fn)=>events[n]=fn},Controller:{toggle(){}},Menu:{addButton(i,t,f){calendar=f;return $();}},
+      Listener:{follow:(n,fn)=>events[n]=fn},Controller:{enabled:()=>({name:'select'}),toggle(name){controllers.push(name);}},Menu:{addButton(i,t,f){calendar=f;return $();}},
       Select:{show(p){panel=p;},closeAll(){panel=null;}},Noty:{show:m=>notices.push(m)},Router:{call:(n,v)=>routes.push(v)},
       Utils:{hash:x=>x}, Player:{opened:()=>playing,listener:{follow:(n,fn)=>events[n]=fn}},Activity:{active:()=>({component:'main'})} }};
   let now=Date.now();
   class Clock extends Date {static now(){return now;}}
   vm.runInNewContext(src,{Date:Clock,window,$,document:{hidden:false},setTimeout:f=>timers.push(f),clearTimeout(){},setInterval:f=>interval=f});
-  return {store,requests,routes,notices,events,advance(ms){now+=ms;},wake(){timers.at(-1)();},
-    open(card){events.full({type:'complite',data:{movie:card},object:{activity:{render:()=>({find:()=>$()})}}});enter();},
+  return {controllers,store,requests,routes,notices,events,advance(ms){now+=ms;},wake(){timers.at(-1)();},
+    open(card){action.run(card);}, badge:()=>badge,
     profile(s){profile=s;switchProfile();},playing(v){playing=v;}, tick(){interval();}, done(rows,errors){callback(rows,errors);},
     calendar(){calendar();}, rows(){return panel.items;}, pick(i){panel.onSelect(panel.items[i]);}};
 }
@@ -85,4 +85,17 @@ test('a scan cancelled by navigation does not restart the backoff, new condition
 test('unknown episode is never taken to mean season 1 episode 1',()=>{
  const f=fixture();f.open({name:'Series',id:10,number_of_seasons:10});
  assert.match(f.notices.at(-1),/Нет данных/);assert.equal(f.requests.length,0);assert.deepEqual(f.store,{});
+});
+test('the menu counts found titles until the calendar is opened, which lists them first',()=>{
+ const f=fixture();f.open({...card,id:2,title:'Early',release_date:'2020-01-01'});f.pick(0);f.pick(0);f.done([]);
+ f.open(card);f.pick(0);f.pick(0);assert.equal(f.badge(),null);f.done([row]);assert.equal(f.badge(),1);
+ f.profile('two');assert.equal(f.badge(),null,'another profile has its own count');
+ f.profile('one');assert.equal(f.badge(),1);
+ f.calendar();assert.equal(f.badge(),null);assert.deepEqual(Array.from(f.rows(),x=>x.title),['Film','Early']);
+ f.pick(0);f.pick(2);f.done([row]);assert.equal(f.badge(),null,'a repeated check of a seen title is not news');
+});
+test('a profile change closes the menu and gives the remote back',()=>{
+ const f=fixture();f.open(card);f.pick(0);f.pick(0);
+ f.calendar();f.controllers.length=0;f.profile('two');assert.deepEqual(f.controllers,['menu']);
+ f.open(card);f.controllers.length=0;f.profile('one');assert.deepEqual(f.controllers,['content']);
 });

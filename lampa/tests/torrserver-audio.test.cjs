@@ -469,6 +469,22 @@ function harness(t, storage = new Map(), { operations = false, android = false, 
     press(code, modifiers = {}) { keypad.send('keydown', { code, enabled: true, event: { ...modifiers } }); },
     currentVideo: () => video,
     replaceVideo() { video = createVideo(); },
+    rewind() { playerVideo.send('rewind'); },
+    // Lampa writes the clock into the timeline of the work before any plugin sees the event.
+    nativeProgress() {
+      Object.assign(work.timeline, {time: video.currentTime, duration: video.duration, percent: Math.round(video.currentTime / video.duration * 100)});
+      playerVideo.send('timeupdate', {duration: video.duration, current: video.currentTime});
+      video.fire('timeupdate');
+      return [work.timeline.time, work.timeline.duration, work.timeline.percent];
+    },
+    restoring: value => Lampa.HomelabGstAudio.restoring(value || work),
+    // Lampa's own menu for hls.js tracks: it writes the titles, then opens Select.
+    nativeTracks(tracks, titles) {
+      playerVideo.send('tracks', {tracks});
+      tracks.forEach((track, index) => { track.title = titles[index]; });
+      Lampa.Select.listener.send('preshow', {active: {items: tracks}});
+      return tracks.map(track => track.title);
+    },
     timers,
   };
 }
@@ -2051,12 +2067,14 @@ test('playback start, track switches and stop are logged without URLs or credent
   await h.settle();
   // The harness has no embedded subtitles, which is logged as a failed lookup.
   const events = h.logs.filter(event => event.e !== 'ass-lookup-failed').map(({options, ...event}) => event);
-  assert.deepEqual(events.map(event => event.e), ['play-start', 'audio-switch', 'subtitle-switch', 'play-stop']);
+  assert.deepEqual(events.map(event => event.e), ['play-start', 'audio-switch', 'audio-restored', 'subtitle-switch', 'play-stop']);
   assert.ok(events.every(event => event.h === 'b1c2d3e4' && event.f === 1 && /^[a-z0-9]{1,8}$/.test(event.s)), 'hash prefix, file and session');
   assert.equal(new Set(events.map(event => event.s)).size, 1, 'one session per page');
   assert.deepEqual([events[1].auto, events[1].track, events[1].external], [false, 'Amediateka (Studio Band)', false]);
-  assert.deepEqual([events[2].auto, events[2].track], [false, 'Russian']);
-  assert.equal(events[3].t, 61.3);
+  assert.equal(events[1].from, 0);
+  assert.deepEqual([events[2].how, events[2].from, events[2].restored, events[2].duration], ['at-once', 0, 0, 1400]);
+  assert.deepEqual([events[3].auto, events[3].track], [false, 'Russian']);
+  assert.equal(events[4].t, 61.3);
   const options = h.logs[0].options;
   assert.deepEqual([options.method, options.credentials, options.keepalive, options.headers['Content-Type']], ['POST', 'omit', true, 'application/json']);
   assert.ok(!JSON.stringify(events).includes('same-torrent') && !JSON.stringify(events).includes('http'), 'no URLs');
@@ -3717,4 +3735,151 @@ test('two quick starts with the same refusal count separately within the client 
     hls.destroy();
   }
   assert.equal(h.logs.filter(e => e.e === 'online-hls-failed').length, 30);
+});
+
+// A growing GST playlist: a seek past the current end lands on that end.
+function growing(video, duration) {
+  let at = 0;
+  Object.defineProperty(video, 'currentTime', {get: () => at, set(value) { at = Math.min(value, video.duration); }});
+  video.duration = duration;
+}
+async function shortSwitch(t, fields = {}) {
+  const h = harness(t);
+  h.start(1, 'same-torrent', true, fields);
+  await h.probe(firstEpisode);
+  h.video().currentTime = 28.4;
+  h.chooseAudio('Amediateka (Studio Band)');
+  growing(h.video(), 10.2); h.ready();
+  assert.equal(h.video().currentTime, 10.2);
+  return {h, restored: () => h.logs.filter(event => event.e === 'audio-restored').map(event => [event.how, event.from, event.restored, event.duration])};
+}
+
+test('a track switch returns to its position once the new playlist is long enough', async t => {
+  const {h, restored} = await shortSwitch(t);
+  assert.equal(h.logs.find(event => event.e === 'audio-switch').from, 28.4);
+  assert.deepEqual(restored(), [], 'the short playlist is not a restore');
+  h.video().duration = 20; h.video().fire('durationchange'); assert.equal(h.video().currentTime, 10.2);
+  h.video().duration = 40; h.video().fire('durationchange'); assert.equal(h.video().currentTime, 28.4);
+  assert.deepEqual(restored(), [['grown', 28.4, 28.4, 40]]);
+  h.video().currentTime = 5; h.video().fire('timeupdate'); h.video().fire('durationchange');
+  assert.equal(h.video().currentTime, 5, 'it happens once');
+});
+
+test('a second switch before the position is back keeps the first position', async t => {
+  const {h} = await shortSwitch(t);
+  h.chooseAudio('Japanese'); h.ready();
+  assert.equal(h.video().currentTime, 28.4);
+});
+
+test('the wait for a position ends with a seek of the viewer, with time or with the player', async t => {
+  for (const [how, act] of [['viewer', h => { h.video().currentTime = 3; h.video().fire('seeking'); }],
+    ['viewer', h => h.rewind()], ['timeout', h => { [...h.timers.values()].filter(timer => timer.delay === 90000).forEach(() => h.fireTimer(90000)); }]]) {
+    const {h, restored} = await shortSwitch(t);
+    act(h);
+    const at = h.video().currentTime;
+    h.video().duration = 100; h.video().fire('durationchange');
+    assert.equal(h.video().currentTime, at); assert.equal(restored()[0][0], how);
+  }
+  const {h} = await shortSwitch(t), video = h.video();
+  h.destroy(); video.duration = 100; video.fire('durationchange');
+  assert.equal(video.currentTime, 10.2);
+});
+
+test('Lampa audio menu names an online track by its voice, or by its language', t => {
+  const h = harness(t);
+  const titles = (fields, tracks, native) => {
+    h.playOnline(fields);
+    return h.nativeTracks(tracks, native);
+  };
+  const work = {homelab_online: {provider: 'one', voice: 'AniLibria <b>'}};
+  assert.deepEqual(titles(work, [{language: 'ru'}], ['1 / ru']), ['AniLibria ‹b›']);
+  assert.deepEqual(titles(work, [{language: 'ru', name: 'Audio 1'}], ['1 / ru']), ['AniLibria ‹b›']);
+  assert.deepEqual(titles(work, [{language: 'ru'}, {language: 'en-US'}, {language: 'ru'}], ['1 / ru', '2 / en-US', '3 / ru / 6 Ch']), ['Русский', 'Английский', 'Русский (2) / 6 Ch']);
+  assert.deepEqual(titles(work, [{language: 'ru', name: 'LostFilm'}, {language: 'ru'}], ['1 / ru', '2 / ru / Кубик в Кубе']), ['LostFilm', '2 / ru / Кубик в Кубе']);
+  assert.deepEqual(titles({homelab_online: {provider: 'one', voice: ''}}, [{language: 'ru'}], ['1 / ru']), ['Русский']);
+  assert.deepEqual(titles({}, [{language: 'ru'}], ['1 / ru']), ['1 / ru'], 'other players keep the menu of Lampa');
+});
+
+const road = () => ({timeline: {time: 28.4, duration: 100, percent: 28}});
+test('a short playlist after a track switch never saves the episode as finished', async t => {
+  const {h} = await shortSwitch(t, road()), work = h.work();
+  assert.equal(h.restoring(), 28.4); assert.equal(h.restoring({}), null);
+  assert.deepEqual(h.nativeProgress(), [28.4, 100, 28]);
+  h.video().duration = 29; h.video().fire('durationchange');
+  assert.equal(h.video().currentTime, 28.4);
+  assert.deepEqual(h.nativeProgress(), [28.4, 100, 28], 'the growing edge is not the end either');
+  h.video().duration = 60; h.video().currentTime = 30;
+  assert.deepEqual(h.nativeProgress(), [30, 60, 50]); assert.equal(h.restoring(), null);
+  h.destroy(); assert.equal(h.restoring(work), null);
+});
+
+test('saving stays on the old position after a timeout and a close, and follows a seek of the viewer', async t => {
+  const late = (await shortSwitch(t, road())).h;
+  [...late.timers.values()].filter(timer => timer.delay === 90000).forEach(() => late.fireTimer(90000));
+  assert.deepEqual(late.nativeProgress(), [28.4, 100, 28], 'a timeout does not make 10.2 s an episode');
+  late.video().duration = 40; assert.deepEqual(late.nativeProgress(), [10.2, 40, 26], 'then the clock counts again');
+
+  const closed = (await shortSwitch(t, road())).h, work = closed.work();
+  closed.nativeProgress(); closed.destroy();
+  assert.equal(closed.restoring(work), 28.4, 'late savers still see it'); assert.equal(work.timeline.time, 28.4);
+
+  const moved = (await shortSwitch(t, road())).h;
+  moved.video().currentTime = 5; moved.video().fire('seeking');
+  assert.deepEqual(moved.nativeProgress(), [5, 100, 5]);
+});
+
+test('an episode that really ends after a track switch is saved as finished', async t => {
+  const {h} = await shortSwitch(t, {timeline: {time: 28.4, duration: 30, percent: 95}});
+  h.video().duration = 30; h.video().fire('durationchange'); h.video().currentTime = 29.5;
+  assert.deepEqual(h.nativeProgress(), [29.5, 30, 98]);
+});
+
+// Both savers for real: Lampa's timeline (its listener, two-minute save and save on close) and the
+// built Continue plugin, on one player with the built audio plugin.
+test('Continue and the timeline of Lampa both keep the episode through a track switch', async t => {
+  const ux = require('./ux-harness.cjs');
+  for (const end of ['close', 'timeout', 'grown']) {
+    const h = ux.harness(t), {L, window} = h, native = [];
+    const save = () => { const road = h.work()?.timeline; if (road && !road.stop_recording) road.handler(road.percent, road.time, road.duration); };
+    L.PlayerVideo.listener.follow('timeupdate', event => {
+      const road = h.work()?.timeline; if (!road || road.stop_recording || !event.duration) return;
+      Object.assign(road, {percent: Math.round(event.current / event.duration * 100), time: event.current, duration: event.duration});
+    });
+    L.PlayerVideo.destroy = savemeta => h.videoEvent('destroy', {savemeta});
+    L.PlayerVideo.url = () => { h.replaceVideo(); h.video().duration = NaN; };
+    L.PlayerVideo.play = () => {}; L.PlayerVideo.pause = () => {};
+    L.PlayerPanel.setTracks = () => {}; L.PlayerPanel.setSubs = () => {};
+    L.Platform = {is: () => false}; L.Select.listener = {follow() {}, send() {}};
+    delete L.HomelabGstAudio; delete window.jQuery;
+    window.location.origin = 'https://lampa.test'; window.Hls = undefined;
+    const store = {getItem: () => null, setItem() {}, removeItem() {}}; window.localStorage = store;
+    h.run('plugins/torrserver-audio.js'); h.run('mods/HomelabSync/continue.js');
+    const api = window.homelabContinue, progress = () => {
+      const video = h.video(); h.videoEvent('timeupdate', {current: video.currentTime, duration: video.duration}); video.fire('timeupdate');
+    };
+    const loads = h.calls.length; api.load(); h.calls[loads].finish({version: 1, items: []}); await ux.flush();
+    const hash = 'b'.repeat(40);
+    const work = {card: {id: 42, name: 'Series'}, season: 1, episode: 2, continue_play: true, torrent_hash: hash, homelab_torrent_hash: hash, homelab_file_index: 2,
+      url: `https://lampa.test/torrserver/gst/${hash}/master.m3u8?index=2&audio=0`, timeline: {hash: '123', percent: 0, time: 0, duration: 0, handler: (...values) => native.push(values)}};
+    Object.assign(h.video(), {currentTime: 1700, duration: 2600});
+    L.Player.listener.send('create', {data: work}); h.start(work);
+    h.calls.find(call => /\/probe$/.test(call.url.split('?')[0])).finish({Tracks: firstEpisode}); await ux.flush();
+    progress(); h.tick(16000); progress(); await ux.flush();
+    const record = () => { const {episode, position, duration} = api.last('tv_42'); return [episode, position, duration]; };
+    assert.deepEqual(record(), [2, 1700, 2600]);
+
+    const item = work.voiceovers.find(value => value.label === 'Amediateka (Studio Band)');
+    assert.ok(item); item.enabled = true; item.selected = true; if (item.onSelect) item.onSelect(item);
+    const video = h.video(); growing(video, 10.2); video.readyState = 4;
+    video.fire('loadedmetadata'); video.fire('canplay'); h.tick(0);
+    assert.equal(video.currentTime, 10.2);
+    progress(); h.tick(16000); progress(); save();
+    if (end === 'timeout') { h.tick(90000); progress(); save(); }
+    if (end === 'grown') { video.duration = 1701; video.fire('durationchange'); assert.equal(video.currentTime, 1700); progress(); save(); }
+    save(); h.destroy(); await ux.flush();
+    assert.ok(native.length); assert.ok(native.every(values => values.join() === '65,1700,2600'), end + ' ' + JSON.stringify(native));
+    assert.deepEqual(record(), [2, 1700, 2600], end);
+    const found = api.find('tv_42'); assert.deepEqual([found.episode, !!found.advance], [2, false], end);
+    t.mock.timers.reset();
+  }
 });

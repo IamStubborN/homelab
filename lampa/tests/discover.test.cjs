@@ -9,10 +9,9 @@ const movie = (id, year = 2020) => ({id, title: 'Фильм ' + id, release_date
 function fixture() {
   const x = {rows: [], favorites: {}, paths: [], urls: [], routes: [], controllers: [], tmdb: {}, api: () => [], scope: 'one', generation: 1};
   const activity = {};
-  const root = {find: () => ({length: 1, find: () => ({length: 0}), append: () => {}})};
-  const $ = () => ({on: (name, fn) => { if (name === 'hover:enter') x.openOrder = fn; }});
+  const $ = () => ({});
   const Lampa = {
-    Controller: {toggle(name) { x.controllers.push(name); }},
+    Controller: {enabled: () => ({name: 'select'}), toggle(name) { x.controllers.push(name); }},
     Activity: {active: () => activity},
     Favorite: {get: ({type}) => x.favorites[type]},
     Menu: {addButton(icon, name, fn) { x.open = fn;return {attr() {}}; }},
@@ -23,7 +22,7 @@ function fixture() {
       opened: () => !!x.menu
     },
     Router: {call(type,card) { x.routes.push(card); }},
-    Listener: {follow(name,fn) { x.showCard = card => fn({type:'complite', data:{movie:card}, object:{activity:{render:()=>root}}}); }},
+    Listener: {follow() {}},
     Api: {sources:{tmdb:{get(path, opts, ok, fail) {
       x.paths.push(path);
       if (x.pending) x.later = ok;
@@ -31,6 +30,7 @@ function fixture() {
     }}}}
   };
   const window = x.window = {
+    homelabCardActions: {add(entry) { x.showCard = card => { x.openOrder = () => entry.run(card); }; }},
     appready: true, Lampa, $, URL, location:new URL('https://example.test/'),
     homelabSyncConfig:{url:'https://example.test/data?private=1'},
     XMLHttpRequest: class {
@@ -159,4 +159,48 @@ test('mood filters respect genre and preserve separate movie/series identifiers'
   assert.deepEqual(x.paths,['discover/movie?with_genres=35']);
   assert.equal(x.menu.items.length,1);
   assert.equal(x.menu.items[0].card.name,'Новая комедия');
+});
+
+test('a failed request offers a retry instead of claiming there is no data',async()=>{
+  const x=fixture(), again='Не удалось загрузить. Повторить';
+  x.showCard(movie(1));x.openOrder();await tick();
+  assert.equal(x.menu.items[0].title,again);
+  x.tmdb['movie/1']={id:1,belongs_to_collection:{id:42}};
+  x.click(0);await tick();
+  assert.equal(x.menu.items[0].title,again,'the collection itself failed');
+  x.tmdb['collection/42']={id:42,name:'Коллекция',parts:[movie(1),movie(2)]};
+  x.click(0);await tick();
+  assert.equal(x.menu.items.length,2);
+  x.open();x.click(0);await tick();
+  assert.equal(x.menu.items[0].title,again);
+  x.tmdb['movie/popular']={results:[movie(3)]};
+  x.click(0);await tick();
+  assert.equal(x.menu.items[0].card.id,3);
+});
+
+test('an answered request without matches still says there is nothing',async()=>{
+  const x=fixture();
+  x.tmdb['movie/popular']={results:[]};
+  x.open();x.click(0);await tick();
+  assert.equal(x.menu.items[0].title,'Нет подходящих вариантов');
+});
+
+test('a late answer does not open over whatever replaced the loading menu',async()=>{
+  const x=fixture();
+  x.pending=true;x.showCard(movie(1));x.openOrder();
+  x.menu=null;
+  x.later({id:1,belongs_to_collection:null});await tick();
+  assert.equal(x.menu,null);
+});
+
+test('a profile change returns the remote to where the menu was opened from',async()=>{
+  const x=fixture();x.pending=true;
+  x.showCard(movie(1));x.openOrder();x.generation++;x.updated();
+  assert.equal(x.menu,null);assert.deepEqual(x.controllers,['content']);
+  // Back or a choice can come before the sync event.
+  for (const act of ['onBack','onSelect']) {
+    x.controllers.length=0;x.open();x.generation++;
+    const menu=x.menu;x.menu=null;menu[act](menu.items[0]);
+    assert.deepEqual(x.controllers,['menu'],act);
+  }
 });

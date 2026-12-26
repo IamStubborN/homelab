@@ -1075,3 +1075,87 @@ test('a whole answer with credits of another cut leaves the guess on screen', as
   assert.equal(h.button(), guess);
   assert.match(h.journal.filter(x => x.e === 'skip-timings').at(-1).parts, /1480/);
 });
+
+test('the button of a short segment ends with it, and the journal says so', async t => {
+  const h = lampa(t, {[INTRODB]: {intro: [{start_ms: 672000, end_ms: 678000}]}});
+  h.L.Player.play({url: 'short', card: show, season: 1, episode: 4});
+  h.time(10); for (let i = 0; i < 6; i++) await flush();
+  h.time(675); assert.ok(h.button().strip);
+  assert.match(h.button().strip.markup, /3000ms|3s/, 'the strip lasts as long as the segment');
+  h.run(3200); h.time(h.video.currentTime);
+  assert.equal(h.button(), undefined);
+  assert.deepEqual(h.journal.filter(x => x.e === 'skip-prompt').map(x => x.how), ['shown', 'ended']);
+});
+
+const listed = (number, air_date) => ({episode_number: number, air_date});
+async function lastItem(t, seasons, {episode = 3, answers = {}, sync = false} = {}) {
+  const h = lampa(t, answers), recovered = [], asked = [];
+  h.L.Api = {seasons(card, [season], done) { asked.push(season); const reply = () => done({[season]: {episodes: seasons[season] || []}}); sync ? reply() : setImmediate(reply); }};
+  h.window.HomelabSources = {sourceVoice: source => source.voice, recover: (...args) => { recovered.push(args); return true; }};
+  h.work = {url: 'last', card: show, season: 1, episode, homelab_online: {provider: 'one', voice: 'Studio'}};
+  h.L.Player.play(h.work); h.setPlaylist([{}]);
+  h.time(10); for (let i = 0; i < 6; i++) await flush();
+  h.run(31000);
+  h.time(1480); for (let i = 0; i < 6; i++) await flush();
+  h.time(1481);
+  return {h, recovered, asked};
+}
+
+test('past the last playlist item an aired next episode is searched for', async t => {
+  for (const sync of [false, true]) {
+    const {h, recovered, asked} = await lastItem(t, {1: [listed(3, '1970-01-01'), listed(4, '1970-01-01')]}, {sync});
+    assert.equal(h.button().label, 'Найти следующую серию'); assert.deepEqual(asked, [1], 'one request');
+    h.run(9000); assert.equal(recovered.length, 0, 'it never acts by itself');
+    h.button()['hover:enter']();
+    assert.equal(recovered[0][0], h.work); assert.equal(recovered[0][2], false);
+    const {target, position} = recovered[0][1];
+    assert.deepEqual([target.card, target.season, target.episode, target.homelab_track_preferences.audio.title, target.homelab_online, position], [show, 1, 4, 'Studio', undefined, 0]);
+    assert.deepEqual(h.seeks, []); t.mock.timers.reset();
+  }
+});
+
+test('the last episode of a season leads to the next season, also from marked credits', async t => {
+  const {h, recovered, asked} = await lastItem(t, {1: [listed(3, '1970-01-01')], 2: [listed(1, '1970-01-01')]},
+    {answers: {[INTRODB]: {credits: [{start_ms: 1400000, end_ms: null}]}}});
+  assert.equal(h.button().label, 'Найти следующую серию'); assert.deepEqual(asked, [1, 2]);
+  h.button()['hover:enter']();
+  assert.deepEqual([recovered[0][1].target.season, recovered[0][1].target.episode], [2, 1]);
+});
+
+test('an episode that has not aired or is unknown gets no button', async t => {
+  for (const seasons of [{1: [listed(3, '1970-01-01'), listed(4, '2999-01-01')]}, {1: [listed(3, '1970-01-01'), listed(4, '')]},
+    {1: [listed(3, '1970-01-01'), listed(5, '1970-01-01')]}, {1: [listed(3, '1970-01-01')]}, {}]) {
+    const {h, asked} = await lastItem(t, seasons);
+    assert.equal(h.button(), undefined); assert.ok(asked.length <= 2, 'asked once');
+    t.mock.timers.reset();
+  }
+});
+
+test('after marked credits and a scene the search for the next episode returns for the last 30 seconds', async t => {
+  for (const refuse of [false, true]) {
+    const h = lampa(t, {[INTRODB]: {credits: [{start_ms: 1268000, end_ms: 1291000}]}});
+    h.L.Api = {seasons(card, [season], done) { setImmediate(() => done({[season]: {episodes: [listed(3, '1970-01-01'), listed(4, '1970-01-01')]}})); }};
+    h.window.HomelabSources = {recover: () => true};
+    h.L.Player.play({url: 'scene', card: show, season: 1, episode: 3}); h.setPlaylist([{}]);
+    h.time(10, 1371); for (let i = 0; i < 6; i++) await flush();
+    h.run(31000);
+    h.time(1270, 1371); for (let i = 0; i < 6; i++) await flush();
+    h.time(1271, 1371); assert.equal(h.button().label, 'Найти следующую серию');
+    if (refuse) h.L.Controller.homelab_intro.back();
+    h.time(1300, 1371); assert.equal(h.button(), undefined, 'not over the scene');
+    h.time(1342, 1371);
+    assert.equal(h.button()?.label, refuse ? undefined : 'Найти следующую серию');
+    t.mock.timers.reset();
+  }
+});
+
+test('watching the scene after the credits does not refuse the search for the next episode', async t => {
+  const h = aggregate(t, {segments: [{type: 'credits', start: 1300, end: 1360, trusted: false}, {type: 'postcredits', start: 1400, end: 1420, trusted: true}]});
+  h.L.Api = {seasons(card, [season], done) { setImmediate(() => done({[season]: {episodes: [listed(1, '1970-01-01'), listed(2, '1970-01-01')]}})); }};
+  h.window.HomelabSources = {recover: () => true}; h.setPlaylist([{}]);
+  const settle = async () => { for (let i = 0; i < 8; i++) await flush(); };
+  await settle(); h.run(31000); h.time(1310); await settle(); h.time(1311);
+  assert.equal(h.button().label, 'Сцена после титров'); h.button()['hover:enter']();
+  h.time(1494); await settle(); h.time(1495);
+  assert.equal(h.button()?.label, 'Найти следующую серию');
+});

@@ -10,7 +10,7 @@
     // Very old TV webviews keep a visible button that explains why instead of silently missing.
     window.HomelabSources = {unsupported: true};
     if (L.Listener && L.Noty) L.Listener.follow('full', function (event) {
-      if (event.type === 'complite') addButton(event.data.movie, event.object.activity.render(), function () { L.Noty.show('Общий недоступен на этом устройстве: браузер ТВ устарел. Используйте обычные источники'); });
+      if (event.type === 'complite') addButton(event.data.movie, event.object.activity.render(), function () { L.Noty.show('«Все источники» недоступны на этом устройстве: браузер ТВ устарел. Используйте обычные источники'); });
     });
     return;
   }

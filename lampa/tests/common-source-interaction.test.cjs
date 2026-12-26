@@ -264,7 +264,9 @@ test('an online row whose identity the bridge cannot accept opens the native sou
   h.pages.set('long', episodePage(long)); await h.finish('/lite/one', 'long'); h.tick(150);
   let selected = 0; h.window.HomelabOnlineResume = {select: () => { selected++; return false; }};
   const pushes = []; const push = h.L.Activity.push; h.L.Activity.push = value => { pushes.push(value); push(value); };
-  chooseSuggested(h, h.rows().find(row => row.find('.homelab-common-voice').text() === long));
+  h.fire(h.rows().find(row => row.find('.homelab-common-voice').text() === long), 'hover:enter');
+  assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
+  h.fire(h.focused(), 'hover:enter');
   assert.equal(selected, 0); assert.equal(pushes[0].component, 'lampac'); assert.equal(pushes[0].lampac_custom_select, 'one');
   assert.ok(!h.notices.some(text => /загружается/.test(text)));
 });
@@ -290,10 +292,14 @@ async function grouped(t, options) {
   await h.finish('/lite/three', 'three'); h.tick(150);
   return h;
 }
+// OK on a named voice plays its best source at once; Right (or the chevron) lists the sources.
 function chooseSuggested(h, tile) {
   h.fire(tile, 'hover:enter');
-  assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
-  h.fire(h.focused(), 'hover:enter');
+  assert.notEqual(h.L.Controller.enabled().name, 'homelab_common_pick');
+}
+function openSources(h, tile = h.focused()) {
+  if (tile !== h.focused()) h.L.Controller.collectionFocus(tile, h.component.render());
+  h.L.Controller.controllers.content.right();
 }
 const voice = row => row.find('.homelab-common-voice').text();
 function parametersButton(h) { return h.component.render()[0].querySelectorAll('.homelab-common-summary')[0]; }
@@ -369,7 +375,7 @@ function sampleTorrent(voice, seeds = 20, height = 2160) {
   return {Title: 'Series S01 ' + height + 'p', Link: 'magnet:' + height, Seeders: seeds, info: {voices: voice ? [voice] : []}};
 }
 
-test('a late probe cannot turn the focused chooser into playback', async t => {
+test('a late probe leaves the focused main button as it was', async t => {
   let resolve;
   const facts = {load: () => new Promise(done => { resolve = done; }), doubtful: () => false, fact: () => ({height:1080, source:'probe'})};
   const h = setup(t, {facts}), played = [];
@@ -379,15 +385,14 @@ test('a late probe cannot turn the focused chooser into playback', async t => {
   h.pages.set('a', episodePage('Studio A'));
   await h.finish('/lite/one', 'a');
   const hero = primary(h);
-  assert.equal(hero.find('.homelab-common-action').text(), 'Выбрать источник');
+  assert.equal(hero.find('.homelab-common-action').text(), 'Смотреть');
   h.fire(hero, 'hover:hover');
   resolve({}); await flush(); h.tick(1600);
   assert.equal(primary(h), hero);
-  assert.equal(hero.find('.homelab-common-action').text(), 'Выбрать источник');
-  assert.deepEqual(h.component.render().find('.homelab-common-hint').children.map(n => n.text()), ['ОК', '→', 'Выбрать источник', '↑↓', 'Выбор']);
+  assert.equal(hero.find('.homelab-common-action').text(), 'Смотреть');
+  assert.deepEqual(h.component.render().find('.homelab-common-hint').children.map(n => n.text()), ['ОК', 'Смотреть', '→', 'Источники', '↑↓', 'Выбор']);
   h.fire(hero, 'hover:enter');
-  assert.deepEqual(played, []);
-  assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
+  assert.deepEqual(played, ['one']);
 });
 
 test('a late result preserves keyboard focus when another voice is under the pointer', async t => {
@@ -471,7 +476,7 @@ test('named online can replace an untouched torrent after the deadline', async t
   assert.equal(voice(primary(h)), 'Studio A');
 });
 
-for (const same of [true, false]) test('verified HD leads over an unverified 4K claim, same voice=' + same, async t => {
+for (const same of [true, false]) test('verified HD is the best source of a voice but does not take a ready button from another, same voice=' + same, async t => {
   const facts = {load: async () => ({}), doubtful: () => false, fact: (data, provider) => provider === 'two' ? {height:1080, source:'probe'} : null};
   const h = setup(t, {facts}), played = [];
   h.window.HomelabOnlineResume = {select: row => { played.push(row.provider); return true; }};
@@ -481,15 +486,14 @@ for (const same of [true, false]) test('verified HD leads over an unverified 4K 
   h.pages.set('b', episodePage(same ? 'Studio A' : 'Studio B', {maxquality:'1080p'}));
   await h.finish('/lite/one','a'); await h.finish('/lite/two','b');
   const hero = primary(h);
-  assert.equal(voice(hero), same ? 'Studio A' : 'Studio B');
-  assert.equal(hero.find('.homelab-common-action').text(), same ? 'Выбрать источник' : 'Смотреть');
+  assert.equal(voice(hero), 'Studio A');
+  assert.equal(hero.find('.homelab-common-action').text(), 'Смотреть');
   hero.find('.homelab-common-meta').events.click[0]({stopPropagation() {}});
   assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
   assert.deepEqual(played, []);
   h.L.Controller.controllers.homelab_common_pick.left();
-  if (same) chooseSuggested(h, hero);
-  else h.fire(hero, 'hover:enter');
-  assert.deepEqual(played, ['two']);
+  chooseSuggested(h, hero);
+  assert.deepEqual(played, [same ? 'two' : 'one']);
 });
 
 test('each torrent voice spans resolutions, the release view lists every torrent exactly once', async t => {
@@ -506,7 +510,7 @@ test('each torrent voice spans resolutions, the release view lists every torrent
   assert.equal(fold.find('.homelab-common-count').text(), '2 раздачи');
   h.fire(fold, 'hover:enter');
   assert.deepEqual(h.rows().map(voice), ['Studio A', 'LostFilm', 'AlexFilm']);
-  h.fire(h.rows()[1], 'hover:enter');
+  openSources(h, h.rows()[1]);
   assert.deepEqual(Array.from(h.select().items, entry => entry.title), releases.map(release => release.Title));
   h.select().onBack();
   const [voices, releasesTab] = root.querySelectorAll('.homelab-common-tab');
@@ -673,34 +677,51 @@ test('a watched voice from another title changes nothing', async t => {
   assert.ok(!isMine(h.rows()[0]));
 });
 
-test('OK on the recommended voice opens the list and lets the user choose a different source', async t => {
+test('OK on the recommended voice plays its best source; Right lets the user choose a different one', async t => {
   const h = await grouped(t), picked = [];
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   assert.deepEqual(h.rows().map(voice), ['Studio A', 'Studio B']);
   const [top] = h.rows();
   assert.ok(top.classes.has('is-hero') || [...top.classes].some(name => /is-hero/.test(name)), 'the top card is the recommendation');
-  assert.equal(top.find('.homelab-common-action').text(), 'Выбрать источник');
+  assert.equal(top.find('.homelab-common-action').text(), 'Смотреть');
   assert.match(top.find('.homelab-common-details').text(), /^Two · ещё 1 источник$/);
   assert.equal(top.find('.homelab-common-q').text(), '1080p');
   assert.match(h.status(), /Найдено: 2 озвучки · до 1080p/);
-  h.fire(top, 'hover:enter'); assert.deepEqual(picked, []);
+  h.fire(top, 'hover:enter'); assert.deepEqual(picked, ['two']);
+  openSources(h, top);
   h.L.Controller.controllers.homelab_common_pick.down(); h.fire(h.focused(), 'hover:enter');
-  assert.deepEqual(picked, ['one']);
+  assert.deepEqual(picked, ['two', 'one']);
 });
 
-test('focus follows the recommendation until the first key press, then never jumps', async t => {
+for (const scenario of ['inside the window', 'after the window', 'after a key press', 'same quality']) test('a sharper voice may replace a ready main button only in its first two seconds: ' + scenario, async t => {
+  const h = setup(t), inside = scenario === 'inside the window';
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders);
+  h.pages.set('one', episodePage('Studio A', {method: 'play', quality: {'720p': '/media'}}));
+  h.pages.set('two', episodePage('Studio B', {method: 'play', quality: {[scenario === 'same quality' ? '720p' : '1080p']: '/media'}}));
+  await h.finish('/lite/one', 'one');
+  assert.equal(h.focused(), h.rows()[0], 'focus sits on the only card');
+  if (scenario === 'after the window') h.tick(2000);
+  if (scenario === 'after a key press') h.L.Controller.controllers.content.up();
+  await h.finish('/lite/two', 'two');
+  assert.equal(voice(h.rows()[0]), inside ? 'Studio B' : 'Studio A');
+  if (scenario !== 'after a key press') assert.equal(h.focused(), h.rows()[0]);
+  h.tick(2000);
+  h.pages.set('three', episodePage('Studio C', {method: 'play', quality: {'2160p': '/media'}}));
+  await h.finish('/lite/three', 'three');
+  assert.equal(voice(h.rows()[0]), inside ? 'Studio B' : 'Studio A', 'later results never move the button');
+});
+
+test('after a key press late results never move the focus', async t => {
   const h = setup(t);
   h.parser[0].done({Results: []});
   await h.finish('/lite/events', twoProviders);
-  h.pages.set('one', episodePage('Studio A', {method: 'play', quality: {'720p': '/media'}})); h.pages.set('two', episodePage('Studio B', {method: 'play', quality: {'1080p': '/media'}}));
-  await h.finish('/lite/one', 'one'); h.tick(150);
-  assert.equal(h.focused(), h.rows()[0], 'focus sits on the only card');
-  await h.finish('/lite/two', 'two'); h.tick(150);
-  assert.equal(voice(h.focused()), 'Studio B', 'a better recommendation takes the top and the focus while untouched');
-  h.L.Controller.controllers.content.down(); const second = h.focused(); assert.equal(voice(second), 'Studio A');
+  h.pages.set('one', episodePage('Studio A', {method: 'play', quality: {'1080p': '/media'}})); h.pages.set('two', episodePage('Studio B', {method: 'play', quality: {'720p': '/media'}}));
+  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two');
+  h.L.Controller.controllers.content.down(); const second = h.focused(); assert.equal(voice(second), 'Studio B');
   h.pages.set('three', episodePage('Studio C', {method: 'play', quality: {'2160p': '/media'}}));
-  await h.finish('/lite/three', 'three'); h.tick(150);
-  assert.equal(h.focused(), second, 'after a key press late results never move the focus');
+  await h.finish('/lite/three', 'three');
+  assert.equal(h.focused(), second);
   assert.equal(voice(h.rows().at(-1)), 'Studio C', 'late results append below');
 });
 
@@ -720,7 +741,7 @@ test('Right on a card with several sources chooses one in the detail panel; OK o
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   const card = h.focused(), panel = h.component.render()[0].querySelectorAll('.homelab-common-detail')[0];
   assert.ok(panel.classes.has('hide'));
-  assert.deepEqual(h.component.render().find('.homelab-common-hint').children.map(n => n.text()), ['ОК', '→', 'Выбрать источник', '↑↓', 'Выбор']);
+  assert.deepEqual(h.component.render().find('.homelab-common-hint').children.map(n => n.text()), ['ОК', 'Смотреть', '→', 'Источники', '↑↓', 'Выбор']);
   c.content.right();
   assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
   assert.ok(panel.classes.has('is-picking'));
@@ -1128,10 +1149,10 @@ test('with torrents only there is no section header: the first card is the recom
   h.parser[0].done({Results: [{Title: 'Series S01 1080p', Link: 'magnet:a', Tracker: 'T', Seeders: 20, info: {voices: ['Torrent Voice']}}]}); h.tick(150);
   await h.finish('/lite/events', []);
   assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-section').length, 0);
-  assert.equal(h.focused(), h.rows()[0]); assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Выбрать раздачу');
+  assert.equal(h.focused(), h.rows()[0]); assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Открыть раздачу');
   const played = []; h.L.Torrent = {back() {}, start(row) { played.push(row.Link); }};
-  h.fire(h.focused(), 'hover:enter'); assert.deepEqual(played, []);
-  assert.equal(h.select().items.length, 1); h.pick(); assert.deepEqual(played, ['magnet:a']);
+  openSources(h); assert.equal(h.select().items.length, 1); h.select().onBack(); assert.deepEqual(played, []);
+  h.fire(h.focused(), 'hover:enter'); assert.deepEqual(played, ['magnet:a']);
 });
 
 test('a source that named 4K but was measured at 720p shows the measured quality and the claim', async t => {
@@ -1176,7 +1197,7 @@ test('the toolbar shows active filters and the panel switches kind and quality',
 test('the recommendation for another episode does not seek to the previous episode position', async t => {
   const h = await grouped(t, {season: 1, watching: {card: 'tv_42', kind: 'online', online: {provider: 'three', voice: 'Studio B'}, season: 2, episode: 1, position: 560, duration: 1400}});
   const hero = h.rows()[0];
-  assert.equal(hero.find('.homelab-common-action').text(), 'Выбрать источник');
+  assert.equal(hero.find('.homelab-common-action').text(), 'Смотреть');
   assert.ok(hero.find('.homelab-common-progress').classes.has('hide'));
   let point;
   h.window.HomelabOnlineResume = {select(...args) { point = args[4]; return true; }};
@@ -1512,7 +1533,6 @@ for (const scenario of ['new group', 'existing group', 'moved focus']) {
     }
     await h.finish('/homelab-media/voices', {file_id: 1, voices: ['Studio A'], languages: []});
     h.fire(h.focused(), 'hover:enter');
-    if (scenario !== 'moved focus') { assert.deepEqual(played, []); h.pick(); }
     assert.deepEqual(played, [links[scenario === 'moved focus' ? 1 : 0]]);
   });
 }
@@ -1626,17 +1646,17 @@ test('profile change cancels warm search, including delayed discovery polls', as
   h.tick(60000); await flush(); assert.equal(h.requests.length, 2);
 });
 
-for (const mobile of [false, true]) test('single source requires a second OK and Back preserves voice and scroll, mobile=' + mobile, async t => {
+for (const mobile of [false, true]) test('Right lists a single source without playing, Back preserves voice and scroll, mobile=' + mobile, async t => {
   const h = await grouped(t), picked = [];
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   if (mobile) Object.defineProperty(h.detail(), 'offsetParent', {get: () => null});
   h.L.Controller.controllers.content.down();
   const tile = h.focused(), scrollCalls = h.scrollCalls();
-  h.fire(tile, 'hover:touch'); h.fire(tile, 'hover:enter');
+  h.fire(tile, 'hover:touch'); openSources(h, tile);
   assert.deepEqual(picked, []);
   if (mobile) h.select().onBack(); else h.L.Controller.controllers.homelab_common_pick.back();
   assert.equal(h.focused(), tile); assert.equal(h.scrollCalls(), scrollCalls);
-  h.fire(tile, 'hover:enter'); assert.deepEqual(picked, []);
+  openSources(h, tile); assert.deepEqual(picked, []);
   if (mobile) h.pick(); else h.fire(h.focused(), 'hover:enter');
   assert.deepEqual(picked, ['three']);
 });
@@ -1665,7 +1685,6 @@ test('choosing a named torrent keeps its native loading modal until Torrent.back
   };
   h.parser[0].done({Results:[{Title:'Series S01 1080p', Link:'magnet:a', info:{voices:['A']}}]}); h.tick(150);
   h.fire(h.focused(), 'hover:enter');
-  h.pick();
   assert.equal(closes, 0); assert.equal(selectCloses, 0); assert.ok(h.modal());
   h.modal().onBack();
   assert.equal(closes, 1); assert.equal(h.L.Controller.enabled().name, 'content');
@@ -1681,7 +1700,7 @@ test('movie drawer follows the selected file across a background reordering', as
   }
   await load(0, ['Tag1','Tag2']);
   h.component.destroy(); h.tick(120000); h.openScreen();
-  h.fire(h.focused(), 'hover:enter'); h.L.Controller.controllers.homelab_common_pick.down();
+  openSources(h); h.L.Controller.controllers.homelab_common_pick.down();
   const name = () => h.focused().find('.homelab-common-source-name').text();
   assert.equal(name(), 'One · Tag2');
   await load(1, ['Tag2','Tag1']);
@@ -1705,7 +1724,7 @@ for (const timing of ['before', 'after']) test('explicit voice lookup ' + timing
 
 test('mouse hover updates provider details and the source list can scroll independently', async t => {
   const h = await grouped(t);
-  h.fire(h.focused(), 'hover:enter');
+  openSources(h);
   const info = () => h.detail().find('.homelab-common-reliability').text();
   assert.match(info(), /1080p/);
   h.fire(h.detail().querySelectorAll('.homelab-common-source')[1], 'hover:hover');
@@ -1733,7 +1752,7 @@ test('native menu cannot open an obsolete provider during the refresh draw delay
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   h.component.destroy(); h.tick(120000); h.openScreen();
   Object.defineProperty(h.detail(), 'offsetParent', {get: () => null});
-  h.fire(h.focused(), 'hover:enter');
+  openSources(h);
   const menu = h.select();
   h.parser[1].done({Results:[]});
   await h.finish('/lite/events', twoProviders.slice(0,1));
@@ -1747,15 +1766,14 @@ test('losing the selected source on refresh returns to its voice and requires a 
   h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
   h.component.destroy(); h.tick(120000); h.openScreen();
   const tile = h.focused();
-  h.fire(tile, 'hover:enter');
+  openSources(h, tile);
   const removed = h.focused();
   assert.equal(removed.find('.homelab-common-source-name').text(), 'Two');
   h.parser[1].done({Results:[]});
   await h.finish('/lite/events', twoProviders.slice(0,1)); await h.finish('/lite/one','one');
   assert.equal(h.L.Controller.enabled().name, 'content');
   assert.equal(h.focused(), tile); assert.match(h.notices.at(-1), /Список изменился/);
-  h.fire(removed, 'hover:enter'); h.fire(h.focused(), 'hover:enter');
-  assert.deepEqual(picked, []);
+  h.fire(removed, 'hover:enter'); assert.deepEqual(picked, []);
   h.fire(h.focused(), 'hover:enter'); assert.deepEqual(picked, ['one']);
 });
 
@@ -2270,4 +2288,247 @@ test('sleep recovery keeps the explicit restart through real picker refresh and 
   h.fire(h.rows()[0], 'hover:enter');
   const point = h.L.Activity.active().homelab_provider;
   assert.deepEqual([point.season,point.episode,point.position],[2,3,.1]);
+});
+
+// The household's Continue store as the picker sees it: find() for one card, last() for its raw record, plus synced rows.
+function watchedStore(h, {found, last, rows = []}) {
+  h.window.homelabContinue = {list: () => [], find: card => found && found.card === card ? found : undefined, last: card => last && last.card === card ? last : undefined};
+  h.syncRows(rows);
+}
+const watchedRow = (season, episode, watched_at) => ({extra: JSON.stringify({card: 'tv_42', season, episode}), watched_at, position: 100, duration: 100});
+
+test('a series outside the capped home list opens its saved episode with its own voice', async t => {
+  const h = setup(t, {deferred: true});
+  watchedStore(h, {found: {card: 'tv_42', kind: 'online', online: {provider: 'one', voice: 'Studio B'}, season: 1, episode: 1, position: 700, duration: 1400}});
+  h.openScreen(); h.parser[0].done({Results: []});
+  assert.match(h.episodeChip().children[0].text(), /^S1 E1/);
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.pages.set('one', episodePage('Studio A', {maxquality: '1080p'})); h.pages.set('two', episodePage('Studio B', {maxquality: '720p'}));
+  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two');
+  assert.equal(voice(h.rows()[0]), 'Studio B', 'the late saved voice takes the main button');
+  assert.ok(isMine(h.rows()[0]));
+  assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Продолжить');
+  h.component.destroy();
+  watchedStore(h, {found: {card: 'tv_42', season: 3, episode: 4, position: 100, duration: 1000}});
+  h.openScreen(); assert.match(h.episodeChip().children[0].text(), /^S3 E4/);
+});
+
+test('a caught-up series opens its last watched episode and voice, a new one opens S1 E1', async t => {
+  const h = setup(t, {deferred: true});
+  watchedStore(h, {rows: [watchedRow(3, 8, 300), watchedRow(3, 7, 200), {...watchedRow(4, 1, 900), deleted: true}, {...watchedRow(5, 5, 950), extra: JSON.stringify({card: 'tv_7', season: 5, episode: 5})}],
+    last: {card: 'tv_42', kind: 'online', online: {provider: 'one', voice: 'Studio B'}, season: 3, episode: 8, position: 990, duration: 1000}});
+  h.openScreen(); h.parser[0].done({Results: []});
+  assert.match(h.episodeChip().children[0].text(), /^S3 E8/);
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('one', episodePage('Studio B', {season: 3, episode: 8}));
+  await h.finish('/lite/one', 'one');
+  assert.ok(isMine(h.rows()[0]));
+  assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Смотреть', 'a finished episode starts over');
+  h.component.destroy(); watchedStore(h, {rows: []});
+  h.openScreen(); assert.match(h.episodeChip().children[0].text(), /^S1 E1/);
+});
+
+test('the saved provider wins inside its voice even when it answers last', async t => {
+  const h = setup(t, {watching: {card: 'tv_42', kind: 'online', online: {provider: 'two', voice: 'Studio A'}, season: 1, episode: 1, position: 700, duration: 1400}}), picked = [];
+  h.window.HomelabOnlineResume = {select: row => { picked.push(row.provider); return true; }};
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.pages.set('one', episodePage('Studio A', {maxquality: '1080p'})); h.pages.set('two', episodePage('Studio A', {maxquality: '720p'}));
+  await h.finish('/lite/one', 'one'); h.fire(h.rows()[0], 'hover:hover'); await h.finish('/lite/two', 'two');
+  chooseSuggested(h, h.rows()[0]);
+  assert.deepEqual(picked, ['two']);
+});
+
+test('the chevron is a separate 40px target that lists the sources instead of playing', async t => {
+  const h = await grouped(t), row = h.rows()[1];
+  h.window.HomelabOnlineResume = {select() { assert.fail('unexpected playback'); }};
+  let stopped = false;
+  row.find('.homelab-common-disclosure').events.click[0]({stopPropagation() { stopped = true; }});
+  assert.ok(stopped); assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
+  const css = fs.readFileSync(path.join(__dirname, '../plugins/common-sources.js'), 'utf8');
+  assert.match(css, /\.homelab-common-disclosure\{[^}]*min-width:40px;min-height:40px/);
+  assert.doesNotMatch(css, /is-hero \.homelab-common-disclosure\{min-width/);
+});
+
+test('OK on indistinguishable files opens the list instead of guessing', async t => {
+  const h = setup(t);
+  h.window.HomelabOnlineResume = {select() { assert.fail('unexpected playback'); }};
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  const one = {method: 'call', text: '1 серия', voice_name: 'Studio A', season: 1, episode: 1};
+  h.pages.set('one', {'.videos__item': [{...one, url: '/a'}, {...one, url: '/b'}]});
+  await h.finish('/lite/one', 'one');
+  assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Выбрать источник');
+  h.fire(h.rows()[0], 'hover:enter');
+  assert.equal(h.L.Controller.enabled().name, 'homelab_common_pick');
+});
+
+test('the badge shows the profile default that will play and mentions the better picture; a chosen 4K plays 4K', async t => {
+  const h = setup(t, {deferred: true}), quality = [];
+  h.L.Storage.set('video_quality_default', '1080');
+  h.window.HomelabOnlineResume = {select: (...args) => { quality.push(args[3]); return true; }};
+  h.openScreen();
+  h.parser[0].done({Results: [{Title: 'Series S01 2160p', Link: 'magnet:a', Seeders: 20, info: {voices: ['Torrent Voice']}}]});
+  await h.finish('/lite/events', twoProviders);
+  h.pages.set('one', episodePage('Studio A', {method: 'play', quality: {'2160p': '/u', '1080p': '/f'}}));
+  h.pages.set('two', episodePage('Studio B', {method: 'play', quality: {'2160p': '/u', '720p': '/h'}}));
+  h.pages.set('three', episodePage('Studio C', {method: 'play', quality: {'720p': '/h'}}));
+  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two'); await h.finish('/lite/three', 'three');
+  const row = name => h.rows().find(tile => voice(tile) === name), badge = name => row(name).find('.homelab-common-q').text();
+  assert.equal(badge('Studio A'), '1080p'); assert.match(row('Studio A').find('.homelab-common-details').text(), /есть 4K/);
+  assert.equal(badge('Studio B'), '4K', 'without a 1080p stream Lampa plays the best one');
+  assert.doesNotMatch(row('Studio B').find('.homelab-common-details').text(), /есть/);
+  assert.equal(badge('Studio C'), '720p');
+  openSources(h, row('Studio A'));
+  assert.match(h.detail().find('.homelab-common-reliability').text(), /есть 4K/);
+  h.L.Controller.controllers.homelab_common_pick.back();
+  h.fire(h.component.render()[0].querySelectorAll('.homelab-common-section')[0], 'hover:enter');
+  assert.equal(badge('Torrent Voice'), '4K', 'torrents have no profile default');
+  h.fire(parametersButton(h), 'hover:enter'); h.toSetting('Качество');
+  h.L.Controller.controllers.homelab_common_settings.right(); h.L.Controller.controllers.homelab_common_settings.back();
+  assert.equal(badge('Studio A'), '4K');
+  h.fire(row('Studio A'), 'hover:enter'); assert.deepEqual(quality, [2160]);
+});
+
+for (const failed of [true, false]) test('manual refresh keeps the rows on screen until answers arrive, failed=' + failed, async t => {
+  const h = await grouped(t);
+  h.fire(parametersButton(h), 'hover:enter');
+  const refresh = h.component.render()[0].querySelectorAll('.homelab-common-setting').concat(h.component.render()[0].querySelectorAll('.selector')).find(node => /Обновить поиск/.test(node.text()) || /Обновить поиск/.test(node.content || ''));
+  assert.ok(refresh); h.fire(refresh, 'hover:enter'); h.tick(150);
+  assert.equal(h.parser.length, 2, 'a new search runs');
+  assert.deepEqual(h.rows().map(voice), ['Studio A', 'Studio B'], 'nothing disappears meanwhile');
+  if (failed) {
+    h.parser[1].fail(); await h.finish('/lite/events', 'broken');
+    h.tick(95000); await flush(); h.tick(200);
+    assert.deepEqual(h.rows().map(voice), ['Studio A', 'Studio B'], 'a failed refresh loses nothing');
+  } else {
+    h.parser[1].done({Results: []}); await h.finish('/lite/events', twoProviders.slice(2));
+    await h.finish('/lite/three', 'three');
+    assert.deepEqual(h.rows().map(voice), ['Studio B'], 'a complete answer replaces the old list');
+  }
+});
+
+test('a failed search is named and offers a focused retry button', async t => {
+  const h = setup(t);
+  h.parser[0].fail(); await h.finish('/lite/events', 'broken'); h.tick(95000); await flush(); h.tick(200);
+  const root = h.component.render()[0];
+  assert.equal(root.querySelectorAll('.homelab-common-empty-title')[0].text(), 'Не удалось выполнить поиск');
+  const retry = root.querySelectorAll('.homelab-common-retry')[0];
+  assert.ok(retry); assert.equal(h.focused(), retry);
+  h.fire(retry, 'hover:enter'); h.tick(150);
+  assert.equal(h.parser.length, 2);
+});
+
+test('texts carry no remote-only instructions and landscape phones keep the status line', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../plugins/common-sources.js'), 'utf8');
+  assert.doesNotMatch(css, /\(→\)|Нажмите →|→ Повторить|→ Определить/);
+  assert.doesNotMatch(css, /homelab-common-footer\{display:none\}/);
+  assert.doesNotMatch(css, /'[^'\n]*Общий[^'\n]*'/);
+  assert.match(css, /Все источники/);
+});
+
+function refreshSearch(h) {
+  h.fire(parametersButton(h), 'hover:enter');
+  h.fire(h.component.render()[0].querySelectorAll('.selector').find(node => /Обновить поиск/.test(node.text()) || /Обновить поиск/.test(node.content || '')), 'hover:enter');
+  h.tick(150);
+}
+
+test('a refresh checks the new row, not the old one it replaces', async t => {
+  const h = setup(t);
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('one', episodePage('Studio A')); await h.finish('/lite/one', 'one');
+  const checks = () => h.requests.filter(job => job.url.pathname === '/lite/x/video').length;
+  assert.equal(checks(), 1);
+  refreshSearch(h); h.tick(700); await flush();
+  assert.equal(checks(), 1, 'an old row is not checked while its replacement is on the way');
+  h.parser[1].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 1)); await h.finish('/lite/one', 'one'); h.tick(700); await flush();
+  assert.equal(checks(), 2, 'the replacement is checked');
+});
+
+test('a refresh keeps the rows of a provider that did not answer', async t => {
+  const h = await grouped(t);
+  refreshSearch(h); h.parser[1].done({Results: []});
+  await h.finish('/lite/events', twoProviders);
+  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two');
+  assert.ok(h.requests.some(job => job.url.pathname === '/lite/three' && !job.finished));
+  for (let i = 0; i < 4; i++) { h.tick(9000); await flush(); }
+  h.tick(200);
+  assert.doesNotMatch(h.status(), /Ищу/);
+  assert.deepEqual(h.rows().map(voice).slice(0, 2), ['Studio A', 'Studio B']);
+});
+
+for (const doubtful of [true, false]) test('a doubtful quality claim does not take the ready button, doubtful=' + doubtful, async t => {
+  const h = setup(t, {facts: {load: async () => ({}), fact: () => null, doubtful: (data, provider) => doubtful && provider === 'two'}});
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.pages.set('one', episodePage('Studio A', {method: 'play', quality: {'1080p': '/m'}}));
+  h.pages.set('two', episodePage('Studio B', {method: 'play', quality: {'2160p': '/m'}}));
+  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two');
+  assert.equal(voice(h.rows()[0]), doubtful ? 'Studio A' : 'Studio B');
+});
+
+test('voice labels show the studio first and keep names without one', async t => {
+  const h = setup(t), label = h.window.HomelabSources.voiceLabel;
+  for (const [raw, shown] of [
+    ['Профессиональный многоголосый (Русский) NewComers', 'NewComers · Многоголосый'],
+    ['Дублированный (Русский) IronVoice', 'IronVoice · Дубляж'],
+    ['Дублированный (Украинский) Так Треба Продакшн', 'Так Треба Продакшн · Дубляж · UK'],
+    ['Авторский Юрий Сербин', 'Юрий Сербин · Авторский'],
+    ['Многоголосый (NewComers)', 'NewComers · Многоголосый'],
+    ['Профессиональный многоголосый HDRezka', 'HDRezka · Многоголосый'],
+    ['Профессиональный многоголосый', 'Многоголосый'], ['Дублированный (Украинский)', 'Дубляж · Украинский'],
+    ['NewComers', 'NewComers'], ['Studio A', 'Studio A'], ['Озвучка источника', 'Озвучка источника'], ['', ''],
+  ]) assert.equal(label(raw), shown);
+});
+
+test('the studio leads in the row, the side panel and the phone sheet while the provider gets the raw voice', async t => {
+  const raw = 'Профессиональный многоголосый (Русский) NewComers', h = setup(t), picked = [];
+  h.window.HomelabOnlineResume = {select: row => { picked.push(row.identityVoice); return true; }};
+  h.parser[0].done({Results: []});
+  await h.finish('/lite/events', twoProviders.slice(0, 2));
+  h.pages.set('one', episodePage(raw)); h.pages.set('two', episodePage('NewComers'));
+  await h.finish('/lite/one', 'one'); await h.finish('/lite/two', 'two');
+  assert.equal(h.rows().length, 1, 'grouping still uses the voice itself');
+  assert.equal(voice(h.rows()[0]), 'NewComers · Многоголосый');
+  openSources(h); assert.equal(h.detail().find('.homelab-common-detail-voice').text(), 'NewComers · Многоголосый');
+  h.L.Controller.controllers.homelab_common_pick.back();
+  h.fire(h.rows()[0], 'hover:long'); assert.match(h.select().title, /· NewComers · Многоголосый$/); h.select().onBack();
+  h.fire(parametersButton(h), 'hover:enter'); h.toSetting('Показывать');
+  h.L.Controller.controllers.homelab_common_settings.right(); h.L.Controller.controllers.homelab_common_settings.back();
+  assert.deepEqual(h.rows().map(voice).sort(), ['NewComers', 'NewComers · Многоголосый']);
+  h.fire(h.rows().find(row => /Многоголосый/.test(voice(row))), 'hover:enter');
+  assert.deepEqual(picked, [raw]);
+});
+
+for (const scenario of ['retry button', 'parameters', 'viewer moved']) test('results after a repeated failed search take the focus unless the viewer moved: ' + scenario, async t => {
+  const h = setup(t);
+  h.parser[0].fail(); await h.finish('/lite/events', 'broken'); h.tick(200);
+  if (scenario === 'parameters') refreshSearch(h);
+  else h.fire(h.component.render()[0].querySelectorAll('.homelab-common-retry')[0], 'hover:enter');
+  h.tick(150);
+  if (scenario === 'viewer moved') h.L.Controller.controllers.content.up();
+  const before = h.focused();
+  h.parser[1].done({Results: []}); await h.finish('/lite/events', twoProviders.slice(0, 1));
+  h.pages.set('one', episodePage('Studio A')); await h.finish('/lite/one', 'one');
+  assert.equal(h.rows()[0].find('.homelab-common-action').text(), 'Смотреть');
+  assert.equal(h.focused(), scenario === 'viewer moved' ? before : h.rows()[0]);
+});
+
+for (const next of [true, false]) test('the timing remark belongs to another version of the same episode, next=' + next, t => {
+  const h = setup(t, {recovery: {voice: 'Studio A', next}});
+  assert.equal(h.component.render()[0].querySelectorAll('.homelab-common-recovery-note').length, next ? 0 : 1);
+});
+
+test('the main row details use the whole width up to the quality badge', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../plugins/common-sources.js'), 'utf8');
+  assert.match(css, /is-hero \.homelab-common-line\{[^}]*max-width:none\}/);
+});
+
+test('the picture runs under the transparent header of Lampa', () => {
+  // The screen clips its content below the header; only a fixed layer gets past that.
+  const source = fs.readFileSync(path.join(__dirname, '../plugins/common-sources.js'), 'utf8');
+  assert.match(source, /homelab-common>\.homelab-common-art\{position:fixed;left:0;top:0;/);
+  assert.match(source, /\.homelab-common:before\{content:"";position:fixed;/, 'an opaque base while the picture is dimmed');
 });

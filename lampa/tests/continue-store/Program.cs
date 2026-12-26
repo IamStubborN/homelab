@@ -59,6 +59,14 @@ try
     var home = HomeStore.Read(scope, query);
     Check(home.fresh.Single().next.season == 2 && home.watching.Length == 2 &&
           home.items.Single(i => i.card == series.card).revision == version.revision, "two rows share original versions");
+    query.schedules["tv_2"].seasons[2] = 3;
+    query.schedules["tv_2"].aired.episode = 3;
+    var behind = HomeStore.Read(scope, query);
+    Check(behind.fresh.Length == 0 && behind.watching.Single(i => i.card == "tv_2").next.season == 2, "a later new episode does not make the next one new");
+    query.schedules["tv_2"].nextAired = new HomeEpisode {season = 2, episode = 1, date = "2099-01-01"};
+    Check(HomeStore.Read(scope, query).fresh.Single().next.episode == 1, "the next episode with its own later air date is new");
+    query.schedules["tv_2"].nextAired.date = "2001-01-01";
+    Check(HomeStore.Read(scope, query).fresh.Length == 0, "an old next episode stays in the watching row");
     query.schedules["tv_2"].aired.season = 1;
     Check(HomeStore.Read(scope, query).fresh.Length == 0 && ResumeStore.Read(scope).Length == 2, "announced episode hidden, native never saved");
     Check(HomeStore.Read("other", new HomeQuery()).items.Length == 0, "rows isolated by profile");

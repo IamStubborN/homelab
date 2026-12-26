@@ -36,16 +36,44 @@
   // Titles, posters and season sizes from the last session, so the row
   // starts in its final look instead of repainting each tile as TMDB answers.
   var remembered = {}, lastKey = 0;
-  // Any key, click or touch while a launch is still being prepared hands
-  // control back to the user (the online component then owns its own input).
-  function interrupted() {
-    var intent = resumeIntent;
-    if (intent && !intent.launched && Date.now() - intent.created >= 500) cancelResume();
+  // While a launch is being prepared Lampa's own loading layer holds the remote:
+  // Back and arrows cancel, OK does nothing. Without it (an older Lampa) a notice
+  // says the same and any key but OK, or a tap outside the row, cancels.
+  var waiting = null;
+  function interrupted(event) {
+    var intent = resumeIntent, target = event && event.target;
+    if (!intent || intent.launched || waiting && waiting.layer || Date.now() - intent.created < 500) return;
+    if (event && [13, 29443, 117, 65385].indexOf(event.code) >= 0) return;
+    if (target && target.closest && target.closest('.homelab-resume-card')) return;
+    abandon();
   }
-  if (L.Keypad && L.Keypad.listener && typeof L.Keypad.listener.follow === 'function') L.Keypad.listener.follow('keydown', function () { lastKey = Date.now(); interrupted(); });
+  if (L.Keypad && L.Keypad.listener && typeof L.Keypad.listener.follow === 'function') L.Keypad.listener.follow('keydown', function (event) { lastKey = Date.now(); interrupted(event); });
   if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') ['mousedown', 'touchstart'].forEach(function (name) { document.addEventListener(name, interrupted, true); });
-  function intentNew() { return resumeIntent = {created: Date.now()}; }
-  function cancelResume() { if (window.HomelabOnlineResume) window.HomelabOnlineResume.cancel(); if (resumeIntent) clearTimeout(resumeIntent.timer); resumeIntent = null; }
+  function wait(item) {
+    ready();
+    var text = 'Открываем ' + (item.title ? '«' + plain(item.title).slice(0, 60) + '»' : '…');
+    waiting = {layer: !!(L.Loading && L.Loading.start && L.Loading.stop)};
+    if (waiting.layer) L.Loading.start(abandon, text);
+    else waiting.timer = setTimeout(function () { L.Noty.show(text); }, 500);
+  }
+  function ready() {
+    var state = waiting;
+    if (!state) return;
+    waiting = null; clearTimeout(state.timer);
+    if (!state.layer) return;
+    // Stopping hands control back to the row. Keep whatever has taken it since.
+    var name = L.Controller.enabled().name;
+    L.Loading.stop();
+    if (name !== 'loading') L.Controller.toggle(name);
+  }
+  function abandon() { cancelResume(); L.Noty.show('Запуск отменён'); }
+  function launchKey(item) { return item.card + ':' + item.season + ':' + item.episode; }
+  function intentNew(item, owner) {
+    resumeIntent = {created: Date.now(), key: launchKey(item), owner: owner};
+    wait(item);
+    return resumeIntent;
+  }
+  function cancelResume() { if (window.HomelabOnlineResume) window.HomelabOnlineResume.cancel(); if (resumeIntent) clearTimeout(resumeIntent.timer); resumeIntent = null; ready(); }
   function plain(value) { return String(value || '').replace(/[<>"'`]/g, ''); }
   function context() {
     var key = sync.scope();
@@ -89,8 +117,10 @@
         clean.seasons = {};
         Object.keys(entry.seasons).forEach(function (n) { if (/^\d{1,4}$/.test(n) && Number.isInteger(entry.seasons[n])) clean.seasons[n] = entry.seasons[n]; });
       }
-      var aired = entry.aired;
-      if (aired && Number.isInteger(aired.season) && Number.isInteger(aired.episode) && /^\d{4}-\d{2}-\d{2}$/.test(aired.date || '')) clean.aired = {season: aired.season, episode: aired.episode, date: aired.date};
+      ['aired', 'nextAired'].forEach(function (name) {
+        var aired = entry[name];
+        if (aired && Number.isInteger(aired.season) && Number.isInteger(aired.episode) && /^\d{4}-\d{2}-\d{2}$/.test(aired.date || '')) clean[name] = {season: aired.season, episode: aired.episode, date: aired.date};
+      });
       result[card] = clean;
     });
     return result;
@@ -271,7 +301,7 @@
   }
   function fingerprint(item) {
     return JSON.stringify([item.revision, item.observed, item.position, item.duration,
-      item.season, item.episode, item.seasons, item.aired]);
+      item.season, item.episode, item.seasons, item.aired, item.nextAired]);
   }
   function homeQuery() {
     var native = [], schedules = {}, count = 0, captured = {};
@@ -279,7 +309,7 @@
     merged().filter(candidate).sort(function (a, b) { return b.observed - a.observed; }).forEach(function (item) {
       if (!captured[item.card] && native.length < 300) native.push(compact(item));
       if (hasEpisode(item) && watched(item) && (item.seasons || item.aired) && count < 300) {
-        schedules[item.card] = {seasons: item.seasons, aired: item.aired};
+        schedules[item.card] = {seasons: item.seasons, aired: item.aired, nextAired: item.nextAired};
         count++;
       }
     });
@@ -527,6 +557,21 @@
     if (next.season !== item.season) delete value.online;
     return value;
   }
+  // «Новая» is about this very episode: a newer one further on does not make it new.
+  // HomeStore.Read applies the same rule to the dates it is sent.
+  function airedSince(item, next) {
+    var known = [item.aired, item.nextAired].filter(function (ep) { return ep && ep.season === next.season && ep.episode === next.episode; })[0];
+    return !!known && next.season > 0 && Date.parse(known.date + 'T00:00:00Z') > item.observed;
+  }
+  // The schedule names only the last aired episode. Another next one needs its own
+  // date, unless even the last one is older than the viewing.
+  function undated(item) {
+    var next = watched(item) && item.aired && item.seasons && item.seasons[item.season] !== undefined && nextEpisode(item, item.seasons), aired = item.aired;
+    if (!next || !(next.season > 0) || !(Date.parse(aired.date + 'T00:00:00Z') > item.observed)) return null;
+    if (next.season > aired.season || next.season === aired.season && next.episode >= aired.episode) return null;
+    var known = item.nextAired;
+    return known && known.season === next.season && known.episode === next.episode ? null : next;
+  }
   function displayItem(item) {
     if (!item || !candidate(item)) return;
     var pref = seriesPreference(item);
@@ -534,7 +579,7 @@
     var plan = projection[item.card];
     if (plan && plan.stamp === fingerprint(item)) {
       if (!plan.tile) return;
-      return plan.tile.next ? advance(item, plan.tile.next, plan.tile.fresh) : item;
+      return plan.tile.next ? advance(item, plan.tile.next, plan.tile.fresh && (!item.aired || airedSince(item, plan.tile.next))) : item;
     }
     if (!watched(item)) return item;
     var seasons = item.seasons, next = nextEpisode(item, seasons);
@@ -543,8 +588,7 @@
     var aired = (!seasons || seasons[item.season] !== undefined) && item.aired;
     // TMDB lists announced episodes too: an episode that has not aired yet is nothing to continue.
     if (aired && next.season !== 0 && (next.season > aired.season || next.season === aired.season && next.episode > aired.episode)) return;
-    var airedAt = aired ? Date.parse(aired.date + 'T00:00:00Z') : NaN;
-    return advance(item, next, Number.isFinite(airedAt) && airedAt > item.observed && next.season !== 0);
+    return advance(item, next, aired && airedSince(item, next));
   }
   function findEntry(cardKey) {
     return displayItem(merged().find(function (item) { return item.card === cardKey; }));
@@ -616,7 +660,25 @@
                 if (value.seasons || value.aired) queueTitles();
               }
             }
-            metadataRunning--; work();
+            // The queued item may be a tile already moved on to its next episode.
+            var next = data && undated(merged().find(function (entry) { return entry.card === item.card; }) || item);
+            if (!next) { metadataRunning--; return work(); }
+            var answered = false;
+            metadataTimers[item.card] = setTimeout(function () { dated(); }, 10000);
+            try { L.Api.sources.tmdb.get(item.card.replace('_', '/') + '/season/' + next.season + '/episode/' + next.episode, {}, dated, function () { dated(); }); }
+            catch (_) { dated(); }
+            // Show the title and poster now. The slot stays taken until the date arrives.
+            work();
+            function dated(ep) {
+              if (answered || context() !== key || owner !== generation) return;
+              answered = true;
+              clearTimeout(metadataTimers[item.card]); delete metadataTimers[item.card];
+              if (ep && /^\d{4}-\d{2}-\d{2}$/.test(ep.air_date || '')) {
+                metadata[item.card] = Object.assign({}, metadata[item.card], {nextAired: {season: next.season, episode: next.episode, date: ep.air_date}});
+                mergeCache = null; dirty = metadataDirty = true;
+              } else if (!ep) resolving[item.card] = Date.now() + 3600000;
+              metadataRunning--; work();
+            }
           }
           try { L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, complete, function () { complete(); }); }
           catch (_) { complete(); }
@@ -699,11 +761,17 @@
   // instead of the captured source.
   function resume(item, options) {
     if (item.replay) options = {choose: true};
+    var owner = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null, busy = resumeIntent;
+    // OK pressed again on the tile that is already opening.
+    if (busy && !busy.launched && busy.owner === owner && busy.key === launchKey(item) && !(options && options.choose)) return;
     cancelResume();
     var key = context(), selected = sourceCursor(item.card, item.revision);
     if (L.Player.opened()) return L.Noty.show('Сначала закройте текущий просмотр');
-    var owner = L.Activity && typeof L.Activity.active === 'function' ? L.Activity.active() : null;
-    function owned(intent) { return resumeIntent === intent && context() === key && !L.Player.opened() && (!L.Activity || typeof L.Activity.active !== 'function' || L.Activity.active() === owner); }
+    function owned(intent) {
+      var valid = resumeIntent === intent && context() === key && !L.Player.opened() && (!L.Activity || typeof L.Activity.active !== 'function' || L.Activity.active() === owner);
+      if (!valid && resumeIntent === intent) cancelResume();
+      return valid;
+    }
     function metadataFor(intent, done) {
       if (!L.Api.sources || !L.Api.sources.tmdb || typeof L.Api.sources.tmdb.get !== 'function') return done(null);
       L.Api.sources.tmdb.get(item.card.replace('_', '/') + '?append_to_response=external_ids,keywords', {}, function (movie) { done(fullCard(item, movie)); }, function () { done(null); });
@@ -711,7 +779,7 @@
     // Without a usable captured source, offer the picker with the exact
     // episode and position instead of a bare card.
     function chooseSource(notice) {
-      var intent = intentNew(), settled = false;
+      var intent = intentNew(item, owner), settled = false;
       function open(value) {
         if (settled || !owned(intent)) return;
         settled = true; cancelResume();
@@ -736,7 +804,7 @@
       return L.Router.call('full', base);
     }
     if (item.kind === 'online' && item.online) {
-      var onlineIntent = intentNew(), settled = false;
+      var onlineIntent = intentNew(item, owner), settled = false;
       onlineIntent.card = item.card; onlineIntent.cursor = selected;
       var unavailable = function (value) {
         if (!owned(onlineIntent)) return;
@@ -747,7 +815,7 @@
       };
       var launchOnline = function (value) {
         if (settled || !owned(onlineIntent)) return;
-        settled = true; clearTimeout(onlineIntent.timer); onlineIntent.launched = true;
+        settled = true; clearTimeout(onlineIntent.timer); onlineIntent.launched = true; ready();
         var adapter = window.HomelabOnlineResume, launched = false;
         // Once the native component is shown the user stays there: a failure
         // only explains what to choose instead of navigating away.
@@ -761,7 +829,7 @@
       return;
     }
     if (!item.torrent) return chooseSource(item.advance ? '' : 'Выберите источник для продолжения');
-    var intent = intentNew();
+    var intent = intentNew(item, owner);
     intent.timer = setTimeout(fail, 8000);
     function fail() { if (!owned(intent)) return; cancelResume(); chooseSource('Раздача недоступна. Выберите источник для продолжения'); }
     L.Torserver.files(item.torrent, function (data) {
@@ -1089,12 +1157,24 @@
     if (!state.launch || state.last || state.external || !road || again()) return null;
     return Number.isFinite(road.time) && road.time > 1 && road.percent < 90 && road.duration > 0 && road.duration <= 86400 ? {position: road.time, duration: road.duration} : null;
   }
+  // After an audio switch the new playlist starts short and at zero until the player
+  // can return to the target. Its time and length are not the viewing's: the audio plugin
+  // names the position to keep (the target, or where the viewer went), the timeline the length.
+  function restoring(state) {
+    var audio = L.HomelabGstAudio, road = state.data.timeline || {};
+    var at = !state.external && audio && typeof audio.restoring === 'function' ? audio.restoring(state.data) : null;
+    if (at == null) return null;
+    var length = Math.max(Number(road.duration) || 0, state.last && state.last.duration || 0);
+    return {position: at, duration: length > at && length <= 86400 ? length : 0};
+  }
   function snapshot(state, force, atStart) {
     if ((playing !== state && external !== state) || context() !== state.scope || (!state.external && state.data.homelab_resume_at != null && !state.applied)) return;
+    var held = restoring(state);
+    if (held && !held.duration) return;
     var data = state.data, movie = data.card;
     // Until Lampa has moved the video to the stored position it reports the start: keep the stored one.
     if (!atStart && !state.external && data.timeline && data.timeline.continued === false && !again()) return;
-    var measured = atStart ? launchPoint(state) : measure(state) || launchPoint(state);
+    var measured = atStart ? launchPoint(state) : held || measure(state) || launchPoint(state);
     if (!movie || !movie.id || !data.timeline || !measured) return;
     // Ids from other catalogues (Kinopoisk, anime plugins) are not TMDB ids.
     if (['tmdb', 'cub'].indexOf(String(movie.source || 'tmdb')) < 0) return;
@@ -1208,6 +1288,7 @@
     var state = playback(data);
     if (!state) return;
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
+    ready();
     if (playing) { clearTimeout(playing.pause); queue(playing); playing = null; }
     delete data.homelab_external_start;
     if (data.homelab_resume_group) consumeResume(data);
@@ -1225,6 +1306,7 @@
     var state = playback(data);
     if (!state) return;
     if (resumeIntent) { clearTimeout(resumeIntent.timer); resumeIntent = null; }
+    ready();
     external = null;
     if (playing) { if (playing.data !== data) unresume(playing); queue(playing); }
     // Playlist steps (the next episode, also automatic ones) carry continue_play; a start by hand does not.
@@ -1361,7 +1443,7 @@
       var next = JSON.stringify([snapshots, hiddenSeries().length, writeError || readError, loadedOnce]);
       if (next === stamp) return; stamp = next;
       var focused = L.Controller.own(self), nextOrder = JSON.stringify(data.map(function (item) { return item.card; })), changedOrder = nextOrder !== order, wanted = {};
-      html.find('.homelab-resume-sync').text(!fresh && (writeError || readError) ? 'Продолжение не синхронизировано: показаны последние данные' : '');
+      html.find('.homelab-resume-sync').text(!fresh && (writeError || readError) ? 'Нет связи с сервером. Показан последний сохранённый список' : '');
       html.toggleClass('hide', fresh && !data.length);
       data.forEach(function (item, i) {
         wanted[item.card] = true;
@@ -1471,7 +1553,7 @@
     // Navigation first in both home rows and the household history panel.
     function titleActions(tv, episode) {
       return [
-        {action: 'source', title: 'Общий поиск', subtitle: (episode ? episode + ' · ' : '') + 'Все озвучки, источники и торренты'},
+        {action: 'source', title: 'Все источники', subtitle: (episode ? episode + ' · ' : '') + 'Все озвучки, источники и торренты'},
         {action: 'open', title: 'Открыть карточку', subtitle: tv ? 'Описание, сезоны и актёры' : 'Описание и актёры'}
       ];
     }
@@ -1649,7 +1731,10 @@
     '.homelab-resume-row.hide{display:none}' +
     '.homelab-resume-fresh{padding-top:0}' +
     '.homelab-resume-items{display:flex;align-items:stretch}' +
-    '.homelab-resume-title{white-space:normal;font-size:1.8em;margin:0 .6em .8em}' +
+    // Native rows start 1.5em from the edge; em here follows each element's own font size.
+    '.homelab-resume-title{white-space:normal;font-size:1.8em;margin:0 .8333em .8em}' +
+    '.homelab-resume-sync{margin:-.5em 1.5em 1.2em;line-height:1.4;opacity:.7}' +
+    '.homelab-resume-sync:empty{display:none}' +
     '.homelab-resume-card{flex-shrink:0}' +
     '.homelab-resume-card .card__title{line-height:1.3;height:2.6em;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}' +
     '.homelab-resume-bar{position:absolute;left:.7em;right:.7em;bottom:.7em;height:.3em;border-radius:1em;background:rgba(255,255,255,.3);overflow:hidden;z-index:1;pointer-events:none}' +
@@ -1666,7 +1751,7 @@
     '.homelab-resume-track{height:.2em;background:rgba(255,255,255,.25);margin-top:.4em;border-radius:1em;overflow:hidden}' +
     '.homelab-resume-track div{height:100%;background:#fff}' +
     '.homelab-ep:not(.homelab-ep--current) .homelab-resume-track div{background:rgba(255,255,255,.55)}' +
-    '.homelab-resume-empty{padding:1em;opacity:.7}' +
+    '.homelab-resume-empty{padding:1em 0;opacity:.7}' +
     '.homelab-resume-quiet .homelab-resume-card .card__view{-webkit-animation:none!important;animation:none!important}'));
   L.ContentRows.add({name: 'homelab_continue', title: 'Продолжить просмотр', index: 0, screen: ['main'],
     // Resolve at once from the cached list: Main waits for its whole first
@@ -1691,7 +1776,12 @@
     }
     return result;
   }
-  window.homelabContinue = {recoverSeries: recoverSeries, list: list, find: findEntry, episodeProgress: episodeProgress, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
+  // The actual last viewing of a card, also when the row has nothing left to offer
+  // (a caught-up or postponed series). merged() holds one record per card, the newest.
+  function lastViewing(cardKey) {
+    return merged().find(function (entry) { return entry.card === cardKey && !entry.deleted; });
+  }
+  window.homelabContinue = {recoverSeries: recoverSeries, list: list, find: findEntry, last: lastViewing, episodeProgress: episodeProgress, cursor: sourceCursor, resume: resume, load: load, dismiss: dismiss,
     watched: function (entry) { if (markWatched(entry)) { publish(); drain(); return true; } return false; }, subscribe: function (fn) {
       listeners.push(fn);
       return function () { listeners = listeners.filter(function (listener) { return listener !== fn; }); };

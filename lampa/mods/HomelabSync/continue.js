@@ -28,7 +28,7 @@
     L.Controller.add, L.Controller.toggle, L.Controller.enabled, L.Api.img, L.Router.call, L.Noty.show,
     L.Utils.secondsToTime, L.Player.opened, window.$,
     sync.scope, sync.pull, sync.rows, sync.extra, sync.subscribe].every(function (fn) { return typeof fn === 'function'; })) return;
-  var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
+  var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, rechecked = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
   // Only confirmed versions enter the persistent cache. Optimistic updates
   // live in a separate local journal, with routes kept in memory only.
   var confirmed = Object.create(null), generation = 0;
@@ -92,7 +92,7 @@
       metadataTimers = {}; metadataDirty = false; cacheStamp = null;
       restoreWrites(key);
       showProgress();
-      remembered = cachedMetadata(saved); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
+      remembered = cachedMetadata(saved); metadata = {}; resolving = {}; rechecked = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;
       cancelResume();
       publish();
@@ -117,6 +117,7 @@
         clean.seasons = {};
         Object.keys(entry.seasons).forEach(function (n) { if (/^\d{1,4}$/.test(n) && Number.isInteger(entry.seasons[n])) clean.seasons[n] = entry.seasons[n]; });
       }
+      if (entry.split === true) clean.split = true;
       ['aired', 'nextAired'].forEach(function (name) {
         var aired = entry[name];
         if (aired && Number.isInteger(aired.season) && Number.isInteger(aired.episode) && /^\d{4}-\d{2}-\d{2}$/.test(aired.date || '')) clean[name] = {season: aired.season, episode: aired.episode, date: aired.date};
@@ -282,7 +283,13 @@
         season: Number.isInteger(extra.season) && extra.season >= 0 ? extra.season : undefined, episode: extra.episode || 0,
         timeline: row.hash != null ? String(row.hash) : undefined, position: row.position, duration: row.duration, observed: row.watched_at};
     });
-    var values = Object.keys(byCard).map(function (key) { return Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {}); });
+    var values = Object.keys(byCard).map(function (key) {
+      var value = Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {});
+      // A viewing beyond the first part of a split season follows a source that does not split it.
+      if (value.split && value.season === 1 && value.seasons && value.episode > value.seasons[1])
+        ['split', 'seasons', 'aired', 'nextAired'].forEach(function (name) { delete value[name]; });
+      return value;
+    });
     return {index: index, items: records, values: values, overrides: overrides};
   }
   // Row hints are separate from save cursors. A versioned item, a newer
@@ -430,7 +437,9 @@
     if (!pref || pref.observed !== item.observed) return;
     if (pref.replay) return pref;
     if (!(pref.until > Date.now())) return;
-    if (pref.aired && item.aired && item.aired.season > 0 && later(item.aired, pref.aired)) return;
+    // A wait saved before the season was split has the numbers of TMDB: only its term counts.
+    var unsplit = item.split && pref.aired && pref.aired.season === 1 && pref.aired.episode > item.seasons[1];
+    if (pref.aired && !unsplit && item.aired && item.aired.season > 0 && later(item.aired, pref.aired)) return;
     return pref;
   }
   function replayEntry(item, episode) {
@@ -493,7 +502,7 @@
               return L.Noty.show('Расписание недоступно. Выберите срок вручную');
             apply({until: Date.now() + 30 * DAY, aired: {season: ep.season_number, episode: ep.episode_number}});
           }
-          try { tmdb.get(item.card.replace('_','/'), {}, finish, function () { finish(); }); } catch (_) { finish(); }
+          try { tmdb.get(item.card.replace('_','/'), {}, function (data) { splitCard(data, base, function (value, failed) { finish(failed ? null : value); }); }, function () { finish(); }); } catch (_) { finish(); }
           return;
         }
         if (!sleep) return apply({until: Date.now() + choice.days * DAY});
@@ -536,6 +545,39 @@
     if (!/^\d+$/.test(episode) || +episode < 1) return '';
     return (/^\d+$/.test(season) ? 'S' + (+season) + ' ' : '') + 'E' + (+episode);
   }
+  // TMDB keeps some series, mostly anime, as one long season. Lampa splits it where more than
+  // 90 days pass between episodes, and the sources number it the same way: E25 is S2 E1 there.
+  // Give the card data that numbering. A viewing past the first part (S1 E30) follows a source
+  // that does not split, so it keeps the numbers of TMDB. failed: the split could not be checked.
+  function splitCard(data, viewing, done) {
+    var seasons = data && Array.isArray(data.seasons) ? data.seasons : [], split = L.Utils && L.Utils.splitEpisodesIntoSeasons;
+    var regular = seasons.filter(function (season) { return season && season.season_number > 0 && season.episode_count > 0; });
+    var tmdb = L.Api && L.Api.sources && L.Api.sources.tmdb;
+    if (typeof split !== 'function' || regular.length !== 1 || regular[0].season_number !== 1 || !tmdb || typeof tmdb.get !== 'function') return done(data);
+    function number(a, b) { return a - b; }
+    function apply(answer) {
+      var all = answer && answer.episodes_original, parts = answer && answer.seasons_count > 1 && Array.isArray(all) ? split.call(L.Utils, all) : null;
+      if (!parts || !parts[1] || viewing && viewing.season === 1 && viewing.episode > parts[1].length) return done(data);
+      // Splitting keeps the order of the original numbers.
+      var originals = all.map(function (ep) { return ep.episode_number; }).sort(number), placed = {}, dates = {}, at = 0;
+      var numbers = Object.keys(parts).map(Number).sort(number);
+      numbers.forEach(function (season) {
+        parts[season].forEach(function (ep) {
+          placed[originals[at++]] = ep;
+          dates[season + ':' + ep.episode_number] = ep.air_date || '';
+        });
+      });
+      function moved(ep) { return ep && ep.season_number === 1 && placed[ep.episode_number] || ep; }
+      done(Object.assign({}, data, {
+        seasons: seasons.filter(function (season) { return season && season.season_number === 0; }).concat(numbers.map(function (season) {
+          return {season_number: season, episode_count: parts[season].length};
+        })),
+        number_of_seasons: numbers.length, homelab_dates: dates,
+        last_episode_to_air: moved(data.last_episode_to_air), next_episode_to_air: moved(data.next_episode_to_air)
+      }));
+    }
+    tmdb.get('tv/' + data.id + '/season/1', {}, apply, function () { done(data, true); });
+  }
   function hasEpisode(item) { return item.card.indexOf('tv_') === 0 && Number.isInteger(item.season) && item.season >= 0 && item.episode > 0; }
   function percentOf(item) { return item.advance || !(item.duration > 0) ? 0 : Math.max(0, Math.min(100, item.position / item.duration * 100)); }
   function progressText(item) {
@@ -554,7 +596,8 @@
   function advance(item, next, fresh) {
     var value = Object.assign({}, item, {season: next.season, episode: next.episode, position: 0, advance: {season: item.season, episode: item.episode}});
     if (fresh) value.fresh = true;
-    if (next.season !== item.season) delete value.online;
+    // The source of the last season does not open the next one; its voice is still the wanted one.
+    if (next.season !== item.season && value.online) { value.heard = value.online; delete value.online; }
     return value;
   }
   // «Новая» is about this very episode: a newer one further on does not make it new.
@@ -611,8 +654,16 @@
       });
     }
     queueTitles();
+    // A viewing in the other numbering of a split season needs its own schedule, asked once per episode.
+    function otherNumbers(item) {
+      var known = metadata[item.card] || remembered[item.card], counts = known && known.seasons, episode = item.season + ':' + item.episode;
+      if (!counts || resolving[item.card] === Infinity || rechecked[item.card] === episode) return false;
+      if (known.split ? !(item.season === 1 && item.episode > counts[1]) : !(item.season > 1 && counts[1] > 0 && !counts[2])) return false;
+      rechecked[item.card] = episode;
+      return true;
+    }
     var schedules = merged().filter(function (item) {
-      return !item.deleted && hasEpisode(item) && (watched(item) || (seriesPreference(item) || {}).aired) && !(resolving[item.card] > now);
+      return !item.deleted && hasEpisode(item) && (watched(item) || (seriesPreference(item) || {}).aired) && (!(resolving[item.card] > now) || otherNumbers(item));
     });
     // Check schedules separately from visible titles. Rotate through large
     // histories before retrying previously queried series.
@@ -641,7 +692,7 @@
               if (data.poster_path) value.poster = data.poster_path;
               if (data.backdrop_path) value.backdrop = data.backdrop_path;
               if (Array.isArray(data.seasons)) {
-                value.seasons = {};
+                value.seasons = {}; value.split = !!data.homelab_dates;
                 data.seasons.forEach(function (season) { if (season && Number.isInteger(season.season_number) && Number.isInteger(season.episode_count)) value.seasons[season.season_number] = season.episode_count; });
               }
               var aired = data.last_episode_to_air;
@@ -663,8 +714,11 @@
             // The queued item may be a tile already moved on to its next episode.
             var next = data && undated(merged().find(function (entry) { return entry.card === item.card; }) || item);
             if (!next) { metadataRunning--; return work(); }
+            // A split season has all its dates; TMDB does not know its numbers.
+            var dates = data.homelab_dates;
             var answered = false;
             metadataTimers[item.card] = setTimeout(function () { dated(); }, 10000);
+            if (dates) return dated({air_date: dates[next.season + ':' + next.episode]});
             try { L.Api.sources.tmdb.get(item.card.replace('_', '/') + '/season/' + next.season + '/episode/' + next.episode, {}, dated, function () { dated(); }); }
             catch (_) { dated(); }
             // Show the title and poster now. The slot stays taken until the date arrives.
@@ -680,7 +734,12 @@
               metadataRunning--; work();
             }
           }
-          try { L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, complete, function () { complete(); }); }
+          try { L.Api.sources.tmdb.get(item.card.replace('_', '/'), {}, function (data) {
+            splitCard(data, merged().find(function (entry) { return entry.card === item.card; }) || item, function (value, failed) {
+              // Without the split its season numbers would mislead: keep the known schedule and ask again.
+              complete(failed ? Object.assign({}, value, {seasons: null, last_episode_to_air: null}) : value);
+            });
+          }, function () { complete(); }); }
           catch (_) { complete(); }
         })(metadataQueue.shift());
       }
@@ -803,7 +862,10 @@
       if (picker && typeof picker.browse === 'function' && picker.browse(item, base, selected)) return;
       return L.Router.call('full', base);
     }
-    if (item.kind === 'online' && item.online) {
+    // Lampa splits this season, the source watched so far may not: its next episode keeps counting.
+    var unsplit = item.split && item.advance && item.advance.season !== item.season ? {season: item.advance.season, episode: item.advance.episode + 1} : null;
+    var wanted = unsplit && item.heard ? Object.assign({}, item, unsplit, {online: item.heard}) : item;
+    if (item.kind === 'online' && wanted.online) {
       var onlineIntent = intentNew(item, owner), settled = false;
       onlineIntent.card = item.card; onlineIntent.cursor = selected;
       var unavailable = function (value) {
@@ -819,7 +881,13 @@
         var adapter = window.HomelabOnlineResume, launched = false;
         // Once the native component is shown the user stays there: a failure
         // only explains what to choose instead of navigating away.
-        try { launched = adapter && adapter.resume(item, value || card(item), function (reason) { if (resumeIntent === onlineIntent) cancelResume(); onlineFailed(reason); }, {cursor: selected}); } catch (_) {}
+        try { launched = adapter && adapter.resume(wanted, value || card(item), function (reason) {
+          if (resumeIntent === onlineIntent) cancelResume();
+          // This source ends here (another season numbering, a late episode): others may have the next one.
+          var picker = window.HomelabSources;
+          if ((reason === 'missing' || wanted !== item) && item.advance && picker && typeof picker.resume === 'function' && picker.resume(item, value || card(item), selected)) return;
+          onlineFailed(reason);
+        }, {cursor: selected}); } catch (_) {}
         if (L.Activity && typeof L.Activity.active === 'function') owner = L.Activity.active();
         if (!launched) unavailable(value);
       };
@@ -843,7 +911,9 @@
         var playlist = [];
         try { if (value) playlist = releasePlaylist(item, data, value); } catch (_) {}
         if (item.advance) {
-          var next = playlist.find(function (entry) { return entry.episode === item.episode && (!Number.isInteger(entry.season) || entry.season === item.season); });
+          var find = function (ep) { return playlist.find(function (entry) { return entry.episode === ep.episode && (!Number.isInteger(entry.season) || entry.season === ep.season); }); };
+          // Files without a season number count from the start, so their E1 is not the next part.
+          var next = unsplit && find(unsplit) || find(item);
           if (!next) return chooseSource('Следующая серия не найдена в раздаче. Выберите источник');
           return offer(playlist, next);
         }

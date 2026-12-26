@@ -46,7 +46,9 @@
     if (!pref || pref.observed !== item.observed) return;
     if (pref.replay) return pref;
     if (!(pref.until > Date.now())) return;
-    if (pref.aired && item.aired && item.aired.season > 0 && later(item.aired, pref.aired)) return;
+    // A wait saved before the season was split has the numbers of TMDB: only its term counts.
+    var unsplit = item.split && pref.aired && pref.aired.season === 1 && pref.aired.episode > item.seasons[1];
+    if (pref.aired && !unsplit && item.aired && item.aired.season > 0 && later(item.aired, pref.aired)) return;
     return pref;
   }
   function replayEntry(item, episode) {
@@ -109,7 +111,7 @@
               return L.Noty.show('Расписание недоступно. Выберите срок вручную');
             apply({until: Date.now() + 30 * DAY, aired: {season: ep.season_number, episode: ep.episode_number}});
           }
-          try { tmdb.get(item.card.replace('_','/'), {}, finish, function () { finish(); }); } catch (_) { finish(); }
+          try { tmdb.get(item.card.replace('_','/'), {}, function (data) { splitCard(data, base, function (value, failed) { finish(failed ? null : value); }); }, function () { finish(); }); } catch (_) { finish(); }
           return;
         }
         if (!sleep) return apply({until: Date.now() + choice.days * DAY});

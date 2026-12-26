@@ -1317,6 +1317,39 @@
     if (!/^\d+$/.test(episode) || +episode < 1) return '';
     return (/^\d+$/.test(season) ? 'S' + (+season) + ' ' : '') + 'E' + (+episode);
   }
+  // TMDB keeps some series, mostly anime, as one long season. Lampa splits it where more than
+  // 90 days pass between episodes, and the sources number it the same way: E25 is S2 E1 there.
+  // Give the card data that numbering. A viewing past the first part (S1 E30) follows a source
+  // that does not split, so it keeps the numbers of TMDB. failed: the split could not be checked.
+  function splitCard(data, viewing, done) {
+    var seasons = data && Array.isArray(data.seasons) ? data.seasons : [], split = L.Utils && L.Utils.splitEpisodesIntoSeasons;
+    var regular = seasons.filter(function (season) { return season && season.season_number > 0 && season.episode_count > 0; });
+    var tmdb = L.Api && L.Api.sources && L.Api.sources.tmdb;
+    if (typeof split !== 'function' || regular.length !== 1 || regular[0].season_number !== 1 || !tmdb || typeof tmdb.get !== 'function') return done(data);
+    function number(a, b) { return a - b; }
+    function apply(answer) {
+      var all = answer && answer.episodes_original, parts = answer && answer.seasons_count > 1 && Array.isArray(all) ? split.call(L.Utils, all) : null;
+      if (!parts || !parts[1] || viewing && viewing.season === 1 && viewing.episode > parts[1].length) return done(data);
+      // Splitting keeps the order of the original numbers.
+      var originals = all.map(function (ep) { return ep.episode_number; }).sort(number), placed = {}, dates = {}, at = 0;
+      var numbers = Object.keys(parts).map(Number).sort(number);
+      numbers.forEach(function (season) {
+        parts[season].forEach(function (ep) {
+          placed[originals[at++]] = ep;
+          dates[season + ':' + ep.episode_number] = ep.air_date || '';
+        });
+      });
+      function moved(ep) { return ep && ep.season_number === 1 && placed[ep.episode_number] || ep; }
+      done(Object.assign({}, data, {
+        seasons: seasons.filter(function (season) { return season && season.season_number === 0; }).concat(numbers.map(function (season) {
+          return {season_number: season, episode_count: parts[season].length};
+        })),
+        number_of_seasons: numbers.length, homelab_dates: dates,
+        last_episode_to_air: moved(data.last_episode_to_air), next_episode_to_air: moved(data.next_episode_to_air)
+      }));
+    }
+    tmdb.get('tv/' + data.id + '/season/1', {}, apply, function () { done(data, true); });
+  }
   // Only short-lived season metadata, never the activity, viewing or provider data.
   var seasonCache = [];
   function Common(object) {
@@ -1548,6 +1581,16 @@
     function validSeason(entry) {
       return entry && Number.isInteger(entry.season_number) && entry.season_number >= 0 && entry.season_number <= 9999;
     }
+    // The card brings the seasons of TMDB: one of them may be several for Lampa and the sources.
+    function checkSplit() {
+      if (!tv || recovery || seasonJob || !Array.isArray(movie.seasons)) return;
+      splitCard(movie, selection, function (data) {
+        if (data === movie || dead || sync.scope() !== currentScope) return;
+        movie.seasons = data.seasons; movie.number_of_seasons = data.number_of_seasons;
+        cacheSeasons(); drawStrip();
+        if (settingsOpen) { renderSettings(); focusSetting(); }
+      });
+    }
     function stopSeasons() {
       if (seasonJob) clearTimeout(seasonJob.timer);
       clearTimeout(seasonRetry);
@@ -1579,7 +1622,7 @@
       }
       job.timer = setTimeout(finish, 5000);
       var tmdb = L.Api.sources && L.Api.sources.tmdb;
-      if (tmdb && typeof tmdb.get === 'function') tmdb.get('tv/' + movie.id, {}, finish, function () { finish(); });
+      if (tmdb && typeof tmdb.get === 'function') tmdb.get('tv/' + movie.id, {}, function (data) { splitCard(data, selection, finish); }, function () { finish(); });
       else finish();
     }
     var narrowStrip = tv && !recovery && window.matchMedia && window.matchMedia('(max-width:600px)');
@@ -2815,7 +2858,7 @@
       L.Controller.add(SETTINGS, {link: self, invisible: true, toggle: focusSetting, up: function () { if (settingIndex > 0) { settingIndex--; focusSetting(); } },
         down: function () { if (settingIndex < settingRows.length - 1) { settingIndex++; focusSetting(); } }, left: function () { stepSetting(-1, true); }, right: function () { stepSetting(1); }, back: function () { closeSettings(); }});
       L.Controller.toggle('content');
-      if (!started) { started = true; cacheSeasons(); restart(); }
+      if (!started) { started = true; cacheSeasons(); restart(); checkSplit(); }
       else { askSeasons(); search.resumeVoices(); refreshEpisodeProgress(); draw(); }
     };
     this.pause = cancel;
@@ -3095,7 +3138,7 @@
   function resumeSource(item, movie, cursor) {
     if (!canBrowse(item, movie)) return false;
     if (movie.name && (!Number.isInteger(item.season) || item.season < 0 || !Number.isInteger(item.episode) || item.episode <= 0)) return false;
-    var voice = sourceVoice(item.online, movie);
+    var voice = sourceVoice(item.online || item.heard, movie);
     pushPicker({component: COMPONENT, title: 'Выбор источника', movie: movie}, {homelab_recovery: {
       scope: sync.scope(), cursor: cursor || progressCursor(item.card, item.revision), season: movie.name ? item.season : 0, episode: item.episode || 1, voice: voice, excludeProvider: '',
       position: Number.isFinite(item.position) ? Math.max(0, item.position) : 0,

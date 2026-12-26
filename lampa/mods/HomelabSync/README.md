@@ -150,7 +150,11 @@ An episode past 90% (Lampa's own watched mark) is offered as the next episode
 from its start: within the season, or episode 1 of the next season when TMDB
 season counts say the season ended; a finished series and watched movies leave the
 row. A torrent continuation finds that episode in the same release; online keeps
-the provider/voice within the season. **Новые серии** takes a series only when that
+the provider/voice within the season; for the next season, or when that provider lacks the
+episode, the source picker opens on it with the same voice preferred. A single TMDB season
+that Lampa splits (a gap of over 90 days between episodes) counts as its parts, unless the
+viewing is already past the first part under the TMDB numbers. At the end of a part
+the same source or release is first asked for the next TMDB number (S1 E25), then for S2 E1. **Новые серии** takes a series only when that
 next episode itself aired after the last viewing. The client looks up its air date
 when a later episode is the newest one; without a date the series stays in
 **Продолжить просмотр**.

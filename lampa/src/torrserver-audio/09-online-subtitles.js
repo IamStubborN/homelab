@@ -67,7 +67,7 @@
       if (!work.homelab_online_subtitles) return;
       var state = active = {
         work: work, online: true, store: playbackStore || profileStore(),
-        embeddedProxies: {}, embeddedBroken: {}, autoUntil: Infinity, preferenceKey: onlinePreferenceKey(work)
+        embeddedProxies: {}, embeddedBroken: {}, autoUntil: Infinity, opened: Date.now(), preferenceKey: onlinePreferenceKey(work)
       };
       var stored = state.store.get(preferenceKey, {});
       state.preferences = Object.assign({}, state.preferenceKey && stored && stored[state.preferenceKey]);

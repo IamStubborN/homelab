@@ -53,6 +53,13 @@
       if ((event.fatal === true || video && video.error) && !failSwitch(active)) stopAudioSwitch(active);
     });
     Lampa.PlayerVideo.listener.follow('timeupdate', warmNext);
+    // By the time a play is over the video is gone: keep its clock and how long the start took.
+    Lampa.PlayerVideo.listener.follow('timeupdate', function () {
+      var video = Lampa.PlayerVideo.video();
+      if (!active || active.work !== Lampa.Player.playdata() || !video || !(video.currentTime > 0)) return;
+      if (active.startMs === undefined) active.startMs = Date.now() - active.opened;
+      active.lastTime = video.currentTime;
+    });
     Lampa.PlayerVideo.listener.follow('pause', function () {
       var work = Lampa.Player.playdata();
       if (masterUrl(work)) pausedWork = work;
@@ -93,7 +100,8 @@
       delete work.homelab_gst_played;
     });
     Lampa.Player.listener.follow('destroy', function () {
-      if (active) report('play-stop', {}, active.work);
+      if (active) report('play-stop', {at: active.lastTime === undefined ? null : tenths(active.lastTime), start: active.startMs,
+        provider: active.online && active.work.homelab_online ? active.work.homelab_online.provider : null}, active.work);
       pausedWork = null;
       playbackStore = null;
       clear();

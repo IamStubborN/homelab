@@ -637,7 +637,8 @@
         if (!scope) { self.empty(); return; }
         if (comp.params) comp.params.empty = {
           title: options.hidden ? 'Скрытых записей нет' : 'Здесь пока пусто',
-          descr: 'Измените фильтры или проверьте скрытые записи.',
+          descr: ['hidden', 'query', 'type', 'status', 'day', 'oldest'].some(function (name) { return options[name]; }) ?
+            'Измените фильтры или проверьте скрытые записи.' : 'Фильмы и серии появятся здесь после просмотра на любом устройстве дома.',
           buttons: [{title: 'Поиск и фильтры', onEnter: controls}]
         };
         loading = true;

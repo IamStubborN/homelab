@@ -1128,6 +1128,11 @@
         original.searchParams.set('uid', newSessionId());
         work.url = original.href;
       }
+      var started = new URL(work.url, window.location.href), voice = knownVoice(work);
+      if (voice !== null && started.pathname === '/gst/start.m3u8' && !Number(started.searchParams.get('audio'))) {
+        started.searchParams.set('audio', String(voice));
+        work.url = started.href;
+      }
     }
 
     // Torrent player choices Lampa plays in its own embedded player; any other
@@ -2730,6 +2735,11 @@
     // preparation status and track choices always belong to one playback.
     var trackCache = new Map();
 
+    function rememberTracks(key, data, ttl) {
+      if (trackCache.size >= 60) trackCache.delete(trackCache.keys().next().value);
+      trackCache.set(key, {data: data, expires: Date.now() + ttl});
+    }
+
     function cancelLookups(state) {
       Object.keys(state.lookups || {}).forEach(function (name) { state.lookups[name].cancel(); });
     }
@@ -2777,10 +2787,7 @@
               retry = setTimeout(function () { request(attempt + 1, 1); }, 2000);
               return;
             }
-            if (key) {
-              if (trackCache.size >= 60) trackCache.delete(trackCache.keys().next().value);
-              trackCache.set(key, {data: data, expires: Date.now() + 300000});
-            }
+            if (key) rememberTracks(key, data, 300000);
             delete state.lookups[name];
             updateTrackMenu(state);
           });
@@ -2846,7 +2853,7 @@
         fileKey: sidecar && work.homelab_torrent_hash + ':' + work.homelab_file_index,
         lookups: {}, failures: {}, tracks: [], embeddedProxies: {}, embeddedBroken: {},
         // Counted from the first frame: a slow torrent start keeps the window open.
-        autoUntil: Infinity
+        autoUntil: Infinity, opened: Date.now()
       };
       watchAudioVideo(state, Lampa.PlayerVideo.video());
       report('play-start', {audio: Number(url.searchParams.get('audio') || 0)}, work);
@@ -3046,6 +3053,35 @@
       return Boolean(connection && (connection.saveData || connection.type === 'cellular'));
     }
 
+    // With the track list of the next file known, it starts in the chosen voice at once
+    // instead of loading the first one and switching.
+    var NEXT_PROBE_MS = 1800000;
+    function probeNext(state, next) {
+      var url = masterUrl(state.work), preference = state.preferences && state.preferences.audio;
+      if (!url || url.pathname !== '/gst/start.m3u8' || !preference || preference.off || preference.external) return;
+      try {
+        var source = new URL(url.searchParams.get('link'));
+        source.searchParams.set('index', next.index);
+        var probe = new URL('/gst/probe', window.location.href);
+        probe.searchParams.set('link', source.href);
+        probe.searchParams.set('uid', newSessionId());
+      } catch (error) { return; }
+      audioFetch(probe.href, {cache: 'no-store'}).then(function (response) {
+        return response && response.ok ? response.json() : null;
+      }).then(function (data) {
+        if (data && embeddedAudio(data).length) rememberTracks(state.work.homelab_torrent_hash + ':' + next.index + ':probe', data, NEXT_PROBE_MS);
+      }).catch(function () {});
+    }
+    // The index of the remembered voice in a file whose tracks are already known.
+    function knownVoice(work) {
+      var hash = String(work.homelab_torrent_hash), cached = trackCache.get(hash + ':' + work.homelab_file_index + ':probe');
+      if (!cached || cached.expires <= Date.now() || work.homelab_torrent_voice) return null;
+      var stored = profileStore().get(preferenceKey, {});
+      var preferences = work.homelab_track_preferences || stored && stored[hash];
+      var track = matchingTrack(embeddedAudio(cached.data), preferences && preferences.audio);
+      return track ? track.index : null;
+    }
+
     function warmNext() {
       var state = active;
       if (!state || state.warmed || state.warmBusy || Lampa.Player.playdata() !== state.work || !state.work.homelab_torrent_hash) return;
@@ -3096,6 +3132,7 @@
         state.warmed = true;
         if (warmedFiles.indexOf(key) === -1) warmedFiles.push(key);
         if (warmedFiles.length > 50) warmedFiles.shift();
+        probeNext(state, next);
       }, function () { failed(0); });
     }
 
@@ -3168,7 +3205,7 @@
       if (!work.homelab_online_subtitles) return;
       var state = active = {
         work: work, online: true, store: playbackStore || profileStore(),
-        embeddedProxies: {}, embeddedBroken: {}, autoUntil: Infinity, preferenceKey: onlinePreferenceKey(work)
+        embeddedProxies: {}, embeddedBroken: {}, autoUntil: Infinity, opened: Date.now(), preferenceKey: onlinePreferenceKey(work)
       };
       var stored = state.store.get(preferenceKey, {});
       state.preferences = Object.assign({}, state.preferenceKey && stored && stored[state.preferenceKey]);
@@ -3552,6 +3589,13 @@
       if ((event.fatal === true || video && video.error) && !failSwitch(active)) stopAudioSwitch(active);
     });
     Lampa.PlayerVideo.listener.follow('timeupdate', warmNext);
+    // By the time a play is over the video is gone: keep its clock and how long the start took.
+    Lampa.PlayerVideo.listener.follow('timeupdate', function () {
+      var video = Lampa.PlayerVideo.video();
+      if (!active || active.work !== Lampa.Player.playdata() || !video || !(video.currentTime > 0)) return;
+      if (active.startMs === undefined) active.startMs = Date.now() - active.opened;
+      active.lastTime = video.currentTime;
+    });
     Lampa.PlayerVideo.listener.follow('pause', function () {
       var work = Lampa.Player.playdata();
       if (masterUrl(work)) pausedWork = work;
@@ -3592,7 +3636,8 @@
       delete work.homelab_gst_played;
     });
     Lampa.Player.listener.follow('destroy', function () {
-      if (active) report('play-stop', {}, active.work);
+      if (active) report('play-stop', {at: active.lastTime === undefined ? null : tenths(active.lastTime), start: active.startMs,
+        provider: active.online && active.work.homelab_online ? active.work.homelab_online.provider : null}, active.work);
       pausedWork = null;
       playbackStore = null;
       clear();

@@ -259,7 +259,7 @@
   function resumeSource(item, movie, cursor) {
     if (!canBrowse(item, movie)) return false;
     if (movie.name && (!Number.isInteger(item.season) || item.season < 0 || !Number.isInteger(item.episode) || item.episode <= 0)) return false;
-    var voice = sourceVoice(item.online, movie);
+    var voice = sourceVoice(item.online || item.heard, movie);
     pushPicker({component: COMPONENT, title: 'Выбор источника', movie: movie}, {homelab_recovery: {
       scope: sync.scope(), cursor: cursor || progressCursor(item.card, item.revision), season: movie.name ? item.season : 0, episode: item.episode || 1, voice: voice, excludeProvider: '',
       position: Number.isFinite(item.position) ? Math.max(0, item.position) : 0,

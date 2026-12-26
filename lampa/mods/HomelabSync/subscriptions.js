@@ -86,6 +86,39 @@
       refreshAll();
     }};
   }
+  // TMDB keeps some series, mostly anime, as one long season. Lampa splits it where more than
+  // 90 days pass between episodes, and the sources number it the same way: E25 is S2 E1 there.
+  // Give the card data that numbering. A viewing past the first part (S1 E30) follows a source
+  // that does not split, so it keeps the numbers of TMDB. failed: the split could not be checked.
+  function splitCard(data, viewing, done) {
+    var seasons = data && Array.isArray(data.seasons) ? data.seasons : [], split = L.Utils && L.Utils.splitEpisodesIntoSeasons;
+    var regular = seasons.filter(function (season) { return season && season.season_number > 0 && season.episode_count > 0; });
+    var tmdb = L.Api && L.Api.sources && L.Api.sources.tmdb;
+    if (typeof split !== 'function' || regular.length !== 1 || regular[0].season_number !== 1 || !tmdb || typeof tmdb.get !== 'function') return done(data);
+    function number(a, b) { return a - b; }
+    function apply(answer) {
+      var all = answer && answer.episodes_original, parts = answer && answer.seasons_count > 1 && Array.isArray(all) ? split.call(L.Utils, all) : null;
+      if (!parts || !parts[1] || viewing && viewing.season === 1 && viewing.episode > parts[1].length) return done(data);
+      // Splitting keeps the order of the original numbers.
+      var originals = all.map(function (ep) { return ep.episode_number; }).sort(number), placed = {}, dates = {}, at = 0;
+      var numbers = Object.keys(parts).map(Number).sort(number);
+      numbers.forEach(function (season) {
+        parts[season].forEach(function (ep) {
+          placed[originals[at++]] = ep;
+          dates[season + ':' + ep.episode_number] = ep.air_date || '';
+        });
+      });
+      function moved(ep) { return ep && ep.season_number === 1 && placed[ep.episode_number] || ep; }
+      done(Object.assign({}, data, {
+        seasons: seasons.filter(function (season) { return season && season.season_number === 0; }).concat(numbers.map(function (season) {
+          return {season_number: season, episode_count: parts[season].length};
+        })),
+        number_of_seasons: numbers.length, homelab_dates: dates,
+        last_episode_to_air: moved(data.last_episode_to_air), next_episode_to_air: moved(data.next_episode_to_air)
+      }));
+    }
+    tmdb.get('tv/' + data.id + '/season/1', {}, apply, function () { done(data, true); });
+  }
   if (!window.appready) return whenReady('subscriptions', install);
   var L = window.Lampa, sync = window.HomelabSync;
   if (!L || !sync || !sync.ownerKey || !sync.scope || !window.$ || window.homelabSubscriptions ||
@@ -226,7 +259,15 @@
     run.timer = setTimeout(function () { search(); }, 6000);
     var route = item.card.replace('_', '/') + (item.season ? '/season/' + item.season + '/episode/' + item.episode : '');
     if (tmdb && tmdb.get) {
-      try { tmdb.get(route, {}, search, function () { search(); }); } catch (_) { search(); }
+      // TMDB has no such episode when Lampa split its season; the split season has it.
+      try {
+        tmdb.get(route, {}, search, function () {
+          if (!(item.season > 1)) return search();
+          tmdb.get(item.card.replace('_', '/') + '/season/' + item.season, {}, function (data) {
+            search((data && data.episodes || []).filter(function (ep) { return ep.episode_number === item.episode; })[0]);
+          }, function () { search(); });
+        });
+      } catch (_) { search(); }
     } else search();
   }
   // Counted from the last unfinished scan: one cancelled by navigation only waits out the short cooldown.
@@ -329,12 +370,19 @@
     function select(item) { var entry = find(item); if (entry) actions(entry); else edit(item); }
     var episodes = card.name && [card.next_episode_to_air, card.last_episode_to_air].filter(episode);
     if (!episodes) return select(target(card));
-    var items = episodes.map(function (ep) { return target(card, ep); });
-    saved(card).forEach(function (item) { if (!items.some(function (other) { return id(other) === id(item); })) items.push(item); });
-    if (!items.length) return L.Noty.show('Нет данных о следующей или последней серии. Попробуйте позже');
-    choose('За какой серией следить?', items.map(function (item) {
-      return {title: title(item), subtitle: item.date || 'Дата неизвестна', item: item};
-    }), function (v) { select(v.item); });
+    var scope = sync.scope(), active = L.Activity.active();
+    // Sources are searched by their own season numbers.
+    splitCard(card, null, function (card, failed) {
+      if (sync.scope() !== scope || L.Activity.active() !== active) return;
+      if (failed) return L.Noty.show('Расписание недоступно. Попробуйте позже');
+      episodes = [card.next_episode_to_air, card.last_episode_to_air].filter(episode);
+      var items = episodes.map(function (ep) { return target(card, ep); });
+      saved(card).forEach(function (item) { if (!items.some(function (other) { return id(other) === id(item); })) items.push(item); });
+      if (!items.length) return L.Noty.show('Нет данных о следующей или последней серии. Попробуйте позже');
+      choose('За какой серией следить?', items.map(function (item) {
+        return {title: title(item), subtitle: item.date || 'Дата неизвестна', item: item};
+      }), function (v) { select(v.item); });
+    });
   }
   window.homelabSubscriptions = {calendar: calendar};
   cardActions().add({order: 2, title: 'Ждать выхода', fits: awaited, run: subscribe});

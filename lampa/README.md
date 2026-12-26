@@ -61,7 +61,9 @@ The grid shows watched and partial progress per episode, including specials.
 Returning from the player or syncing the profile updates the existing buttons.
 Season counts are cached for 15 minutes (up to 32 titles). Until a count is
 known, only the selected episode appears. A failed request gets one automatic
-retry. **Обновить поиск** requests fresh counts. The found rows stay on screen
+retry. TMDB lists some anime as one long season; Lampa splits it where more than 90 days
+pass between episodes, and so do the sources. The picker, Continue and **Ждать выхода** use
+that split (`src/shared/season-split.js`). **Обновить поиск** requests fresh counts. The found rows stay on screen
 until new answers replace them, and a source that fails keeps its rows.
 A series opens on the saved or last watched episode, also outside the home rows.
 **Параметры** controls source type,
@@ -489,6 +491,11 @@ time (429 otherwise) and warms a file at most once in 6 hours. A warm reads:
   candidate in the same folder), as the `/tracks` probe reads it. Without
   `voice`, no audio file is read.
 
+Once the sidecar accepts a warm and the viewer has a remembered embedded voice, the
+plugin also asks `/gst/probe` for the next file's tracks and keeps them for 30 minutes.
+The next episode then starts with that voice's `audio` index. Without the answer, or with
+no single match, it starts with the first track and switches, as before.
+
 Results land in the probe caches, so the next episode's menus answer at once;
 a probe that fails during a warm is not remembered, so the real start probes
 again. A probe already running is joined, not repeated. Nothing is encoded.
@@ -736,7 +743,8 @@ sidecar prints each as one `client {...}` JSON line with a UTC `ts`:
 docker logs lampa-media 2>&1 | grep '^client '
 ```
 
-`e` names the event: `play-start`/`play-stop`, `audio-switch` (`from`: the position
+`e` names the event: `play-start`, `play-stop` (`at`: the last position, `start`: ms until
+the clock first moved, `provider` for online), `audio-switch` (`from`: the position
 to restore), `audio-restored` (`how`, `restored`, `duration`) and
 `subtitle-switch` (`auto` true for a remembered choice), `hls-error` (fatal
 and notable load, buffer and parsing errors), `hls-recovery`, failed GST probe

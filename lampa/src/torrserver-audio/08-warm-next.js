@@ -50,6 +50,35 @@
       return Boolean(connection && (connection.saveData || connection.type === 'cellular'));
     }
 
+    // With the track list of the next file known, it starts in the chosen voice at once
+    // instead of loading the first one and switching.
+    var NEXT_PROBE_MS = 1800000;
+    function probeNext(state, next) {
+      var url = masterUrl(state.work), preference = state.preferences && state.preferences.audio;
+      if (!url || url.pathname !== '/gst/start.m3u8' || !preference || preference.off || preference.external) return;
+      try {
+        var source = new URL(url.searchParams.get('link'));
+        source.searchParams.set('index', next.index);
+        var probe = new URL('/gst/probe', window.location.href);
+        probe.searchParams.set('link', source.href);
+        probe.searchParams.set('uid', newSessionId());
+      } catch (error) { return; }
+      audioFetch(probe.href, {cache: 'no-store'}).then(function (response) {
+        return response && response.ok ? response.json() : null;
+      }).then(function (data) {
+        if (data && embeddedAudio(data).length) rememberTracks(state.work.homelab_torrent_hash + ':' + next.index + ':probe', data, NEXT_PROBE_MS);
+      }).catch(function () {});
+    }
+    // The index of the remembered voice in a file whose tracks are already known.
+    function knownVoice(work) {
+      var hash = String(work.homelab_torrent_hash), cached = trackCache.get(hash + ':' + work.homelab_file_index + ':probe');
+      if (!cached || cached.expires <= Date.now() || work.homelab_torrent_voice) return null;
+      var stored = profileStore().get(preferenceKey, {});
+      var preferences = work.homelab_track_preferences || stored && stored[hash];
+      var track = matchingTrack(embeddedAudio(cached.data), preferences && preferences.audio);
+      return track ? track.index : null;
+    }
+
     function warmNext() {
       var state = active;
       if (!state || state.warmed || state.warmBusy || Lampa.Player.playdata() !== state.work || !state.work.homelab_torrent_hash) return;
@@ -100,6 +129,7 @@
         state.warmed = true;
         if (warmedFiles.indexOf(key) === -1) warmedFiles.push(key);
         if (warmedFiles.length > 50) warmedFiles.shift();
+        probeNext(state, next);
       }, function () { failed(0); });
     }
 

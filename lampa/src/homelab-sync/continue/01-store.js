@@ -15,7 +15,7 @@
     L.Controller.add, L.Controller.toggle, L.Controller.enabled, L.Api.img, L.Router.call, L.Noty.show,
     L.Utils.secondsToTime, L.Player.opened, window.$,
     sync.scope, sync.pull, sync.rows, sync.extra, sync.subscribe].every(function (fn) { return typeof fn === 'function'; })) return;
-  var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
+  var items = [], scope = '', reading = null, readAt = -Infinity, listeners = [], playing = null, pending = {}, sending = null, restore = null, metadata = {}, resolving = {}, rechecked = {}, metadataQueue = [], metadataRunning = 0, resumeIntent = null, writeTimer = null, writeError = false, readError = false, external = null, loadedOnce = false;
   // Only confirmed versions enter the persistent cache. Optimistic updates
   // live in a separate local journal, with routes kept in memory only.
   var confirmed = Object.create(null), generation = 0;
@@ -79,7 +79,7 @@
       metadataTimers = {}; metadataDirty = false; cacheStamp = null;
       restoreWrites(key);
       showProgress();
-      remembered = cachedMetadata(saved); metadata = {}; resolving = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
+      remembered = cachedMetadata(saved); metadata = {}; resolving = {}; rechecked = {}; metadataQueue = []; metadataRunning = 0; readAt = -Infinity; writeError = false; readError = false; loadedOnce = false; external = null;
       if (reading) reading.abort.abort(); reading = null;
       cancelResume();
       publish();
@@ -104,6 +104,7 @@
         clean.seasons = {};
         Object.keys(entry.seasons).forEach(function (n) { if (/^\d{1,4}$/.test(n) && Number.isInteger(entry.seasons[n])) clean.seasons[n] = entry.seasons[n]; });
       }
+      if (entry.split === true) clean.split = true;
       ['aired', 'nextAired'].forEach(function (name) {
         var aired = entry[name];
         if (aired && Number.isInteger(aired.season) && Number.isInteger(aired.episode) && /^\d{4}-\d{2}-\d{2}$/.test(aired.date || '')) clean[name] = {season: aired.season, episode: aired.episode, date: aired.date};
@@ -269,6 +270,12 @@
         season: Number.isInteger(extra.season) && extra.season >= 0 ? extra.season : undefined, episode: extra.episode || 0,
         timeline: row.hash != null ? String(row.hash) : undefined, position: row.position, duration: row.duration, observed: row.watched_at};
     });
-    var values = Object.keys(byCard).map(function (key) { return Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {}); });
+    var values = Object.keys(byCard).map(function (key) {
+      var value = Object.assign({}, byCard[key], remembered[key] || {}, metadata[key] || {});
+      // A viewing beyond the first part of a split season follows a source that does not split it.
+      if (value.split && value.season === 1 && value.seasons && value.episode > value.seasons[1])
+        ['split', 'seasons', 'aired', 'nextAired'].forEach(function (name) { delete value[name]; });
+      return value;
+    });
     return {index: index, items: records, values: values, overrides: overrides};
   }

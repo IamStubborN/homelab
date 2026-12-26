@@ -2,6 +2,11 @@
     // preparation status and track choices always belong to one playback.
     var trackCache = new Map();
 
+    function rememberTracks(key, data, ttl) {
+      if (trackCache.size >= 60) trackCache.delete(trackCache.keys().next().value);
+      trackCache.set(key, {data: data, expires: Date.now() + ttl});
+    }
+
     function cancelLookups(state) {
       Object.keys(state.lookups || {}).forEach(function (name) { state.lookups[name].cancel(); });
     }
@@ -49,10 +54,7 @@
               retry = setTimeout(function () { request(attempt + 1, 1); }, 2000);
               return;
             }
-            if (key) {
-              if (trackCache.size >= 60) trackCache.delete(trackCache.keys().next().value);
-              trackCache.set(key, {data: data, expires: Date.now() + 300000});
-            }
+            if (key) rememberTracks(key, data, 300000);
             delete state.lookups[name];
             updateTrackMenu(state);
           });
@@ -118,7 +120,7 @@
         fileKey: sidecar && work.homelab_torrent_hash + ':' + work.homelab_file_index,
         lookups: {}, failures: {}, tracks: [], embeddedProxies: {}, embeddedBroken: {},
         // Counted from the first frame: a slow torrent start keeps the window open.
-        autoUntil: Infinity
+        autoUntil: Infinity, opened: Date.now()
       };
       watchAudioVideo(state, Lampa.PlayerVideo.video());
       report('play-start', {audio: Number(url.searchParams.get('audio') || 0)}, work);

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const src = require('../tools/build.cjs').build('src/homelab-sync/subscriptions.js');
 function fixture() {
+  const activity = {component:'main'};
   const events = {}, store = {}, timers = [], notices = [], requests = [], routes = [], controllers = [];
   let panel, action, badge, calendar, interval, profile = 'one', switchProfile, playing = false, callback;
   function $() { return {append(){return this;}, text(){return this;}, attr(){return this;}, find(){return {attr(name, value){badge=value;}};}}; }
@@ -16,11 +17,11 @@ function fixture() {
       Api:{sources:{tmdb:{get:(path,params,ok)=>{routes.push(path);ok({});}}}},
       Listener:{follow:(n,fn)=>events[n]=fn},Controller:{enabled:()=>({name:'select'}),toggle(name){controllers.push(name);}},Menu:{addButton(i,t,f){calendar=f;return $();}},
       Select:{show(p){panel=p;},closeAll(){panel=null;}},Noty:{show:m=>notices.push(m)},Router:{call:(n,v)=>routes.push(v)},
-      Utils:{hash:x=>x}, Player:{opened:()=>playing,listener:{follow:(n,fn)=>events[n]=fn}},Activity:{active:()=>({component:'main'})} }};
+      Utils:{hash:x=>x}, Player:{opened:()=>playing,listener:{follow:(n,fn)=>events[n]=fn}},Activity:{active:()=>activity} }};
   let now=Date.now();
   class Clock extends Date {static now(){return now;}}
   vm.runInNewContext(src,{Date:Clock,window,$,document:{hidden:false},setTimeout:f=>timers.push(f),clearTimeout(){},setInterval:f=>interval=f});
-  return {controllers,store,requests,routes,notices,events,advance(ms){now+=ms;},wake(){timers.at(-1)();},
+  return {lampa:window.Lampa,controllers,store,requests,routes,notices,events,advance(ms){now+=ms;},wake(){timers.at(-1)();},
     open(card){action.run(card);}, badge:()=>badge,
     profile(s){profile=s;switchProfile();},playing(v){playing=v;}, tick(){interval();}, done(rows,errors){callback(rows,errors);},
     calendar(){calendar();}, rows(){return panel.items;}, pick(i){panel.onSelect(panel.items[i]);}};
@@ -98,4 +99,10 @@ test('a profile change closes the menu and gives the remote back',()=>{
  const f=fixture();f.open(card);f.pick(0);f.pick(0);
  f.calendar();f.controllers.length=0;f.profile('two');assert.deepEqual(f.controllers,['menu']);
  f.open(card);f.controllers.length=0;f.profile('one');assert.deepEqual(f.controllers,['content']);
+});
+test('a series split by Lampa waits for the episode under the number of the sources',()=>{
+ const {long, split}=require('./split-series.cjs'), f=fixture();
+ f.lampa.Utils.splitEpisodesIntoSeasons=split;f.lampa.Api.sources.tmdb.get=(path,params,ok)=>ok(/season/.test(path)?{seasons_count:3,episodes_original:long.episodes}:{});
+ f.open({...long.card,id:11});
+ assert.deepEqual(Array.from(f.rows(),x=>[x.item.season,x.item.episode,x.item.date]),[[3,2,'2026-10-08'],[3,1,'2026-10-01']]);
 });

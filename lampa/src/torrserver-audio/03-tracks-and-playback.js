@@ -270,6 +270,11 @@
         original.searchParams.set('uid', newSessionId());
         work.url = original.href;
       }
+      var started = new URL(work.url, window.location.href), voice = knownVoice(work);
+      if (voice !== null && started.pathname === '/gst/start.m3u8' && !Number(started.searchParams.get('audio'))) {
+        started.searchParams.set('audio', String(voice));
+        work.url = started.href;
+      }
     }
 
     // Torrent player choices Lampa plays in its own embedded player; any other

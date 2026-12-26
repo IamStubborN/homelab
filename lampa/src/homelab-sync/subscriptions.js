@@ -2,6 +2,7 @@
   'use strict';
   // @include shared/when-ready.js
   // @include shared/card-actions.js
+  // @include shared/season-split.js
   if (!window.appready) return whenReady('subscriptions', install);
   var L = window.Lampa, sync = window.HomelabSync;
   if (!L || !sync || !sync.ownerKey || !sync.scope || !window.$ || window.homelabSubscriptions ||
@@ -142,7 +143,15 @@
     run.timer = setTimeout(function () { search(); }, 6000);
     var route = item.card.replace('_', '/') + (item.season ? '/season/' + item.season + '/episode/' + item.episode : '');
     if (tmdb && tmdb.get) {
-      try { tmdb.get(route, {}, search, function () { search(); }); } catch (_) { search(); }
+      // TMDB has no such episode when Lampa split its season; the split season has it.
+      try {
+        tmdb.get(route, {}, search, function () {
+          if (!(item.season > 1)) return search();
+          tmdb.get(item.card.replace('_', '/') + '/season/' + item.season, {}, function (data) {
+            search((data && data.episodes || []).filter(function (ep) { return ep.episode_number === item.episode; })[0]);
+          }, function () { search(); });
+        });
+      } catch (_) { search(); }
     } else search();
   }
   // Counted from the last unfinished scan: one cancelled by navigation only waits out the short cooldown.
@@ -245,12 +254,19 @@
     function select(item) { var entry = find(item); if (entry) actions(entry); else edit(item); }
     var episodes = card.name && [card.next_episode_to_air, card.last_episode_to_air].filter(episode);
     if (!episodes) return select(target(card));
-    var items = episodes.map(function (ep) { return target(card, ep); });
-    saved(card).forEach(function (item) { if (!items.some(function (other) { return id(other) === id(item); })) items.push(item); });
-    if (!items.length) return L.Noty.show('Нет данных о следующей или последней серии. Попробуйте позже');
-    choose('За какой серией следить?', items.map(function (item) {
-      return {title: title(item), subtitle: item.date || 'Дата неизвестна', item: item};
-    }), function (v) { select(v.item); });
+    var scope = sync.scope(), active = L.Activity.active();
+    // Sources are searched by their own season numbers.
+    splitCard(card, null, function (card, failed) {
+      if (sync.scope() !== scope || L.Activity.active() !== active) return;
+      if (failed) return L.Noty.show('Расписание недоступно. Попробуйте позже');
+      episodes = [card.next_episode_to_air, card.last_episode_to_air].filter(episode);
+      var items = episodes.map(function (ep) { return target(card, ep); });
+      saved(card).forEach(function (item) { if (!items.some(function (other) { return id(other) === id(item); })) items.push(item); });
+      if (!items.length) return L.Noty.show('Нет данных о следующей или последней серии. Попробуйте позже');
+      choose('За какой серией следить?', items.map(function (item) {
+        return {title: title(item), subtitle: item.date || 'Дата неизвестна', item: item};
+      }), function (v) { select(v.item); });
+    });
   }
   window.homelabSubscriptions = {calendar: calendar};
   cardActions().add({order: 2, title: 'Ждать выхода', fits: awaited, run: subscribe});

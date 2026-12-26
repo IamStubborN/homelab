@@ -27,6 +27,7 @@
   function imagePath(path) { return typeof path === 'string' && /^\/[A-Za-z0-9_.\-\/]{1,200}$/.test(path) ? path : ''; }
   // @include shared/card-metadata.js
   // @include shared/episode-label.js
+  // @include shared/season-split.js
   // Only short-lived season metadata, never the activity, viewing or provider data.
   var seasonCache = [];
   function Common(object) {
@@ -258,6 +259,16 @@
     function validSeason(entry) {
       return entry && Number.isInteger(entry.season_number) && entry.season_number >= 0 && entry.season_number <= 9999;
     }
+    // The card brings the seasons of TMDB: one of them may be several for Lampa and the sources.
+    function checkSplit() {
+      if (!tv || recovery || seasonJob || !Array.isArray(movie.seasons)) return;
+      splitCard(movie, selection, function (data) {
+        if (data === movie || dead || sync.scope() !== currentScope) return;
+        movie.seasons = data.seasons; movie.number_of_seasons = data.number_of_seasons;
+        cacheSeasons(); drawStrip();
+        if (settingsOpen) { renderSettings(); focusSetting(); }
+      });
+    }
     function stopSeasons() {
       if (seasonJob) clearTimeout(seasonJob.timer);
       clearTimeout(seasonRetry);
@@ -289,7 +300,7 @@
       }
       job.timer = setTimeout(finish, 5000);
       var tmdb = L.Api.sources && L.Api.sources.tmdb;
-      if (tmdb && typeof tmdb.get === 'function') tmdb.get('tv/' + movie.id, {}, finish, function () { finish(); });
+      if (tmdb && typeof tmdb.get === 'function') tmdb.get('tv/' + movie.id, {}, function (data) { splitCard(data, selection, finish); }, function () { finish(); });
       else finish();
     }
     var narrowStrip = tv && !recovery && window.matchMedia && window.matchMedia('(max-width:600px)');
@@ -1525,7 +1536,7 @@
       L.Controller.add(SETTINGS, {link: self, invisible: true, toggle: focusSetting, up: function () { if (settingIndex > 0) { settingIndex--; focusSetting(); } },
         down: function () { if (settingIndex < settingRows.length - 1) { settingIndex++; focusSetting(); } }, left: function () { stepSetting(-1, true); }, right: function () { stepSetting(1); }, back: function () { closeSettings(); }});
       L.Controller.toggle('content');
-      if (!started) { started = true; cacheSeasons(); restart(); }
+      if (!started) { started = true; cacheSeasons(); restart(); checkSplit(); }
       else { askSeasons(); search.resumeVoices(); refreshEpisodeProgress(); draw(); }
     };
     this.pause = cancel;

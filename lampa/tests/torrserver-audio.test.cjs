@@ -2513,7 +2513,7 @@ test('a playlist item played again forgets the audio and preferences of its last
   h.ready();
   h.replay(first);
   assert.equal(first.homelab_external_audio, undefined, 'the old rendition is not attached to the new player');
-  assert.equal(new URL(first.url).searchParams.has('audio'), false, 'the old audio index is not reused');
+  assert.equal(new URL(first.url).searchParams.get('audio'), String(japaneseAAC.Index), 'the known tracks start it in the later choice, not in the old one');
   assert.ok(!h.pending.some(request => request.url.includes('/probe')), 'metadata cached on replay');
   await h.settle();
   assert.equal(first.homelab_external_audio, undefined, 'the choice made in the later episode wins');
@@ -2664,6 +2664,25 @@ test('the next episode is warmed once, after playback runs in its last seven min
   await h.probe(firstEpisode);
   playThrough(h, 1225, 1300);
   assert.equal(warms(h).length, 1, 'a reopened episode does not warm the same file again');
+});
+
+test('the next episode starts in the remembered voice when its tracks were probed in time', async t => {
+  const h = harness(t, new Map(), { playlist: episodes('abc', [13, 14]) });
+  h.start(13, 'abc', true);
+  await h.probe(firstEpisode);
+  h.chooseAudio('Amediateka (Studio Band)'); h.ready();
+  playThrough(h, 981, 1025); await h.settle();
+  assert.match(new URL(h.pending.find(item => /probe$/.test(new URL(item.url).pathname)).url).searchParams.get('link'), /index=14/);
+  await h.probe(reorderedEpisode); await h.settle();
+  h.start(14, 'abc', true);
+  assert.equal(new URL(h.work().url).searchParams.get('audio'), '2', 'its index in the next file');
+  const loads = h.loads.length;
+  await h.settle(); h.ready();
+  assert.equal(h.loads.length, loads, 'nothing is loaded twice');
+  assert.ok(!h.logs.some(event => event.e === 'audio-switch' && event.auto));
+  h.timeupdate(42.5); h.destroy();
+  const stop = h.logs.filter(event => event.e === 'play-stop').at(-1);
+  assert.equal(stop.at, 42.5); assert.ok(stop.start >= 0);
 });
 
 test('a pause, a seek or a scrub near the end warms nothing', async t => {

@@ -93,7 +93,10 @@
       if (picker && typeof picker.browse === 'function' && picker.browse(item, base, selected)) return;
       return L.Router.call('full', base);
     }
-    if (item.kind === 'online' && item.online) {
+    // Lampa splits this season, the source watched so far may not: its next episode keeps counting.
+    var unsplit = item.split && item.advance && item.advance.season !== item.season ? {season: item.advance.season, episode: item.advance.episode + 1} : null;
+    var wanted = unsplit && item.heard ? Object.assign({}, item, unsplit, {online: item.heard}) : item;
+    if (item.kind === 'online' && wanted.online) {
       var onlineIntent = intentNew(item, owner), settled = false;
       onlineIntent.card = item.card; onlineIntent.cursor = selected;
       var unavailable = function (value) {
@@ -109,7 +112,13 @@
         var adapter = window.HomelabOnlineResume, launched = false;
         // Once the native component is shown the user stays there: a failure
         // only explains what to choose instead of navigating away.
-        try { launched = adapter && adapter.resume(item, value || card(item), function (reason) { if (resumeIntent === onlineIntent) cancelResume(); onlineFailed(reason); }, {cursor: selected}); } catch (_) {}
+        try { launched = adapter && adapter.resume(wanted, value || card(item), function (reason) {
+          if (resumeIntent === onlineIntent) cancelResume();
+          // This source ends here (another season numbering, a late episode): others may have the next one.
+          var picker = window.HomelabSources;
+          if ((reason === 'missing' || wanted !== item) && item.advance && picker && typeof picker.resume === 'function' && picker.resume(item, value || card(item), selected)) return;
+          onlineFailed(reason);
+        }, {cursor: selected}); } catch (_) {}
         if (L.Activity && typeof L.Activity.active === 'function') owner = L.Activity.active();
         if (!launched) unavailable(value);
       };
@@ -133,7 +142,9 @@
         var playlist = [];
         try { if (value) playlist = releasePlaylist(item, data, value); } catch (_) {}
         if (item.advance) {
-          var next = playlist.find(function (entry) { return entry.episode === item.episode && (!Number.isInteger(entry.season) || entry.season === item.season); });
+          var find = function (ep) { return playlist.find(function (entry) { return entry.episode === ep.episode && (!Number.isInteger(entry.season) || entry.season === ep.season); }); };
+          // Files without a season number count from the start, so their E1 is not the next part.
+          var next = unsplit && find(unsplit) || find(item);
           if (!next) return chooseSource('Следующая серия не найдена в раздаче. Выберите источник');
           return offer(playlist, next);
         }

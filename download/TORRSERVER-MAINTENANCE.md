@@ -6,7 +6,9 @@ independent. Updating the bind-mounted script does not require a VPN restart.
 
 ## Runtime
 
-Compose pins the official GHCR release by digest. Its default command reads
+Compose follows the official GHCR `latest` tag. Watchtower installs a release
+once it is seven days old. To go back, pin the previous `MatriX.N` tag in
+Compose and disable the Watchtower label. The image's default command reads
 TS_* variables. TS_LOG_PATH must name the log file inside the mounted directory.
 Keep the previous GST Dockerfile only as a rollback reference. Compose does not
 build it. Lampac handles HLS and GPU acceleration.

@@ -158,7 +158,7 @@ services:
 
   torrserver:
     container_name: torrserver
-    image: ghcr.io/yourok/torrserver:MatriX.153@sha256:75e1427188bafa0e184ba96e7c7fabb0042cf2827d0d8c7aeb53e88ba10aece7
+    image: ghcr.io/yourok/torrserver:latest
     network_mode: 'service:gluetun-torrserver'
     restart: unless-stopped
     cpu_shares: 2048
@@ -186,8 +186,9 @@ services:
       retries: 3
       start_period: 20s
     labels:
-      # Validate playback and cache-close behaviour before updating the digest.
-      - "com.centurylinklabs.watchtower.enable=false"
+      - "com.centurylinklabs.watchtower.enable=true"
+      # Lets upstream fix a broken release before it reaches playback.
+      - "com.centurylinklabs.watchtower.cooldown-delay=7d"
       - "deunhealth.restart.on.unhealthy=true"
 
   torrserver-port-sync:

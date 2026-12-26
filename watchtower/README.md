@@ -1,7 +1,8 @@
 # Watchtower and nightly Docker host maintenance
 
 Watchtower updates labeled containers at 05:45 `Europe/Sofia` with
-`--cleanup=false`. The rest of this page covers the Docker host's nightly jobs
+`--cleanup=false`. `torrserver` and `karakeep-meilisearch` wait until a release is
+seven days old (`cooldown-delay` label). The rest of this page covers the Docker host's nightly jobs
 around it; the full night schedule is below.
 
 ## Post-update verification

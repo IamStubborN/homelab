@@ -772,6 +772,12 @@
   L.PlayerVideo.listener.follow('rewind', function () { if (state && currentVideo(state)) state.seekSince = 0; });
   L.PlayerVideo.listener.follow('destroy', function (event) { if (state) { unbind(state); state.trackCount = undefined; if (event && event.savemeta) { state.stuck = true; set('preparing'); var s = state; s.rebind = setTimeout(function () { if (valid(s)) bind(s); }, 0); } } });
   L.PlayerVideo.listener.follow('error', function (event) {
+    // Lampa prints every hiccup the player recovers from by itself («details [bufferStalledError] fatal [false]»).
+    // Its own listener runs first and shows the line, so hide it again; real failures keep theirs.
+    if (event && event.fatal === false && L.PlayerInfo && typeof L.PlayerInfo.render === 'function') {
+      var info = L.PlayerInfo.render(), line = info && info.find && info.find('.player-info__error');
+      if (line && line.addClass) line.addClass('hide');
+    }
     // Upstream Player handles a fatal error first by switching to url_reserve.
     if (state && state.reserve && !state.work.url_reserve) { state.reserve = false; state.usedReserve = true; return; }
     if (state && !state.video) bind(state);

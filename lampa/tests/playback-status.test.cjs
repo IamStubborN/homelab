@@ -1092,3 +1092,17 @@ test('another source opens at the position a track switch returns to, not at the
   source.trigger('hover:enter'); h.choose(h.select().items.find(item => item.title === 'two'));
   assert.equal(calls[0][1].position, 85); assert.notEqual(calls[0][1].duration, 10.2);
 });
+
+test('a hiccup the player recovers from leaves no technical line, a real failure keeps its text', t => {
+  const h = harness(t), classes = new Set(['hide']);
+  const line = {classes, addClass: name => classes.add(name)};
+  h.L.PlayerInfo = {render: () => ({find: name => { assert.equal(name, '.player-info__error'); return line; }}), line};
+  // Lampa's own listener is registered first and shows the text.
+  h.L.PlayerVideo.listener.follow('error', () => classes.delete('hide'));
+  h.run('plugins/playback-status.js');
+  const hidden = () => h.L.PlayerInfo.line.classes.has('hide');
+  h.videoEvent('error', {fatal: false, error: 'details [bufferStalledError] fatal [false]'});
+  assert.equal(hidden(), true);
+  h.videoEvent('error', {error: 'device error without a severity'});
+  assert.equal(hidden(), false);
+});

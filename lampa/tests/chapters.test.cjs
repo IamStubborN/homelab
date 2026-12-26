@@ -155,6 +155,16 @@ test('step buttons seek at once by the configured step without pausing, add up w
   assert.equal(tv.panel.find('.player-panel__center').find('.player-panel__playpause').beforeValue, undefined);
 });
 
+test('the controls no longer shade the picture, except over live TV, and bring their own backing', t => {
+  const css = harness(t).elements.find(e => e.htmlValue.startsWith('<style>')).htmlValue;
+  const rules = css.replace(/^<style>|<\/style>$/g, '').split('}').filter(rule => rule.includes('.player:not(.iptv)') || rule.includes('player-video__overlay'));
+  assert.ok(rules.includes('.player:not(.iptv) .player-video__overlay{background:none'));
+  for (const rule of rules) for (const selector of rule.split('{')[0].split(',')) assert.ok(selector.startsWith('.player:not(.iptv) '), selector);
+  for (const part of ['.player-panel__box-buttons', '.player-panel__playpause:not(.focus)', '.player-panel__timeline']) {
+    assert.ok(rules.some(rule => rule.split('{')[0].split(',').includes('.player:not(.iptv) ' + part) && rule.includes('background')), part);
+  }
+});
+
 test('missing player APIs refuse installation without hooks', t => {
   const h = harness(t, L => { delete L.PlayerPanel.listener.follow; });
   assert.equal(h.window.homelabChapters, undefined);

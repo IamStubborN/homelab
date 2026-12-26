@@ -4,7 +4,8 @@ The locally prepared UX additions include playback status/retry and
 `plugins/chapters.js`: embedded chapters of a torrent file (timeline ticks, the
 current chapter next to the time, a chapter list) plus ±N s step buttons outside
 TVs. Chapters come from the `lampa-media` header probe below, so they cost no
-extra torrent read. Cross-device continuation and household history live
+extra torrent read. The same file removes Lampa's shade over the whole picture
+while the controls are shown (live TV keeps it). Cross-device continuation and household history live
 in the separate [HomelabSync module](mods/HomelabSync/README.md).
 
 Plugin changes need no Lampac restart: `/plugins/homelab/` is served with

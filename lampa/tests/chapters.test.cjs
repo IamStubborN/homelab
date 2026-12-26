@@ -165,6 +165,15 @@ test('the player layout never reaches live TV and shades only the bottom of the 
   assert.match(shade, /to bottom,rgba\(0,0,0,0\) 55%/);
 });
 
+test('title, buttons and shade fade together in place, both ways', t => {
+  const css = harness(t).elements.find(e => e.htmlValue.startsWith('<style>')).htmlValue, P = '.player:not(.iptv) ';
+  const fade = css.indexOf(P + '.player-info,' + P + '.player-panel,' + P + '.player-video__overlay{opacity:0;');
+  assert.ok(fade >= 0);
+  assert.match(css.slice(fade, css.indexOf('}', fade)), /;transition:opacity \.2s,visibility \.2s$/, 'visibility waits for the fade on hiding');
+  assert.ok(css.includes(P + '.player-info,' + P + '.player-panel{-webkit-transform:none;transform:none}'), 'nothing slides');
+  assert.ok(css.indexOf(P + '.player-panel.panel--footer-open{opacity:0') > css.indexOf('.player-panel.panel--visible{opacity:1}'), 'the opened card still hides the buttons');
+});
+
 test('the times read position, duration and end; a stream without an end keeps the native text', t => {
   const end = {length: 1};
   const h = harness(t, L => {

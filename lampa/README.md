@@ -7,7 +7,7 @@ TVs. Chapters come from the `lampa-media` header probe below, so they cost no
 extra torrent read. The same file lays the
 player out in one block at the bottom (title, timeline, buttons, times) and
 shades only that part of the picture; phones keep Lampa's arrangement and live TV
-its whole look. `lampainit` turns off Shots' clips in the player once per device. Cross-device continuation and household history live
+its whole look. Outside live TV the title, buttons and shade fade in and out together in place. `lampainit` turns off Shots' clips in the player once per device. Cross-device continuation and household history live
 in the separate [HomelabSync module](mods/HomelabSync/README.md).
 
 Plugin changes need no Lampac restart: `/plugins/homelab/` is served with

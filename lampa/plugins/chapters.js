@@ -27,6 +27,7 @@
     var seekPanel = null, seekButtons = [];
     var LABELS = ['.player-info__title', '.player-info__name', '.player-info__time span', '.player-info__time-end span', '.player-info__error',
       '.player-info__values span', '.player-panel__line-one', '.player-panel .button .tooltip', '.player-next__title', '.player-next__episode-title'];
+    var FADE = '-webkit-transition:opacity .2s,visibility .2s;transition:opacity .2s,visibility .2s';
     function vod(parts) { return parts.map(function (part) { return '.player:not(.iptv) ' + part; }).join(','); }
     // Phones keep Lampa's own arrangement: the times do not fit beside the buttons there.
     function wide(parts) { return parts.map(function (part) { return 'body:not(.true--mobile) .player:not(.iptv) ' + part; }).join(','); }
@@ -53,11 +54,20 @@
       vod(['.player-panel__playpause:not(.focus)']) + '{background:rgba(255,255,255,.2)}',
       vod(['.player-panel__time']) + '{background:rgba(20,20,20,.85);border-radius:1em;padding:.15em .6em}',
       vod(['.player-panel__timeline']) + '{background-color:rgba(255,255,255,.35)}',
+      // Lampa slides the title and the buttons in from the edges, fades the shade and hides everything at once. Fade all of
+      // them in place, both ways; visibility takes part so that Lampa's own hiding waits for the fade to end.
+      vod(['.player-info', '.player-panel', '.player-video__overlay']) + '{opacity:0;' + FADE + '}',
+      vod(['.player-info', '.player-panel']) + '{-webkit-transform:none;transform:none}' + vod(['.player-panel']) + '{pointer-events:none}',
+      vod(['.player-video__overlay']) + '{display:block;visibility:hidden;-webkit-animation:none;animation:none}',
+      vod(['.player-info.info--visible', '.player-panel.panel--visible']) + '{opacity:1}' + vod(['.player-panel.panel--visible']) + '{pointer-events:auto}',
+      '.player.player--panel-visible:not(.iptv) .player-video__overlay{opacity:1;visibility:visible}',
+      vod(['.player-panel.panel--footer-open']) + '{opacity:0;pointer-events:none}',
       // The title block spans the screen, so that Lampa's back arrow stays in the top corner; it lets clicks through.
-      wide(['.player-info']) + '{bottom:0;pointer-events:none;-webkit-transform:none;transform:none;opacity:0}' + wide(['.player-info.info--visible']) + '{opacity:1}',
+      wide(['.player-info']) + '{bottom:0;pointer-events:none}',
       wide(['.player-info .head-backward']) + '{pointer-events:auto}',
       // The card that opens below the buttons takes the same place, and small subtitles are lifted by less than the title.
       wide(['.player-panel.panel--footer-open~.player-info .player-info__title', '.player-panel.panel--footer-open~.player-info .player-info__values', '.player-panel.panel--footer-open~.player-info .player-info__error']) + '{opacity:0}',
+      wide(['.player-info__title', '.player-info__values', '.player-info__error']) + '{-webkit-transition:opacity .2s;transition:opacity .2s}',
       wide(['.player-video__subtitles.size--small:not(.on-top)']).replace('.player:not', '.player.player--panel-visible:not') + '{-webkit-transform:translate3d(0,-5.6em,0);transform:translate3d(0,-5.6em,0)}',
       wide(['.player-info__body']) + '{position:absolute;top:0;right:0;bottom:0;left:0;padding:1.5em 1.5em 7.9em;display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;-webkit-align-items:flex-end;align-items:flex-end;-webkit-align-content:flex-end;align-content:flex-end}',
       wide(['.player-info__title']) + '{width:auto;max-width:55%;font-size:2em;line-height:1.25;display:block;white-space:nowrap;text-overflow:ellipsis}',

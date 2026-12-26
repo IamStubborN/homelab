@@ -18,6 +18,8 @@
   function eligible(data) {
     return data && !data.iptv && !data.live && !data.trailer && !data.is_live;
   }
+  // @include shared/sleep-timer.js
+  sleepTimer(eligible);
   function playable(v) {
     return v && v.duration > 0 && v.duration <= 86400 && !v.seeking && !v.rewind && !v.error && !v.ended && v.readyState >= 2;
   }

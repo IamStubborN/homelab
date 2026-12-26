@@ -24,6 +24,11 @@ requires opt-in and a matching episode and voice. The source menu can reset loca
 provider penalties. Player settings can disable smart rewind. TV diagnostics are
 opt-in and local. The search timeout keeps results already collected.
 
+**Таймер сна** in the player's gear menu closes the player after 15–120 minutes, with
+a warning a minute before, or at the end of the current episode. It keeps running
+across episodes, but not across a reload of Lampa, and does not apply to live
+channels or external players.
+
 **Дополнительно** on a card opens only what applies to it: **Что было ранее**
 after a finished episode, **Ждать выхода** and **Порядок просмотра**. Waiting is
 offered before release and for 180 days after it, while a series can still get

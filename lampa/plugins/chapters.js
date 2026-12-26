@@ -25,9 +25,15 @@
     var current = null, button = null, ticks = null, nowLabel = null, ticksHtml = '', menuVisible = false, pendingTime = 0;
     var icon = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M3 10h5M3 15h5M12 9h6M12 14h6"/></svg>';
     var seekPanel = null, seekButtons = [];
+    var BUTTONS = ['.player-panel__box-buttons', '.player-panel__playpause:not(.focus)', '.homelab-seek-step:not(.focus)'];
+    var LABELS = ['.player-info__title:not(:empty)', '.player-info__name:not(:empty)', '.player-info__time span:not(:empty)',
+      '.player-info__time-end span:not(:empty)', '.player-info__values>div:not(.value--pieces)>span:not(:empty)',
+      '.player-panel__timenow:not(:empty)', '.player-panel__timeend:not(:empty)', '.player-panel__time',
+      '.homelab-chapter-now:not(:empty)', '.player-panel__next-episode-name:not(:empty)', '.player-panel .button .tooltip'];
+    function vod(parts) { return parts.map(function (part) { return '.player:not(.iptv) ' + part; }).join(','); }
     $('<style>' + [
       // Flex gap is missing on old TV WebViews: margins space the step buttons.
-      '.player-panel .homelab-seek-step{background:rgba(35,35,35,.7);min-width:44px;min-height:44px}.player-panel .homelab-seek-step svg{width:32px!important;height:32px!important;flex-shrink:0}',
+      '.player-panel .homelab-seek-step{min-width:44px;min-height:44px}.player-panel .homelab-seek-step svg{width:32px!important;height:32px!important;flex-shrink:0}',
       '.homelab-seek-controls .homelab-seek-back{margin-right:.5em}.homelab-seek-controls .homelab-seek-forward{margin-left:.5em}',
       '.player-panel.panel--norewind .homelab-seek-step,.player.iptv .homelab-seek-step{display:none}',
       'body.true--mobile .homelab-seek-controls .player-panel__center{flex:0 0 168px}',
@@ -38,16 +44,19 @@
       '@media(max-width:600px){body.true--mobile .homelab-seek-controls .player-panel__center{flex:0 0 auto}body.true--mobile .homelab-seek-controls .player-panel__line-two .button{width:38px;height:38px;min-width:38px;min-height:38px;padding:0;display:flex;align-items:center;justify-content:center;box-sizing:border-box}body.true--mobile .homelab-seek-controls .player-panel__line-two .button svg{width:22px!important;height:22px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__playpause{width:52px!important;height:52px!important;min-width:52px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__playpause svg{width:26px!important;height:26px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .homelab-seek-back{margin-right:6px}body.true--mobile .homelab-seek-controls .player-panel__line-two .homelab-seek-forward{margin-left:6px}body.true--mobile .player-panel__left .homelab-chapter-controls{margin-left:6px}body.true--mobile .homelab-seek-controls .player-panel__line-two{position:relative}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__center{position:absolute;left:50%;top:50%;-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%)}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__left,body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{flex:0 0 auto}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{margin-left:auto}}',
       '@media(max-width:600px){body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .button{width:36px;height:36px;min-width:36px;min-height:36px}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .player-panel__playpause{width:48px!important;height:48px!important;min-width:48px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .homelab-seek-back{margin-right:2px}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .homelab-seek-forward{margin-left:2px}}',
       '@media(max-width:400px){body.true--mobile .homelab-seek-controls .player-panel__line-two{justify-content:space-between}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__center{position:static;-webkit-transform:none;transform:none}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{margin-left:0}}',
-      // Lampa darkens the whole picture under the controls. Give the controls and small labels their own dark plates
-      // instead (at least 5:1 for white text on a white scene) and leave the picture alone. Live TV keeps Lampa's
-      // shade, since its channel list is plain text over the picture.
+      // Lampa darkens the whole picture under the controls. As in YouTube's player, leave the picture alone and put
+      // every button group and label on the same rounded plate, denser than YouTube's 30%: white text keeps 4.5:1 on a
+      // white scene. Live TV keeps Lampa's shade, since its channel list is plain text over the picture.
       '.player:not(.iptv) .player-video__overlay{background:none}',
-      '.player:not(.iptv) .player-panel__box-buttons,.player:not(.iptv) .player-panel__playpause:not(.focus),.player:not(.iptv) .player-panel__time,.player:not(.iptv) .player-info__values .value--size span,.player:not(.iptv) .player-panel__timenow,.player:not(.iptv) .player-panel__timeend,.player:not(.iptv) .homelab-chapter-now,.player:not(.iptv) .player-panel .tooltip,.player:not(.iptv) .player-info__name:not(:empty){background:rgba(35,35,35,.7)}',
-      '.player:not(.iptv) .player-panel__timenow,.player:not(.iptv) .player-panel__timeend,.player:not(.iptv) .homelab-chapter-now,.player:not(.iptv) .player-info__name:not(:empty){padding:.15em .5em;border-radius:.4em}.player:not(.iptv) .player-panel .tooltip{padding:.15em .5em;border-radius:.4em;color:#fff}',
-      '.player:not(.iptv) .player-info__name{display:table;max-width:60%}.player:not(.iptv) .homelab-chapter-now{opacity:1}',
-      '.player:not(.iptv) .player-panel__timeline{background-color:rgba(100,100,100,.6)}.player:not(.iptv) .player-panel__timeline:not(.focus){-webkit-box-shadow:0 0 .3em rgba(0,0,0,.6);box-shadow:0 0 .3em rgba(0,0,0,.6)}',
-      // What has no plate gets an outline, like subtitles.
-      '.player:not(.iptv) .player-info__title,.player:not(.iptv) .player-info__values,.player:not(.iptv) .player-panel__next-episode-name,.player:not(.iptv) .player-footer{text-shadow:-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,1px 1px 0 #000,0 0 .2em rgba(0,0,0,.8)}.player:not(.iptv) .player-info__values .value--size span{text-shadow:none}',
+      vod(BUTTONS.concat(LABELS)) + '{background:rgba(20,20,20,.6);text-shadow:0 0 2px #000}',
+      vod(LABELS) + '{padding:.15em .6em;border-radius:1em;opacity:1;color:#fff}',
+      vod(['.player-panel .button .tooltip']) + '{opacity:0}' + vod(['.player-panel .button.focus .tooltip']) + '{opacity:1}',
+      // Sized to the text instead of 60% of the screen, or its plate would be an empty bar.
+      vod(['.player-info__title']) + '{display:-webkit-inline-box;vertical-align:top;width:auto;max-width:60%;font-size:1.8em}',
+      'body.true--mobile .player:not(.iptv) .player-info__title{max-width:100%}',
+      vod(['.player-info__time span', '.player-info__time-end span']) + '{display:inline-block}' + vod(['.player-info__time-end']) + '{top:5em}',
+      vod(['.player-panel__timeline']) + '{background-color:rgba(100,100,100,.6)}',
+      vod(['.player-panel__timeline:not(.focus)']) + '{-webkit-box-shadow:0 0 .3em rgba(0,0,0,.6);box-shadow:0 0 .3em rgba(0,0,0,.6)}',
       // Chapter ticks: own layer above Lampa segments, which Lampa empties on redraw.
       '.homelab-chapter-ticks{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:1}',
       '.homelab-chapter-tick{position:absolute;top:0;width:2px;height:100%;margin-left:-1px;background:rgba(0,0,0,.5)}',

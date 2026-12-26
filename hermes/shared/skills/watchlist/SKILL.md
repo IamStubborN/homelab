@@ -1,6 +1,6 @@
 ---
 name: watchlist
-description: Use when viewing or changing Lampa lists (Позже, Закладки, own collections) or their upcoming releases.
+description: Use to view or change Lampa lists and their releases, or when a title is wanted, started, finished or dropped.
 ---
 
 Use discovered `mcp_watchlist_*` tools; never bypass them with terminal, browser, or direct HTTP. The lists are shared by the household and appear on every TV within about five minutes. Hide ids and raw JSON. Answer in the user's language with Russian list names.
@@ -43,5 +43,3 @@ An explicitly named list wins over this table. For existing overlaps, show them 
 ## Upcoming
 
 `release_calendar` covers titles in the built-in lists except `history` and `dropped`. It does not see titles that are only in a collection; say so instead of claiming there are no releases. For general premieres use `media_premieres` or `media_trending`, then `find_title` to add one here.
-
-This skill only edits lists. Downloading and tracking belong to `media`.

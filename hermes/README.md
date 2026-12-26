@@ -105,7 +105,7 @@ hermes-secondary          media-notifier-secondary
 agent-browser-updater     vaultwarden-broker-primary
 ```
 
-The Hermes containers share the official image but not state or credentials. Each has its own profile volume, managed config, SOUL, memory, browser metadata, Telegram bot token, media client token, and health client token. Primary alone has a Vaultwarden broker and approval plugin. Profile sources are mounted read-only straight into the upstream locations listed above; nothing is copied into the profile volume. Neither container receives the Docker socket.
+The Hermes containers share the official image but not state or credentials. Each has its own profile volume, managed config, SOUL, memory, browser metadata, Telegram bot token, media client token, health client token, and watchlist client token. Primary alone has a Vaultwarden broker and approval plugin. Profile sources are mounted read-only straight into the upstream locations listed above; nothing is copied into the profile volume. Neither container receives the Docker socket.
 
 The root filesystem is read-only. Two tmpfs mounts are executable: `/run`, because s6-overlay stages its init binary there, and `/opt/data/tmp`, the terminal tool's `TMPDIR`, which keeps its environment snapshots (tokens included) off the profile volume. `/tmp` is `noexec`. All Linux capabilities are dropped except the official bootstrap requirements. Hermes runs as UID/GID `10000:10000`.
 
@@ -136,6 +136,8 @@ UID and can read the mounted files, and upstream strips only the names it knows
 The boundary is the container, not the environment.
 
 Both profiles discover the internal streamable-HTTP `health` MCP server at `health-service:8080/internal/mcp` through the external `health-internal` network. Each profile uses its own bearer token and owner default, while an explicitly named spouse may override that default. Hermes reuses the exact ignored token files owned by the embedded `health` stack; the health service must be available for first MCP discovery. The shared health skill specifies Russian user-facing text and native clarification choices; the repository checks assert the skill contract, not live Telegram behavior.
+
+Both profiles also use the `watchlist` MCP server at `watchlist-service:8080/internal/mcp` on `agent-tools`, each with its own token from `watchlist/secrets/` ([watchlist](../watchlist/README.md)). Both token files must exist and be readable by UID 10000 before Hermes is recreated.
 
 The media service maps each MCP token server-side to its fixed owner. No
 model-supplied owner field is accepted. The standalone `hermes-media` wrapper

@@ -367,6 +367,7 @@ class ComposeContractTests(_ComposeContractBase, unittest.TestCase):
                 f"{profile}_telegram_token",
                 f"{profile}_media_api_token",
                 f"{profile}_health_api_token",
+                f"{profile}_watchlist_api_token",
                 f"{profile}_homeassistant_token",
                 f"{profile}_groq_api_key",
                 f"{profile}_webhook_hmac",

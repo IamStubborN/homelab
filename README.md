@@ -38,6 +38,7 @@ deployment.
 | [hermes](hermes/README.md) | `hermes-primary`, `hermes-secondary` agents and their helpers |
 | [media](media/README.md) | `media-service`, `media-postgres`, `media-migrate`, `media-session-init`, `download-runner`, `gluetun-rezka`, `gluetun-rezka-watcher` |
 | [health](health/README.md) | `health-service` |
+| [watchlist](watchlist/README.md) | `watchlist-service` |
 | [wiki](wiki/README.md) | `syncthing` vault sync, `health-drive` (profile `g2-oauth`) |
 
 Host-installed jobs outside Compose: [proxmox-backup](proxmox-backup/README.md)

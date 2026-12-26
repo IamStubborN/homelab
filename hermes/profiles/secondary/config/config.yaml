@@ -76,6 +76,14 @@ mcp_servers:
     tools:
       resources: false
       prompts: false
+  watchlist:
+    url: ${WATCHLIST_MCP_URL}
+    lazy: true
+    headers:
+      Authorization: "Bearer ${WATCHLIST_API_TOKEN}"
+    tools:
+      resources: false
+      prompts: false
 
 stt:
   provider: groq

@@ -28,6 +28,7 @@ include:
     - hermes/compose.yaml
     - media/compose.media-orchestrator.yml
     - health/compose.yml
+    - watchlist/compose.yml
     - wiki/compose.yml
 
 networks:

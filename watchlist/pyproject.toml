@@ -1,0 +1,17 @@
+[project]
+name = "watchlist-service"
+version = "0.1.0"
+description = "MCP access to the household's Lampa lists in CUB."
+requires-python = ">=3.12"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120

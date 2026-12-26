@@ -246,6 +246,7 @@ services:
       HEALTH_PRIMARY_PERSON: ${HEALTH_PRIMARY_PERSON:-primary}
       HEALTH_SECONDARY_PERSON: ${HEALTH_SECONDARY_PERSON:-secondary}
       HEALTH_MCP_URL: http://health-service:8080/internal/mcp
+      WATCHLIST_MCP_URL: http://watchlist-service:8080/internal/mcp
       WIKI_PATH: /wiki
       MEDIA_NOTIFIER_CONTROL_URL: http://media-notifier-primary:8644
       TELEGRAM_ALLOWED_USERS: ${PRIMARY_TELEGRAM_USER_ID:?set PRIMARY_TELEGRAM_USER_ID}
@@ -281,6 +282,8 @@ services:
         target: media_api_token
       - source: primary_health_api_token
         target: health_api_token
+      - source: primary_watchlist_api_token
+        target: watchlist_api_token
       - source: primary_homeassistant_token
         target: homeassistant_api_token
       - source: tavily_api_key
@@ -321,6 +324,7 @@ services:
       HEALTH_PRIMARY_PERSON: ${HEALTH_PRIMARY_PERSON:-primary}
       HEALTH_SECONDARY_PERSON: ${HEALTH_SECONDARY_PERSON:-secondary}
       HEALTH_MCP_URL: http://health-service:8080/internal/mcp
+      WATCHLIST_MCP_URL: http://watchlist-service:8080/internal/mcp
       WIKI_PATH: /wiki
       MEDIA_NOTIFIER_CONTROL_URL: http://media-notifier-secondary:8644
       TELEGRAM_ALLOWED_USERS: ${SECONDARY_TELEGRAM_USER_ID:?set SECONDARY_TELEGRAM_USER_ID}
@@ -349,6 +353,8 @@ services:
         target: media_api_token
       - source: secondary_health_api_token
         target: health_api_token
+      - source: secondary_watchlist_api_token
+        target: watchlist_api_token
       - source: secondary_homeassistant_token
         target: homeassistant_api_token
       - source: tavily_api_key
@@ -420,6 +426,8 @@ secrets:
     file: ${HERMES_PRIMARY_MEDIA_API_TOKEN_PATH:-./secrets/primary.media_api_token}
   primary_health_api_token:
     file: ${HERMES_PRIMARY_HEALTH_API_TOKEN_PATH:-../health/secrets/primary.health_api_token}
+  primary_watchlist_api_token:
+    file: ../watchlist/secrets/primary.watchlist_api_token
   primary_homeassistant_token:
     file: ${HERMES_PRIMARY_HOMEASSISTANT_TOKEN_PATH:-./secrets/primary.homeassistant_token}
   tavily_api_key:
@@ -442,6 +450,8 @@ secrets:
     file: ${HERMES_SECONDARY_MEDIA_API_TOKEN_PATH:-./secrets/secondary.media_api_token}
   secondary_health_api_token:
     file: ${HERMES_SECONDARY_HEALTH_API_TOKEN_PATH:-../health/secrets/secondary.health_api_token}
+  secondary_watchlist_api_token:
+    file: ../watchlist/secrets/secondary.watchlist_api_token
   secondary_homeassistant_token:
     file: ${HERMES_SECONDARY_HOMEASSISTANT_TOKEN_PATH:-./secrets/secondary.homeassistant_token}
   secondary_groq_api_key:

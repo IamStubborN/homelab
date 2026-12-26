@@ -27,7 +27,7 @@
     var seekPanel = null, seekButtons = [];
     var BUTTONS = ['.player-panel__box-buttons', '.player-panel__playpause:not(.focus)', '.homelab-seek-step:not(.focus)'];
     var LABELS = ['.player-info__title:not(:empty)', '.player-info__name:not(:empty)', '.player-info__time span:not(:empty)',
-      '.player-info__time-end span:not(:empty)', '.player-info__values>div:not(.value--pieces)>span:not(:empty)',
+      '.player-info__time-end span:not(:empty)', '.player-info__error:not(:empty)', '.player-info__values>div:not(.value--pieces)>span:not(:empty)',
       '.player-panel__timenow:not(:empty)', '.player-panel__timeend:not(:empty)', '.player-panel__time',
       '.homelab-chapter-now:not(:empty)', '.player-panel__next-episode-name:not(:empty)', '.player-panel .button .tooltip'];
     function vod(parts) { return parts.map(function (part) { return '.player:not(.iptv) ' + part; }).join(','); }
@@ -49,6 +49,7 @@
       // white scene. Live TV keeps Lampa's shade, since its channel list is plain text over the picture.
       '.player:not(.iptv) .player-video__overlay{background:none}',
       vod(BUTTONS.concat(LABELS)) + '{background:rgba(20,20,20,.6);text-shadow:0 0 2px #000}',
+      vod(['.player-panel .button.focus']) + '{text-shadow:none}' + vod(['.player-info__error:not(.hide)']) + '{display:table}',
       vod(LABELS) + '{padding:.15em .6em;border-radius:1em;opacity:1;color:#fff}',
       vod(['.player-panel .button .tooltip']) + '{opacity:0}' + vod(['.player-panel .button.focus .tooltip']) + '{opacity:1}',
       // Sized to the text instead of 60% of the screen, or its plate would be an empty bar.

@@ -287,8 +287,8 @@ test('Lampac adds and then inserts the same built-ins, but only the account-awar
   h.Lampa.Utils.putScript(urls, () => done++);
   h.hooks.appready();
   assert.equal(done, 1);
-  assert.equal(h.entries.length, 13);
-  assert.equal(h.requests.length, 13);
+  assert.equal(h.entries.length, 14);
+  assert.equal(h.requests.length, 14);
   assert.ok(h.requests.every(url => url.includes('logged=true')));
   const stats = h.hooks.diagnostics();
   assert.equal(stats.filter(item => item.repeats === 1).length, 7);
@@ -303,7 +303,7 @@ test('pinned and disabled plugins survive a registry restore without installing 
     {url: 'https://lampa.test/plugins/homelab/intro-skip.js?v=4', status: 1}
   ]);
   h.hooks.appready();
-  assert.equal(h.entries.length, 6);
+  assert.equal(h.entries.length, 7);
   h.hooks.appready();
   assert.equal(h.entries.filter(entry => entry.url.includes('trackpad')).length, 1);
   assert.ok(h.requests.every(url => !url.includes('trackpad')));
@@ -311,6 +311,23 @@ test('pinned and disabled plugins survive a registry restore without installing 
   assert.ok(h.requests.every(url => !url.includes('chapters')));
   assert.equal(h.requests.filter(url => url.includes('intro-skip.js?v=4')).length, 1);
   assert.equal(h.hooks.diagnostics().find(item => item.id === 'chapters').result, 'disabled');
+});
+
+test('CUB collections are added once and a device keeps its own copy or its choice to disable them', () => {
+  const count = h => h.entries.filter(entry => entry.url.includes('plugin/collections')).length;
+  const fresh = loader();
+  fresh.hooks.appload();
+  assert.equal(count(fresh), 0, 'nothing is stored before the app is ready');
+  fresh.hooks.appready();
+  fresh.hooks.appready();
+  assert.equal(count(fresh), 1);
+  assert.equal(fresh.requests.filter(url => url.startsWith('https://cub.best/plugin/collections?')).length, 1);
+  for (const saved of [{url: 'http://cub.red/plugin/collections', status: 1}, {url: 'https://cub.best/plugin/collections', status: 0}]) {
+    const h = loader([saved]);
+    h.hooks.appready();
+    assert.equal(count(h), 1);
+    assert.ok(h.requests.every(url => !url.startsWith('https://cub.best/')));
+  }
 });
 
 test('loader normalizes URL variants but keeps versions, auth scopes, and third-party scripts independent', () => {

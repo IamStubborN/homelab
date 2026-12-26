@@ -148,6 +148,9 @@ var lampainit_invc = window.homelabBootstrap || {};
     'intro-skip': 'Пропуск заставок'
   };
 
+  // CUB's own plugin: the only place where Lampa shows the owner's collections. CUB serves and updates it.
+  var collections = {url: 'https://cub.best/plugin/collections', status: 1, name: 'Коллекции', author: 'CUB'};
+
   // Only local managed scripts participate. Keep versions, path tokens,
   // account parameters and unknown query fields separate. Lampa generates
   // a fresh reset value on every call, even for the same plugin.
@@ -378,6 +381,11 @@ var lampainit_invc = window.homelabBootstrap || {};
         plugins.push(existing);
       }
     });
+    // Any CUB mirror counts, and so does an entry disabled on this device.
+    if (!plugins.get().some(function (entry) { return /\/plugin\/collections(?:[?#]|$)/.test(entry.url); })) {
+      plugins.add(collections);
+      changed = true;
+    }
     if (changed && plugins.save) plugins.save();
   }
 

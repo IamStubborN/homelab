@@ -12,6 +12,12 @@ the next synchronization.
 | Own lists | collections | create, rename, fill, delete |
 | Upcoming episodes and premieres of titles in the bookmarks except История and Брошено; collections do not count | calendar | read |
 
+Lampa shows collections only through CUB's own «Коллекции» plugin, which
+`lampa/config/lampainit-invc.js` adds to every client of this Lampa server
+(«Коллекции» → «Мои коллекции»). The plugin displays them; editing is up to this
+service or the CUB site. `hermes/shared/skills/watchlist/SKILL.md` defines what
+each list is for.
+
 There is deliberately no tool that clears a list. `delete_collection` needs the
 exact title of the collection. Other people's public collections are not
 reachable. CUB identifies a bookmark only by its TMDB number, which a film and a

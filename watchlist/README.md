@@ -1,6 +1,6 @@
 # watchlist-service
 
-MCP access to the Lampa lists of the household for Hermes and Claude. Lampa keeps
+MCP access to the Lampa lists of the household for Hermes and other agents. Lampa keeps
 its lists in a [CUB](https://cub.best) account, so the service talks to the
 [official CUB API](https://cub.best/developer/) and changes reach every TV with
 the next synchronization.
@@ -28,7 +28,7 @@ series can share; the service refuses such a second title instead of mixing them
 - `POST /internal/mcp` on the `agent-tools` and `jacred` (for the TMDB proxy of
   Lampa) networks with a bearer token per client; no port is published and Traefik does not route here.
 - `python -m watchlist_service.server --stdio` for a client that can already run
-  commands on the host, such as Claude over SSH.
+  commands on the host.
 
 The CUB sign-in is OAuth 2.0 Device Flow with the rights `profile`,
 `bookmarks:read`, `bookmarks:write`, `collections:read` and `collections:write`.
@@ -74,12 +74,6 @@ happens when a tool adds to a full list is not documented and not tested.
    `hermes/profiles/*/config/config.yaml` to the live
    `hermes/private-profiles/*/config/config.yaml`, then recreate
    `hermes-primary` and `hermes-secondary`.
-
-6. Claude Code, on a machine with SSH access to the host:
-
-   ```sh
-   claude mcp add --scope user watchlist -- ssh -T HOST docker exec -i watchlist-service python -m watchlist_service.server --stdio
-   ```
 
 To disconnect the service, remove the application at
 <https://cub.best/account-apps>.

@@ -78,6 +78,11 @@ var lampainit_invc = window.homelabBootstrap || {};
       });
       storage.set('homelab_settings_version', 1);
     }
+    // Once per device: seek by 10 s instead of Lampa's 20. A later choice in the player settings stays.
+    if (version < 2) {
+      storage.set('player_rewind', '10');
+      storage.set('homelab_settings_version', 2);
+    }
   }
 
   var restored = {};

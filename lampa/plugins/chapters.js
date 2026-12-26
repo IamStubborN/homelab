@@ -27,7 +27,7 @@
     var seekPanel = null, seekButtons = [];
     $('<style>' + [
       // Flex gap is missing on old TV WebViews: margins space the step buttons.
-      '.player-panel .homelab-seek-step{background:rgba(40,40,40,.6);min-width:44px;min-height:44px}.player-panel .homelab-seek-step svg{width:32px!important;height:32px!important;flex-shrink:0}',
+      '.player-panel .homelab-seek-step{background:rgba(35,35,35,.7);min-width:44px;min-height:44px}.player-panel .homelab-seek-step svg{width:32px!important;height:32px!important;flex-shrink:0}',
       '.homelab-seek-controls .homelab-seek-back{margin-right:.5em}.homelab-seek-controls .homelab-seek-forward{margin-left:.5em}',
       '.player-panel.panel--norewind .homelab-seek-step,.player.iptv .homelab-seek-step{display:none}',
       'body.true--mobile .homelab-seek-controls .player-panel__center{flex:0 0 168px}',
@@ -38,14 +38,16 @@
       '@media(max-width:600px){body.true--mobile .homelab-seek-controls .player-panel__center{flex:0 0 auto}body.true--mobile .homelab-seek-controls .player-panel__line-two .button{width:38px;height:38px;min-width:38px;min-height:38px;padding:0;display:flex;align-items:center;justify-content:center;box-sizing:border-box}body.true--mobile .homelab-seek-controls .player-panel__line-two .button svg{width:22px!important;height:22px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__playpause{width:52px!important;height:52px!important;min-width:52px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__playpause svg{width:26px!important;height:26px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .homelab-seek-back{margin-right:6px}body.true--mobile .homelab-seek-controls .player-panel__line-two .homelab-seek-forward{margin-left:6px}body.true--mobile .player-panel__left .homelab-chapter-controls{margin-left:6px}body.true--mobile .homelab-seek-controls .player-panel__line-two{position:relative}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__center{position:absolute;left:50%;top:50%;-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%)}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__left,body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{flex:0 0 auto}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{margin-left:auto}}',
       '@media(max-width:600px){body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .button{width:36px;height:36px;min-width:36px;min-height:36px}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .player-panel__playpause{width:48px!important;height:48px!important;min-width:48px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .homelab-seek-back{margin-right:2px}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .homelab-seek-forward{margin-left:2px}}',
       '@media(max-width:400px){body.true--mobile .homelab-seek-controls .player-panel__line-two{justify-content:space-between}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__center{position:static;-webkit-transform:none;transform:none}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{margin-left:0}}',
-      // Lampa darkens the whole picture under the controls. Only the controls get a backing instead; live TV keeps
-      // Lampa's shade, since its channel list is plain text over the picture.
+      // Lampa darkens the whole picture under the controls. Give the controls and small labels their own dark plates
+      // instead (at least 5:1 for white text on a white scene) and leave the picture alone. Live TV keeps Lampa's
+      // shade, since its channel list is plain text over the picture.
       '.player:not(.iptv) .player-video__overlay{background:none}',
-      '.player:not(.iptv) .player-panel__box-buttons,.player:not(.iptv) .player-panel__playpause:not(.focus),.player:not(.iptv) .player-panel__time,.player:not(.iptv) .player-info__values .value--size span{background:rgba(40,40,40,.6)}',
+      '.player:not(.iptv) .player-panel__box-buttons,.player:not(.iptv) .player-panel__playpause:not(.focus),.player:not(.iptv) .player-panel__time,.player:not(.iptv) .player-info__values .value--size span,.player:not(.iptv) .player-panel__timenow,.player:not(.iptv) .player-panel__timeend,.player:not(.iptv) .homelab-chapter-now,.player:not(.iptv) .player-panel .tooltip,.player:not(.iptv) .player-info__name:not(:empty){background:rgba(35,35,35,.7)}',
+      '.player:not(.iptv) .player-panel__timenow,.player:not(.iptv) .player-panel__timeend,.player:not(.iptv) .homelab-chapter-now,.player:not(.iptv) .player-info__name:not(:empty){padding:.15em .5em;border-radius:.4em}.player:not(.iptv) .player-panel .tooltip{padding:.15em .5em;border-radius:.4em;color:#fff}',
+      '.player:not(.iptv) .player-info__name{display:table;max-width:60%}.player:not(.iptv) .homelab-chapter-now{opacity:1}',
       '.player:not(.iptv) .player-panel__timeline{background-color:rgba(100,100,100,.6)}.player:not(.iptv) .player-panel__timeline:not(.focus){-webkit-box-shadow:0 0 .3em rgba(0,0,0,.6);box-shadow:0 0 .3em rgba(0,0,0,.6)}',
-      '.player:not(.iptv) .player-panel,.player:not(.iptv) .player-panel .tooltip,.player:not(.iptv) .player-footer,.player:not(.iptv) .player-info__name,.player:not(.iptv) .player-info__values{text-shadow:0 0 .12em #000,0 0 .5em rgba(0,0,0,.8)}',
-      // Lampa cuts the title at its own box, so its shadow stays tight.
-      '.player:not(.iptv) .player-info__title{text-shadow:0 0 .08em #000,0 0 .2em rgba(0,0,0,.8)}.player:not(.iptv) .player-panel .button.focus{text-shadow:none}',
+      // What has no plate gets an outline, like subtitles.
+      '.player:not(.iptv) .player-info__title,.player:not(.iptv) .player-info__values,.player:not(.iptv) .player-panel__next-episode-name,.player:not(.iptv) .player-footer{text-shadow:-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,1px 1px 0 #000,0 0 .2em rgba(0,0,0,.8)}.player:not(.iptv) .player-info__values .value--size span{text-shadow:none}',
       // Chapter ticks: own layer above Lampa segments, which Lampa empties on redraw.
       '.homelab-chapter-ticks{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:1}',
       '.homelab-chapter-tick{position:absolute;top:0;width:2px;height:100%;margin-left:-1px;background:rgba(0,0,0,.5)}',
@@ -59,7 +61,7 @@
     ].join('') + '</style>').appendTo('head');
 
     function seekLabels() {
-      var step = Math.max(5, Number(L.Storage.field('player_rewind')) || 20);
+      var step = Math.max(5, Number(L.Storage.field('player_rewind')) || 10);
       seekButtons.forEach(function (entry) {
         entry.button.find('text').text(step);
         entry.button.attr('aria-label', (entry.forward ? 'Вперёд' : 'Назад') + ' на ' + step + ' с');
@@ -81,7 +83,7 @@
           if (!data || data.iptv || panel.hasClass('panel--norewind') || !video || !isFinite(video.duration) || video.duration <= 0) return;
           // Native rewind is the TV scrub: pause, a second to collect presses, seek, play. A tap seeks at once and keeps
           // playing; during a pending seek currentTime is already its target, so quick taps add up.
-          var step = Math.max(5, Number(L.Storage.field('player_rewind')) || 20), from = video.currentTime;
+          var step = Math.max(5, Number(L.Storage.field('player_rewind')) || 10), from = video.currentTime;
           var to = forward ? Math.max(from, Math.min(video.duration - 1, from + step)) : Math.max(0, from - step);
           try { video.currentTime = to; } catch (error) { return; }
           // The panel keeps itself shown on its own rewind event.

@@ -184,7 +184,7 @@ test('startup reconciles system settings without rewriting unchanged values on r
   h.hooks.appready();
   assert.equal(h.storage.get('jackett_url'), 'https://lampa.test/jacred');
   assert.equal(h.storage.get('torrserver_url'), 'https://lampa.test/torrserver');
-  assert.equal(h.storage.get('homelab_settings_version'), 1);
+  assert.equal(h.storage.get('homelab_settings_version'), 2);
   assert.equal(h.storage.get('video_quality_default'), '2160');
   const restart = harness(false, Object.fromEntries(h.storage));
   restart.hooks.appload();
@@ -201,16 +201,30 @@ test('legacy backup upgrades once and retains preferences when the device change
   h.hooks.appload();
   assert.equal(h.storage.has('prowlarr_key'), false);
   assert.equal(h.storage.has('prowlarr_url'), false);
-  assert.equal(h.storage.get('homelab_settings_version'), 1);
+  assert.equal(h.storage.get('homelab_settings_version'), 2);
   assert.equal(h.storage.get('torrserver_gts'), false);
   assert.equal(h.storage.get('jackett_url'), 'https://lampa.test/jacred');
   for (const key of ['parse_timeout', 'online_balanser', 'video_quality_default', 'player_torrent']) {
     assert.ok(!h.writes.some(write => write.name === key), key);
   }
-  const newer = harness(false, { homelab_settings_version: 2, video_quality_default: '1080' });
+  const newer = harness(false, { homelab_settings_version: 3, video_quality_default: '1080' });
   newer.hooks.appready();
-  assert.equal(newer.storage.get('homelab_settings_version'), 2);
+  assert.equal(newer.storage.get('homelab_settings_version'), 3);
   assert.equal(newer.storage.get('video_quality_default'), '1080');
+});
+
+test('the seek step becomes 10 seconds once and a later choice stays', () => {
+  for (const saved of [{}, {homelab_settings_version: 1, player_rewind: '20'}]) {
+    const h = harness(false, saved);
+    h.hooks.appload();
+    h.hooks.appready();
+    assert.equal(h.storage.get('player_rewind'), '10');
+    h.set('player_rewind', '30');
+    const restart = harness(false, Object.fromEntries(h.storage));
+    restart.hooks.appload();
+    restart.hooks.appready();
+    assert.equal(restart.storage.get('player_rewind'), '30');
+  }
 });
 
 test('running the injected bootstrap twice shares lifecycle, probes and listeners', () => {

@@ -113,7 +113,7 @@ class CrawlAdmission(unittest.TestCase):
             store.create("old-host", proxy=proxy)
             store.create("current-host")
         stealth_engine = SimpleNamespace(session_ids=stealth.session_ids,
-                                         discard_session=stealth.discard,
+                                         discard_session=lambda sid: stealth.discard(stealth.sessions[sid]),
                                          exists=stealth.exists)
         with patch.dict(os.environ, BROWSER_SERIAL_MODE="true"), \
                 patch.object(service, "SESSIONS_STORAGE", chrome), \

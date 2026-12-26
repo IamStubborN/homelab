@@ -85,6 +85,8 @@ services:
       - no-new-privileges:true
     environment:
       MEILI_NO_ANALYTICS: "true"
+      # Migrates the index when a newer v1 image starts; the image is updated by hand.
+      MEILI_UPGRADE_DB: "true"
       MEILI_MASTER_KEY: ${MEILI_MASTER_KEY}
     volumes:
       - ./data/meilisearch:/meili_data

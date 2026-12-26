@@ -14,18 +14,18 @@ from urllib.parse import urlsplit
 import redact
 
 
-def _bool(name: str, default: bool) -> bool:
-    return os.environ.get(name, str(default)).strip().lower() == 'true'
+def env_bool(name: str, default: bool) -> bool:
+    return (os.environ.get(name, '').strip() or str(default)).lower() == 'true'
 
 
 def stealth_enabled() -> bool:
     """Whether the Camoufox stealth engine should be loaded at startup."""
-    return _bool('STEALTH_ENGINE', True)
+    return env_bool('STEALTH_ENGINE', True)
 
 
 def browser_serial_mode() -> bool:
     """Dedicated low-resource pool: one operation and one retained session ID."""
-    return _bool('BROWSER_SERIAL_MODE', False)
+    return env_bool('BROWSER_SERIAL_MODE', False)
 
 
 def default_engine() -> str:
@@ -34,14 +34,14 @@ def default_engine() -> str:
 
 
 def stealth_headless() -> bool:
-    return _bool('STEALTH_HEADLESS', True)
+    return env_bool('STEALTH_HEADLESS', True)
 
 
 def stealth_max_attempts() -> int:
     """Click attempts per click-solver nudge (default 1). The engine runs its own
     wait-and-retry loop bounded by the request's maxTimeout, so one attempt per
     nudge keeps each pass fast. Set STEALTH_MAX_ATTEMPTS to override."""
-    return _int_env('STEALTH_MAX_ATTEMPTS', 1)
+    return env_int('STEALTH_MAX_ATTEMPTS', 1)
 
 
 def stealth_start_timeout() -> float:
@@ -56,7 +56,7 @@ def stealth_start_timeout() -> float:
 def engine_fallback() -> bool:
     """When a request doesn't force an engine, retry on the other engine if the
     first is blocked, times out, or returns an unsolved challenge page."""
-    return _bool('ENGINE_FALLBACK', True)
+    return env_bool('ENGINE_FALLBACK', True)
 
 
 # ---- Browser language (both engines) ----------------------------------------
@@ -166,9 +166,8 @@ def geo_ip_lookup_urls() -> list:
     the exit IP is looked up for the browser timezone and language.
 
     Comma-separated, each an https URL whose whole response body is the
-    caller's IP. https only, because a lookup travels through the proxy of the
-    request that triggered it, which any /v1 caller picks: over plain http that
-    proxy would read the whole request, including any token in the URL. Added in front rather than replacing, so the services a
+    caller's IP. https only, so nothing on the way reads the request, including
+    any token in the URL. Only a direct connection asks them. Added in front rather than replacing, so the services a
     deployment already relies on are still tried after them (within the same
     lookup budget, see geo.extend_lookup_urls). Read once at startup, so a bad
     entry warns once and is dropped.
@@ -207,7 +206,7 @@ def response_headers() -> bool:
     A launch setting rather than a request field, because the Chrome half has to
     be enabled before the browser starts.
     """
-    return _bool('RESPONSE_HEADERS', False)
+    return env_bool('RESPONSE_HEADERS', False)
 
 
 _warned_empty_proxy = False
@@ -238,8 +237,9 @@ def env_proxy() -> Optional[dict]:
     actually check.
     """
     url = os.environ.get('PROXY_URL')
+    is_set, url = url is not None, (url or '').strip()
     if not url:
-        if url is not None and not _warned_empty_proxy:
+        if is_set and not _warned_empty_proxy:
             _warn_empty_proxy()
         return None
     username = os.environ.get('PROXY_USERNAME')
@@ -249,7 +249,17 @@ def env_proxy() -> Optional[dict]:
     return {"url": url, "username": username, "password": password}
 
 
-def _int_env(name: str, default: int) -> int:
+def session_marks_folder() -> Optional[str]:
+    """Where to note which sessions had a proxy, or None outside the image, which has the folder."""
+    return "/config/proxied-sessions" if os.path.isdir("/config") else None
+
+
+def listen_host() -> str:
+    """The interface both the /v1 server and the passthrough bind to."""
+    return os.environ.get('HOST', '').strip() or '0.0.0.0'
+
+
+def env_int(name: str, default: int) -> int:
     raw = os.environ.get(name, str(default)).strip()
     try:
         return int(raw)
@@ -270,7 +280,7 @@ def browser_wait_timeout() -> int:
     there surfaces as "Error solving the challenge" and a silent fallback to the
     other engine, which tells nobody the variable is malformed.
     """
-    return _int_env('BROWSER_WAIT_TIMEOUT', 1)
+    return env_int('BROWSER_WAIT_TIMEOUT', 1)
 
 
 def session_ttl_minutes() -> int:
@@ -280,7 +290,7 @@ def session_ttl_minutes() -> int:
     returns early), so abandoned browsers then live until the cap evicts them.
     The reaper says which of the two it is at startup.
     """
-    return _int_env('SESSION_TTL_MINUTES', 30)
+    return env_int('SESSION_TTL_MINUTES', 30)
 
 
 def session_max() -> int:
@@ -289,12 +299,12 @@ def session_max() -> int:
     Zero or less disables the cap (``SessionStore.enforce_cap`` returns early)
     rather than refusing every session, so the only bound left is the TTL.
     """
-    return _int_env('SESSION_MAX', 20)
+    return env_int('SESSION_MAX', 20)
 
 
 def reaper_interval_seconds() -> int:
     """How often the session reaper scans for idle/over-cap sessions."""
-    return _int_env('REAPER_INTERVAL_SECONDS', 60)
+    return env_int('REAPER_INTERVAL_SECONDS', 60)
 
 
 # ---- Optional paid CAPTCHA API fallback (dormant unless configured) ----------
@@ -326,7 +336,7 @@ def captcha_api_server() -> str:
 
 
 def captcha_api_max_attempts() -> int:
-    return _int_env('CAPTCHA_API_MAX_ATTEMPTS', 3)
+    return env_int('CAPTCHA_API_MAX_ATTEMPTS', 3)
 
 
 def max_timeout_ms() -> int:
@@ -340,7 +350,7 @@ def max_timeout_ms() -> int:
     across engines, so a ceiling at or below 120000 would refuse work that
     currently completes.
     """
-    return _int_env('MAX_TIMEOUT_MS', 180000)
+    return env_int('MAX_TIMEOUT_MS', 180000)
 
 
 # ---- Optional passthrough proxy (dormant unless enabled) ---------------------
@@ -350,11 +360,11 @@ def passthrough_enabled() -> bool:
     would otherwise re-fetch the URL itself (tripping Cloudflare's fingerprinting
     on that replay) points at this port and consumes the solved HTML directly, so
     it never sees a challenge. Off by default."""
-    return _bool('PASSTHROUGH_ENABLED', False)
+    return env_bool('PASSTHROUGH_ENABLED', False)
 
 
 def passthrough_port() -> int:
-    return _int_env('PASSTHROUGH_PORT', 8888)
+    return env_int('PASSTHROUGH_PORT', 8888)
 
 
 def passthrough_allowed_hosts() -> list:
@@ -367,7 +377,7 @@ def passthrough_allowed_hosts() -> list:
 
 def passthrough_cache_ttl() -> int:
     """Seconds to cache a solved 2xx body (0 disables caching)."""
-    return _int_env('PASSTHROUGH_CACHE_TTL', 3600)
+    return env_int('PASSTHROUGH_CACHE_TTL', 3600)
 
 
 def passthrough_cache_requires() -> str:
@@ -394,7 +404,7 @@ def passthrough_cache_max_bytes() -> int:
     proportionally more than pages do. 256 MB is generous next to the image and
     the two browsers it runs.
     """
-    return _int_env('PASSTHROUGH_CACHE_MAX_BYTES', 268435456)
+    return env_int('PASSTHROUGH_CACHE_MAX_BYTES', 268435456)
 
 
 def passthrough_timeout_ms() -> int:
@@ -405,4 +415,4 @@ def passthrough_timeout_ms() -> int:
     indexer failure and puts it into backoff, which costs far more than the one
     request. 90 seconds leaves the answer (or the error) inside that window.
     """
-    return _int_env('PASSTHROUGH_TIMEOUT_MS', 90000)
+    return env_int('PASSTHROUGH_TIMEOUT_MS', 90000)

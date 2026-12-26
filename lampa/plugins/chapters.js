@@ -56,6 +56,8 @@
       vod(['.player-info__title']) + '{display:-webkit-inline-box;vertical-align:top;width:auto;max-width:60%;font-size:1.8em}',
       'body.true--mobile .player:not(.iptv) .player-info__title{max-width:100%}',
       vod(['.player-info__time span', '.player-info__time-end span']) + '{display:inline-block}' + vod(['.player-info__time-end']) + '{top:5em}',
+      // Above the segment thumbnails, which stand on the timeline while it has the focus.
+      vod(['.player-panel__timenow', '.player-panel__timeend', '.homelab-chapter-now']) + '{position:relative;z-index:2}',
       vod(['.player-panel__timeline']) + '{background-color:rgba(100,100,100,.6)}',
       vod(['.player-panel__timeline:not(.focus)']) + '{-webkit-box-shadow:0 0 .3em rgba(0,0,0,.6);box-shadow:0 0 .3em rgba(0,0,0,.6)}',
       // Chapter ticks: own layer above Lampa segments, which Lampa empties on redraw.

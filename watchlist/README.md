@@ -52,7 +52,8 @@ happens when a tool adds to a full list is not documented and not tested.
 
 2. `docker compose up -d --build watchlist-service`
 3. The account owner registers an application at <https://cub.best/oauth-apps>:
-   type «Мобильное, ТВ, плагин» (it has no secret), with the five rights above.
+   type «Мобильное, ТВ, плагин» (it has no secret), with the five rights above. The required
+   redirect address is unused; enter `http://localhost`.
    A draft works for its owner without moderation.
 4. Sign in, open the printed address and allow access:
 
@@ -60,12 +61,19 @@ happens when a tool adds to a full list is not documented and not tested.
    docker exec -it watchlist-service python -m watchlist_service.cli login --client-id CLIENT_ID --profile "PROFILE"
    ```
 
+   The address may name a CUB mirror; the same path on `cub.best` works too.
    The profile must be the one that the TVs use. `cli profile NAME` changes it
    and `cli status` prints the size of every list.
 5. Hermes: add the `watchlist` block from
    `hermes/profiles/*/config/config.yaml` to the live
    `hermes/private-profiles/*/config/config.yaml`, then recreate
    `hermes-primary` and `hermes-secondary`.
+
+6. Claude Code, on a machine with SSH access to the host:
+
+   ```sh
+   claude mcp add --scope user watchlist -- ssh -T HOST docker exec -i watchlist-service python -m watchlist_service.server --stdio
+   ```
 
 To disconnect the service, remove the application at
 <https://cub.best/account-apps>.

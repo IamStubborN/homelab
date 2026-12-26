@@ -83,6 +83,11 @@ var lampainit_invc = window.homelabBootstrap || {};
       storage.set('player_rewind', '10');
       storage.set('homelab_settings_version', 2);
     }
+    // Once per device: no viewers' clips from Lampa's Shots over the player timeline.
+    if (version < 3) {
+      storage.set('shots_in_player', 'false');
+      storage.set('homelab_settings_version', 3);
+    }
   }
 
   var restored = {};

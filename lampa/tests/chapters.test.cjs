@@ -9,7 +9,7 @@ const parts = {duration: 120, chapters: [{start: 0, end: 30, title: 'Intro'}, {s
 
 // Selectors of Lampa's native player panel template; anything else fails loudly.
 const NATIVE = new Set(['.player-panel__center', '.player-panel__left', '.player-panel__subs', '.player-panel__timeline',
-  '.player-panel__timenow', '.player-panel__playpause']);
+  '.player-panel__timenow', '.player-panel__timeend', '.player-panel__playpause']);
 const ABSENT = new Set(['.player-panel__rprev,.player-panel__rnext']);
 
 const timed = new WeakSet();
@@ -155,14 +155,32 @@ test('step buttons seek at once by the configured step without pausing, add up w
   assert.equal(tv.panel.find('.player-panel__center').find('.player-panel__playpause').beforeValue, undefined);
 });
 
-test('the controls no longer shade the picture, except over live TV, and bring their own backing', t => {
+test('the player layout never reaches live TV and shades only the bottom of the picture', t => {
   const css = harness(t).elements.find(e => e.htmlValue.startsWith('<style>')).htmlValue;
-  const rules = css.replace(/^<style>|<\/style>$/g, '').split('}').filter(rule => rule.includes('.player:not(.iptv)') || rule.includes('player-video__overlay'));
-  assert.ok(rules.includes('.player:not(.iptv) .player-video__overlay{background:none'));
-  for (const rule of rules) for (const selector of rule.split('{')[0].split(',')) assert.match(selector, /^(body\.true--mobile )?\.player:not\(\.iptv\) /);
-  for (const part of ['.player-panel__box-buttons', '.player-panel__playpause:not(.focus)', '.player-panel__timeline']) {
-    assert.ok(rules.some(rule => rule.split('{')[0].split(',').includes('.player:not(.iptv) ' + part) && rule.includes('background')), part);
-  }
+  const rules = css.replace(/^<style>|<\/style>$/g, '').split('}').filter(rule => /player-info|player-video__overlay|:not\(\.iptv\)/.test(rule) && !rule.startsWith('@media') && !rule.startsWith('.homelab-duration'));
+  assert.ok(rules.length > 20);
+  for (const rule of rules) for (const selector of rule.split('{')[0].split(',')) assert.match(selector, /^(body(\.true--mobile|:not\(\.true--mobile\)) )?\.player(\.player--panel-visible)?:not\(\.iptv\) /);
+  const shade = rules.find(rule => rule.startsWith('body:not(.true--mobile) .player:not(.iptv) .player-video__overlay{'));
+  assert.match(shade, /to bottom,rgba\(0,0,0,0\) 55%/);
+});
+
+test('the times read position, duration and end; a stream without an end keeps the native text', t => {
+  const end = {length: 1};
+  const h = harness(t, L => {
+    L.PlayerInfo = {render: () => ({find: name => { assert.equal(name, '.player-info__time-end'); return end; }})};
+    L.Utils = {secondsToTime: value => 'T' + value};
+  });
+  h.online();
+  const label = h.panel.find('.player-panel__timeend').afterValue;
+  assert.equal(label.afterValue, end);
+  h.fire('video:timeupdate', {current: 5, duration: 120});
+  assert.equal(label.textValue, ' / T120');
+  assert.ok(h.panel.classes.has('homelab-timed'));
+  h.fire('video:timeupdate', {current: 5, duration: Infinity});
+  assert.equal(label.textValue, '');
+  assert.ok(!h.panel.classes.has('homelab-timed'));
+  h.fire('video:timeupdate', {current: 5, duration: 120}); h.online();
+  assert.ok(!h.panel.classes.has('homelab-timed'), 'the next video starts without the old duration');
 });
 
 test('missing player APIs refuse installation without hooks', t => {

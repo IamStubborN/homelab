@@ -25,12 +25,11 @@
     var current = null, button = null, ticks = null, nowLabel = null, ticksHtml = '', menuVisible = false, pendingTime = 0;
     var icon = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M3 10h5M3 15h5M12 9h6M12 14h6"/></svg>';
     var seekPanel = null, seekButtons = [];
-    var BUTTONS = ['.player-panel__box-buttons', '.player-panel__playpause:not(.focus)', '.homelab-seek-step:not(.focus)'];
-    var LABELS = ['.player-info__title:not(:empty)', '.player-info__name:not(:empty)', '.player-info__time span:not(:empty)',
-      '.player-info__time-end span:not(:empty)', '.player-info__error:not(:empty)', '.player-info__values>div:not(.value--pieces)>span:not(:empty)',
-      '.player-panel__timenow:not(:empty)', '.player-panel__timeend:not(:empty)', '.player-panel__time',
-      '.homelab-chapter-now:not(:empty)', '.player-panel__next-episode-name:not(:empty)', '.player-panel .button .tooltip'];
+    var LABELS = ['.player-info__title', '.player-info__name', '.player-info__time span', '.player-info__time-end span', '.player-info__error',
+      '.player-info__values span', '.player-panel__line-one', '.player-panel .button .tooltip'];
     function vod(parts) { return parts.map(function (part) { return '.player:not(.iptv) ' + part; }).join(','); }
+    // Phones keep Lampa's own arrangement: the times do not fit beside the buttons there.
+    function wide(parts) { return parts.map(function (part) { return 'body:not(.true--mobile) .player:not(.iptv) ' + part; }).join(','); }
     $('<style>' + [
       // Flex gap is missing on old TV WebViews: margins space the step buttons.
       '.player-panel .homelab-seek-step{min-width:44px;min-height:44px}.player-panel .homelab-seek-step svg{width:32px!important;height:32px!important;flex-shrink:0}',
@@ -44,22 +43,44 @@
       '@media(max-width:600px){body.true--mobile .homelab-seek-controls .player-panel__center{flex:0 0 auto}body.true--mobile .homelab-seek-controls .player-panel__line-two .button{width:38px;height:38px;min-width:38px;min-height:38px;padding:0;display:flex;align-items:center;justify-content:center;box-sizing:border-box}body.true--mobile .homelab-seek-controls .player-panel__line-two .button svg{width:22px!important;height:22px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__playpause{width:52px!important;height:52px!important;min-width:52px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__playpause svg{width:26px!important;height:26px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two .homelab-seek-back{margin-right:6px}body.true--mobile .homelab-seek-controls .player-panel__line-two .homelab-seek-forward{margin-left:6px}body.true--mobile .player-panel__left .homelab-chapter-controls{margin-left:6px}body.true--mobile .homelab-seek-controls .player-panel__line-two{position:relative}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__center{position:absolute;left:50%;top:50%;-webkit-transform:translate(-50%,-50%);transform:translate(-50%,-50%)}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__left,body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{flex:0 0 auto}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{margin-left:auto}}',
       '@media(max-width:600px){body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .button{width:36px;height:36px;min-width:36px;min-height:36px}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .player-panel__playpause{width:48px!important;height:48px!important;min-width:48px!important}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .homelab-seek-back{margin-right:2px}body.true--mobile .homelab-seek-controls .player-panel__line-two:has(.player-panel__playlist-buttons:not(.hide)) .homelab-seek-forward{margin-left:2px}}',
       '@media(max-width:400px){body.true--mobile .homelab-seek-controls .player-panel__line-two{justify-content:space-between}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__center{position:static;-webkit-transform:none;transform:none}body.true--mobile .homelab-seek-controls .player-panel__line-two .player-panel__right{margin-left:0}}',
-      // Lampa darkens the whole picture under the controls. As in YouTube's player, leave the picture alone and put
-      // every button group and label on the same rounded plate, denser than YouTube's 30%: white text keeps 4.5:1 on a
-      // white scene. Live TV keeps Lampa's shade, since its channel list is plain text over the picture.
-      '.player:not(.iptv) .player-video__overlay{background:none}',
-      vod(BUTTONS.concat(LABELS)) + '{background:rgba(20,20,20,.6);text-shadow:0 0 2px #000}',
-      vod(['.player-panel .button.focus']) + '{text-shadow:none}' + vod(['.player-info__error:not(.hide)']) + '{display:table}',
-      vod(LABELS) + '{padding:.15em .6em;border-radius:1em;opacity:1;color:#fff}',
-      vod(['.player-panel .button .tooltip']) + '{opacity:0}' + vod(['.player-panel .button.focus .tooltip']) + '{opacity:1}',
-      // Sized to the text instead of 60% of the screen, or its plate would be an empty bar.
-      vod(['.player-info__title']) + '{display:-webkit-inline-box;vertical-align:top;width:auto;max-width:60%;font-size:1.8em}',
-      'body.true--mobile .player:not(.iptv) .player-info__title{max-width:100%}',
-      vod(['.player-info__time span', '.player-info__time-end span']) + '{display:inline-block}' + vod(['.player-info__time-end']) + '{top:5em}',
-      // Above the segment thumbnails, which stand on the timeline while it has the focus.
-      vod(['.player-panel__timenow', '.player-panel__timeend', '.homelab-chapter-now']) + '{position:relative;z-index:2}',
-      vod(['.player-panel__timeline']) + '{background-color:rgba(100,100,100,.6)}',
-      vod(['.player-panel__timeline:not(.focus)']) + '{-webkit-box-shadow:0 0 .3em rgba(0,0,0,.6);box-shadow:0 0 .3em rgba(0,0,0,.6)}',
+      // Lampa darkens the whole picture and spreads labels over all four corners. Keep everything in one block at the
+      // bottom, title over the timeline and buttons with the times under it, and shade only that part of the picture.
+      // Live TV keeps Lampa's look, since its channel list is plain text over the picture.
+      wide(['.player-video__overlay']) + '{background:-webkit-linear-gradient(top,rgba(0,0,0,0) 55%,rgba(0,0,0,.5) 74%,rgba(0,0,0,.85));background:linear-gradient(to bottom,rgba(0,0,0,0) 55%,rgba(0,0,0,.5) 74%,rgba(0,0,0,.85))}',
+      'body.true--mobile .player:not(.iptv) .player-video__overlay{background:-webkit-linear-gradient(top,rgba(0,0,0,.65),rgba(0,0,0,0) 35%,rgba(0,0,0,0) 55%,rgba(0,0,0,.8));background:linear-gradient(to bottom,rgba(0,0,0,.65),rgba(0,0,0,0) 35%,rgba(0,0,0,0) 55%,rgba(0,0,0,.8))}',
+      vod(LABELS) + '{color:#fff;text-shadow:0 0 .2em rgba(0,0,0,.8)}',
+      vod(['.player-panel__box-buttons', '.player-info__values .value--size span']) + '{background:none;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
+      vod(['.player-panel__playpause:not(.focus)']) + '{background:rgba(255,255,255,.2)}',
+      vod(['.player-panel__time']) + '{background:rgba(20,20,20,.85);border-radius:1em;padding:.15em .6em}',
+      vod(['.player-panel__timeline']) + '{background-color:rgba(255,255,255,.35)}',
+      // The title block spans the screen, so that Lampa's back arrow stays in the top corner; it lets clicks through.
+      wide(['.player-info']) + '{bottom:0;pointer-events:none;-webkit-transform:none;transform:none;opacity:0}' + wide(['.player-info.info--visible']) + '{opacity:1}',
+      wide(['.player-info .head-backward']) + '{pointer-events:auto}',
+      // The card that opens below the buttons takes the same place, and small subtitles are lifted by less than a two-line title.
+      wide(['.player-panel.panel--footer-open~.player-info .player-info__title', '.player-panel.panel--footer-open~.player-info .player-info__values', '.player-panel.panel--footer-open~.player-info .player-info__error']) + '{opacity:0}',
+      wide(['.player-video__subtitles.size--small:not(.on-top)']).replace('.player:not', '.player.player--panel-visible:not') + '{-webkit-transform:translate3d(0,-5.6em,0);transform:translate3d(0,-5.6em,0)}',
+      wide(['.player-info__body']) + '{position:absolute;top:0;right:0;bottom:0;left:0;padding:1.5em 1.5em 7.9em;display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;-webkit-align-items:flex-end;align-items:flex-end;-webkit-align-content:flex-end;align-content:flex-end}',
+      wide(['.player-info__title']) + '{width:auto;max-width:55%;font-size:2em;line-height:1.25}',
+      wide(['.player-info__error']) + '{-webkit-order:-1;order:-1;width:100%;margin:0 0 .4em}',
+      // Clock, peers and bitrate are left out; the end time sits next to the duration.
+      wide(['.player-info__line', '.player-info__values .value--stat', '.player-info__values .value--speed', '.player-info__values .value--pieces']) + '{display:none}',
+      wide(['.player-info__values']) + '{max-width:42%;margin:0 0 .3em auto;-webkit-justify-content:flex-end;justify-content:flex-end;text-align:right}',
+      wide(['.player-info__values>div']) + '{margin:0 0 0 1em}' + wide(['.player-info__values>div span']) + '{padding:0;font-size:1.15em;font-weight:400;opacity:.85}',
+      wide(['.player-panel__body']) + '{display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;-webkit-align-items:center;align-items:center}',
+      wide(['.player-panel__apex', '.player-panel__timeline']) + '{width:100%;-webkit-flex-shrink:0;flex-shrink:0}',
+      wide(['.player-panel__line-two']) + '{-webkit-order:1;order:1}' + wide(['.player-panel__line-one']) + '{-webkit-order:2;order:2;-webkit-flex:1 1 0;flex:1 1 0;min-width:22em;-webkit-justify-content:flex-end;justify-content:flex-end;margin:0;font-size:1.15em;white-space:nowrap}' + wide(['.player-panel__line-one>div:not(.homelab-chapter-now)']) + '{margin-left:0;-webkit-flex-shrink:0;flex-shrink:0}',
+      wide(['.player-panel__left', '.player-panel__center', '.player-panel__right']) + '{width:auto}' + wide(['.player-panel__center']) + '{-webkit-order:-1;order:-1;margin-right:1em}',
+      wide(['.player-panel__left .player-panel__box-buttons']) + '{margin-right:.5em}',
+      // Duration and end time in place of Lampa's «02:52:39 - Осталось 2 ч. 23 м.»; a stream without an end keeps Lampa's text.
+      '.homelab-duration,.homelab-duration+.player-info__time-end{display:none}',
+      wide(['.homelab-timed .player-panel__timeend']) + '{display:none}' + wide(['.homelab-timed .homelab-duration']) + '{display:block;white-space:pre}',
+      wide(['.homelab-timed .homelab-duration+.player-info__time-end']) + '{display:block;position:static}' + wide(['.player-panel .player-info__time-end span']) + '{font-size:1em;opacity:.85;white-space:pre}',
+      wide(['.player-panel .player-info__time-end span:not(:empty)::before']) + '{content:"  ·  "}',
+      wide(['.homelab-chapter-now']) + '{-webkit-order:-1;order:-1;max-width:14em;margin:0 1em 0 0}',
+      // A narrow desktop window: one row under the timeline, or the title above would run into it.
+      '@media(max-width:1100px){body.mouse--controll:not(.true--mobile) .player:not(.iptv) .homelab-chapter-now,body.mouse--controll:not(.true--mobile) .player:not(.iptv) .homelab-timed .homelab-duration+.player-info__time-end{display:none}}',
+      // Lampa's Shots: its clip pictures are off by a setting (see lampainit), its record button has none.
+      '.player-panel .shots-player-button{display:none!important}',
       // Chapter ticks: own layer above Lampa segments, which Lampa empties on redraw.
       '.homelab-chapter-ticks{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:1}',
       '.homelab-chapter-tick{position:absolute;top:0;width:2px;height:100%;margin-left:-1px;background:rgba(0,0,0,.5)}',
@@ -110,6 +131,25 @@
     if (L.Storage.listener && typeof L.Storage.listener.follow === 'function') L.Storage.listener.follow('change', function (event) {
       if (event.name === 'player_rewind') seekLabels();
     });
+
+    // Lampa keeps references to its nodes, so its end time goes on updating at the new place.
+    var timedPanel = null, duration = null, durationText = '';
+    function timeLine() {
+      var panel = L.PlayerPanel.render(), info = L.PlayerInfo && typeof L.PlayerInfo.render === 'function' && L.PlayerInfo.render();
+      if (!panel || !panel.length || !info || panel[0] === timedPanel) return;
+      var end = info.find('.player-info__time-end'), last = panel.find('.player-panel__timeend');
+      if (!end.length || !last.length) return;
+      timedPanel = panel[0];
+      duration = $('<div class="homelab-duration"></div>');
+      last.after(duration); duration.after(end);
+    }
+    function showDuration(value) {
+      if (!duration) return;
+      var text = isFinite(value) && value > 0 ? ' / ' + L.Utils.secondsToTime(value) : '';
+      if (text === durationText) return;
+      durationText = text; duration.text(text);
+      L.PlayerPanel.render()[text ? 'addClass' : 'removeClass']('homelab-timed');
+    }
 
     function plain(value) {
       return String(value).replace(/[<>"'`]/g, function (c) { return {'<': '‹', '>': '›', '"': '″', "'": '’', '`': 'ʼ'}[c]; });
@@ -239,6 +279,8 @@
     function ready(data) {
       clear(true);
       seekControls();
+      timeLine();
+      showDuration(0);
       var url = identity(data);
       if (!url || !panelElements()) return;
       load(current = {data: data, url: url, attempts: 0, nowIndex: -1});
@@ -249,6 +291,7 @@
     // Playback path: remember the time and, only on a chapter boundary, rename it.
     L.PlayerVideo.listener.follow('timeupdate', function (event) {
       pendingTime = event.current;
+      showDuration(event.duration);
       if (current) nowChapter(current, event.current);
     });
     function selectState(event) { menuVisible = !!current && event.active === current.selection; }

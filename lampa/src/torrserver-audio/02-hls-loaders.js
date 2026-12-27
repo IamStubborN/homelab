@@ -271,6 +271,21 @@
         }};
       }
 
+      // Played video hls.js may keep for seeking back. Its default is no limit: the browser then holds about
+      // 150 MB of a heavy stream, too much for a TV box with 2 GB of memory.
+      var BACK_BUFFER = 30;
+
+      // A probe of a running stream, kept on Lampa's play data. Lampa and the console hold that data long after
+      // the player is closed, so closing swaps the probe for its last answer and lets the hls.js instance go.
+      function frozen(value) { return function () { return value; }; }
+      function attachProbe(work, name, read) {
+        function define(value) { Object.defineProperty(work, name, {configurable: true, writable: true, enumerable: false, value: value}); }
+        try { define(read); } catch (error) { return function () {}; }
+        return function () {
+          try { if (work[name] === read) define(frozen(read())); } catch (error) { try { delete work[name]; } catch (e) {} }
+        };
+      }
+
       // Online streams through this Lampac (/lite/…, /proxy/…). A Lampac restart or a network gap
       // breaks their fragment loads for a minute or so, and Lampa's own hls.js setup gives up at once.
       function onlineSource(work) {
@@ -288,13 +303,11 @@
         var retries = 0, timer = null, deadline = null, disposed = false, terminated = false, started = false, outage = false;
         var lastError = null, handled = new WeakSet();
         // The quality log counts a playback only while the adaptive stream plays its top variant.
-        try {
-          Object.defineProperty(work, 'homelab_levels', {configurable: true, writable: true, enumerable: false, value: function () {
-            var levels = hls.levels || [], top = 0, current = levels[hls.currentLevel];
-            levels.forEach(function (level) { top = Math.max(top, level && level.height || 0); });
-            return {top: top, current: current && current.height || 0};
-          }});
-        } catch (error) {}
+        var releaseLevels = attachProbe(work, 'homelab_levels', function () {
+          var levels = hls.levels || [], top = 0, current = levels[hls.currentLevel];
+          levels.forEach(function (level) { top = Math.max(top, level && level.height || 0); });
+          return {top: top, current: current && current.height || 0};
+        });
         function settle() { clearTimeout(deadline); deadline = null; retries = 0; outage = false; lastError = null; }
         // A buffered main fragment proves the stream is back. So does a fragment of the rendition
         // that failed: with the picture already buffered no main fragment has to follow.
@@ -373,7 +386,7 @@
             callback.call(context || hls, name, data);
           }, context);
         };
-        hls.destroy = function () { disposed = true; clearTimeout(timer); clearTimeout(deadline); return destroy(); };
+        hls.destroy = function () { disposed = true; clearTimeout(timer); clearTimeout(deadline); releaseLevels(); return destroy(); };
         return hls;
       }
 
@@ -398,12 +411,10 @@
           if (!event || event === 'undefined') return;
           hls.on(event, function (name, data) { try { note(trace[event](data || {})); } catch (error) {} });
         });
-        try {
-          Object.defineProperty(work, 'homelab_hls_trail', {configurable: true, writable: true, enumerable: false, value: function () {
-            var media = hls.media;
-            return {events: trail.slice(), start: hls.startPosition, ms: media && window.MediaSource && media.src ? 'blob' : (media && media.src ? 'src' : 'none'), err: media && media.error ? media.error.code : 0};
-          }});
-        } catch (error) {}
+        return attachProbe(work, 'homelab_hls_trail', function () {
+          var media = hls.media;
+          return {events: trail.slice(), start: hls.startPosition, ms: media && window.MediaSource && media.src ? 'blob' : (media && media.src ? 'src' : 'none'), err: media && media.error ? media.error.code : 0};
+        });
       }
 
       function openHls(config) {
@@ -434,7 +445,7 @@
         var hls = new BaseHls(config);
         var listen = hls.on.bind(hls);
         var destroy = hls.destroy.bind(hls);
-        traceHls(hls, work);
+        var releaseTrail = traceHls(hls, work);
         var retries = 0;
         var reloads = 0;
         var timer = null;
@@ -647,12 +658,13 @@
           clearTimeout(timer);
           clearDeadline();
           cancelPauseRestore();
+          releaseTrail();
           return destroy();
         };
         return hls;
       }
       function HomelabHls(config) {
-        var hls = openHls(config);
+        var hls = openHls(Object.assign({backBufferLength: BACK_BUFFER}, config));
         adaptive = {work: Lampa.Player.playdata(), automatic: function () { return hls.autoLevelEnabled; },
           // nextLevel keeps the picture running; currentLevel would drop the buffer and stop it.
           release: function () { hls.nextLevel = -1; }};

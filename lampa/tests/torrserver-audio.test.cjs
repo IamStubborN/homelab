@@ -3179,6 +3179,20 @@ test('an online stream tells the quality log which variant it plays', t => {
   assert.equal(Object.keys(work).includes('homelab_levels'), false, 'kept out of saved play data');
 });
 
+test('a closed stream leaves its last answers on the play data but not the hls.js instance', t => {
+  const h = harness(t), hash = 'a'.repeat(40);
+  for (const [name, work] of [['homelab_levels', {url: 'https://lampa.test/lite/phantom/video.m3u8?id=1'}],
+    ['homelab_hls_trail', {url: 'https://lampa.test/gst/1/master.m3u8', torrent_hash: hash}]]) {
+    h.setPlaydata(work); const hls = h.createHls(); let reads = 0;
+    assert.equal(hls.config.backBufferLength, 30, 'played video is not kept without limit');
+    Object.defineProperty(hls, name === 'homelab_levels' ? 'levels' : 'startPosition', {get: () => { reads++; return name === 'homelab_levels' ? [{height: 1080}] : 5; }});
+    hls.currentLevel = 0; const live = {...work[name]()};
+    hls.destroy(); const after = reads;
+    assert.deepEqual({...work[name]()}, live);
+    assert.equal(reads, after, name + ' no longer asks the closed stream');
+  }
+});
+
 
 const onlineVtt = '[Script Info]\n; homelab: converted from plain text\nScriptType: v4.00+\n\n[V4+ Styles]\nStyle: Default,Arial,16,&H00FFFFFF\n\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Привет\n';
 const onlineSubs = [

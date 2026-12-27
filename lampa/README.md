@@ -692,6 +692,9 @@ staged update refuse, so rebuild only through that workflow.
 
 ## Runtime safeguards and logs
 
+hls.js keeps 30 seconds of played video (`BACK_BUFFER` in `src/torrserver-audio/`):
+without a limit a heavy stream holds about 150 MB, too much for a TV box.
+
 The browser GST plugin bounds recovery to 180 seconds, including hls.js loader
 retries. Init segments do not count as successful playback, and only manifest,
 level and main-fragment failures start the deadline; a paused video with frames

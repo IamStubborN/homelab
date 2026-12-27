@@ -239,3 +239,21 @@ test('heading, sync notice and empty text start at the same edge as native rows'
   h.calls[0].fail(); await flush();
   assert.equal(h.elements.find(e => e.classes.has('homelab-resume-sync')).text(), 'Нет связи с сервером. Показан последний сохранённый список');
 });
+
+for (const [platform, setting, player] of [['android', 'android', undefined], ['android', 'inner', 'inner'], ['android', undefined, 'inner'], ['browser', 'android', 'inner']])
+  test(`Continue follows the torrent player setting: ${platform}, ${setting}`, t => {
+    const h = open(t);
+    h.L.Platform = {...h.L.Platform, is: name => name === platform};
+    const field = h.L.Storage.field;
+    h.L.Storage.field = name => name === 'player_torrent' ? setting : field(name);
+    // Lampa's order: 'create', then for an app the start from the timeline, the item as JSON and 'external'.
+    let work, start, json;
+    h.L.Player.play = data => {
+      work = data; h.L.Player.listener.send('create', {data});
+      start = data.timeline.time; json = JSON.stringify(data);
+      if (!data.launch_player) h.L.Player.listener.send('external', data);
+    };
+    h.resume(); h.L.sourceLookup.success(files);
+    assert.equal(work.launch_player, player);
+    assert.equal(start, 30); assert.equal(JSON.parse(json).episode, 2);
+  });

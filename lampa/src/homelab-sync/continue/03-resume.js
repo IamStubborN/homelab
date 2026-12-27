@@ -10,6 +10,12 @@
   }
   // @include shared/card-metadata.js
   function fullCard(item, data) { return withMetadata(card(item), data); }
+  // Resumed torrents play in the embedded player, except on Android when Lampa's torrent player
+  // is an external app (Vimu for HDR).
+  function torrentPlayer() {
+    var android = L.Platform && typeof L.Platform.is === 'function' && L.Platform.is('android');
+    return android && L.Storage.field('player_torrent') === 'android' ? undefined : 'inner';
+  }
   function releasePlaylist(item, data, value) {
     var files = (data.file_stats || []).filter(function (file) { return file && Number.isInteger(file.id) && file.id > 0 && typeof file.path === 'string'; });
     var videos = files.filter(function (file) { return /\.(asf|wmv|divx|avi|mp4|m4v|mov|3gp|3g2|mkv|trp|tp|mts|mpg|mpeg|dat|vob|rm|rmvb|m2ts|ts|webm)$/i.test(file.path); }).map(function (file) { return Object.assign({}, file); });
@@ -38,7 +44,7 @@
       var work = {id: file.id, path: file.path, card: value, season: season, episode: episode,
         title: (episode > 0 ? episodeLabel(season, episode) + ' · ' : '') + plain(file.path_human), first_title: plain(item.title),
         torrent_hash: item.torrent, homelab_file_index: file.id, timeline: road,
-        url: L.Torserver.stream(file.path, item.torrent, file.id), subtitles: subtitles.length ? subtitles : false, launch_player: 'inner'};
+        url: L.Torserver.stream(file.path, item.torrent, file.id), subtitles: subtitles.length ? subtitles : false, launch_player: torrentPlayer()};
       if (selected) {
         road.percent = 0; road.time = 0;
         work.homelab_resume_at = item.position; work.homelab_track_preferences = item.tracks || {};
@@ -166,7 +172,7 @@
           work = {card: value, season: item.season, episode: item.episode, title: plain(file.path.split('/').pop()),
             torrent_hash: item.torrent, homelab_file_index: item.index, timeline: road,
             url: L.Torserver.stream(file.path, item.torrent, item.index), homelab_resume_at: item.position, homelab_resume_from_duration: item.duration > 0 ? item.duration : undefined,
-            homelab_track_preferences: item.tracks || {}, launch_player: 'inner'};
+            homelab_track_preferences: item.tracks || {}, launch_player: torrentPlayer()};
           playlist = [work];
           L.Noty.show('Не удалось восстановить список серий. Доступна выбранная серия');
         }

@@ -131,8 +131,18 @@
     var intent = intentNew(item, owner);
     intent.timer = setTimeout(fail, 8000);
     function fail() { if (!owned(intent)) return; cancelResume(); chooseSource('Раздача недоступна. Выберите источник для продолжения'); }
-    L.Torserver.files(item.torrent, function (data) {
-      if (!owned(intent)) return;
+    var asked = 0, found = false;
+    // The first answer about a sleeping torrent has no files yet and Lampa drops it silently:
+    // ask again soon, then every 2 s, its request timeout (each request aborts the previous one).
+    (function ask() {
+      if (found || !owned(intent)) return;
+      var turn = ++asked;
+      L.Torserver.files(item.torrent, opened, function () { if (turn === asked && !found) fail(); });
+      setTimeout(ask, turn === 1 ? 1000 : 2000);
+    })();
+    function opened(data) {
+      if (found || !owned(intent)) return;
+      found = true;
       var file = (data.file_stats || []).find(function (entry) { return entry.id === item.index && typeof entry.path === 'string'; });
       if (!file) return fail();
       function launch(value) {
@@ -175,5 +185,5 @@
       clearTimeout(intent.timer);
       intent.timer = setTimeout(function () { launch(null); }, 2000);
       metadataFor(intent, launch);
-    }, fail);
+    }
   }

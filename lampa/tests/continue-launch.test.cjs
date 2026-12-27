@@ -34,7 +34,7 @@ test('a launch shows what is opening and hands the remote back before the video 
 
 for (const layered of [true, false]) test('a repeated OK neither cancels nor restarts the launch, layer=' + layered, t => {
   const h = open(t, layered);
-  h.resume(); h.tick(1000); h.key(13); h.resume(); h.key(29443); h.resume();
+  h.resume(); h.tick(900); h.key(13); h.resume(); h.key(29443); h.resume();
   assert.equal(h.lookups(), 1); if (layered) assert.equal(h.layer.starts, 1);
   h.L.sourceLookup.success(files);
   assert.equal(h.work().episode, 2); assert.equal(h.notices.includes('Запуск отменён'), false);
@@ -42,7 +42,7 @@ for (const layered of [true, false]) test('a repeated OK neither cancels nor res
 
 test('Back and arrows cancel through the layer once, and the same tile can be opened again', t => {
   const h = open(t);
-  h.resume(); h.tick(1000); const late = h.L.sourceLookup;
+  h.resume(); h.tick(900); const late = h.L.sourceLookup;
   // Lampa reports the key first and only then runs the layer's own handler.
   h.key(40); assert.equal(h.layer.shown, 'Открываем «Series»');
   h.layer.cancel();
@@ -57,6 +57,27 @@ test('without the native layer a notice says the same and a key still cancels', 
   h.resume(); h.tick(600); assert.deepEqual(h.notices, ['Открываем «Series»']);
   h.key(8); assert.equal(h.notices.at(-1), 'Запуск отменён');
   h.L.sourceLookup.success(files); h.tick(20000); assert.equal(h.work(), null);
+});
+
+// Lampa calls neither callback for an answer without files, which is what a sleeping torrent gives first.
+test('a sleeping torrent is asked again until it lists its files', t => {
+  const h = open(t); h.resume(); const first = h.L.sourceLookup;
+  h.tick(1000); assert.equal(h.lookups(), 2);
+  first.failure(); assert.equal(h.layer.shown, 'Открываем «Series»', 'an aborted request is not a failure');
+  h.L.sourceLookup.success(files); assert.equal(h.work().episode, 2);
+  h.tick(20000); assert.equal(h.lookups(), 2); assert.equal(h.notices.some(text => /недоступна/.test(text)), false);
+});
+
+// The mock clock runs a timer set inside another one only on the next tick.
+const pass = (h, ms) => { for (; ms > 0; ms -= 100) h.tick(100); };
+test('a torrent that never lists its files ends in the source choice after 8 s', t => {
+  const h = open(t); h.resume(); pass(h, 7900); assert.equal(h.lookups(), 5); assert.equal(h.layer.shown, 'Открываем «Series»');
+  pass(h, 30000); assert.equal(h.lookups(), 5); assert.ok(h.notices.includes('Раздача недоступна. Выберите источник для продолжения'));
+});
+
+test('Back stops asking a sleeping torrent', t => {
+  const h = open(t); h.resume(); h.tick(500); h.layer.cancel();
+  pass(h, 20000); assert.equal(h.lookups(), 1); assert.equal(h.work(), null);
 });
 
 test('another tile replaces the pending launch', t => {
